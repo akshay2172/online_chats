@@ -223,6 +223,16 @@ export class ChatService {
     return await this.roomModel.find({ isActive: true, type: 'public' }).exec();
   }
 
+  async getRoomsVisibleToUser(username?: string): Promise<RoomDocument[]> {
+    const filter: any = { isActive: true };
+    if (username && !username.startsWith('Guest_')) {
+      filter.$or = [{ type: 'public' }, { members: username }];
+    } else {
+      filter.type = 'public';
+    }
+    return await this.roomModel.find(filter).sort({ createdAt: 1 }).exec();
+  }
+
 
   async removeUserFromRoom(room: string, usernameOrSocketId: string) {
     const users = await this.getUsersInRoom(room);
@@ -620,9 +630,42 @@ export class ChatService {
   }
 
   // Room Management
-  async createRoom(roomData: any): Promise<RoomDocument> {
-    const room = new this.roomModel(roomData);
-    return await room.save();
+  async createRoom(roomData: {
+    name: string;
+    description?: string;
+    type: 'public' | 'private';
+    createdBy: string;
+  }): Promise<RoomDocument> {
+    const name = roomData.name;
+    if (/^general$/i.test(name)) {
+      throw new Error('The general room already exists and cannot be recreated.');
+    }
+
+    const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const existing = await this.roomModel
+      .findOne({ name: new RegExp(`^${escapedName}$`, 'i') })
+      .exec();
+    if (existing) {
+      throw new Error('A room with this name already exists.');
+    }
+
+    try {
+      const room = new this.roomModel({
+        name,
+        description: roomData.description || '',
+        type: roomData.type,
+        createdBy: roomData.createdBy,
+        members: [roomData.createdBy],
+        moderators: [],
+        isActive: true,
+      });
+      return await room.save();
+    } catch (error: any) {
+      if (error?.code === 11000) {
+        throw new Error('A room with this name already exists.');
+      }
+      throw error;
+    }
   }
 
   async findOrCreatePublicRoom(name: string, username: string): Promise<RoomDocument> {

@@ -63,6 +63,7 @@ export default function Room() {
     const [pinnedMessages, setPinnedMessages] = useState<Message[]>([]);
     const [isInitializing, setIsInitializing] = useState(true);
     const [unreadCount, setUnreadCount] = useState(0);
+    const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
     const [searchResults, setSearchResults] = useState<SearchMessage[]>([]);
     const [showSearch, setShowSearch] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
@@ -106,6 +107,37 @@ export default function Room() {
     // Keep ref updated to avoid stale closures in window event listeners
     useEffect(() => {
         activeUsernameRef.current = activeUsername;
+    }, [activeUsername]);
+
+    useEffect(() => {
+        if (!activeUsername) {
+            setNotificationUnreadCount(0);
+            return;
+        }
+
+        let isActive = true;
+        const fetchNotificationUnreadCount = async () => {
+            try {
+                const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+                const response = await fetch(`${apiUrl}/api/notifications/${encodeURIComponent(activeUsername)}`);
+                if (!response.ok) return;
+
+                const data = await response.json();
+                if (isActive) {
+                    setNotificationUnreadCount(data.unreadCount || 0);
+                }
+            } catch (error) {
+                console.error('Failed to fetch notification unread count:', error);
+            }
+        };
+
+        fetchNotificationUnreadCount();
+        const interval = setInterval(fetchNotificationUnreadCount, 30000);
+
+        return () => {
+            isActive = false;
+            clearInterval(interval);
+        };
     }, [activeUsername]);
 
     // Resolve username from query OR localStorage on mount, but wait for router
@@ -162,12 +194,6 @@ export default function Room() {
         hasJoinedRef.current = false;
     }, [id]);
 
-    // Detect if the user is a guest (no auth token)
-    useEffect(() => {
-        const token = localStorage.getItem('accessToken');
-        setIsGuest(!token);
-    }, []);
-
     const addToast = useCallback((text: string) => {
         const id = Date.now() + Math.random();
         setToasts((prev: any) => [...prev, { id, text }]);
@@ -177,34 +203,37 @@ export default function Room() {
     useEffect(() => {
         if (!id || !localQuery?.username) return;
 
-        if (!socket.connected) {
-            connectSocket();
-        }
+            // Reset join flag when navigating to a different room so we attempt to join it.
+            hasJoinedRef.current = false;
 
-        const onConnect = () => {
-            setIsConnected(true);
-            setIsInitializing(false);
-
-            if (!hasJoinedRef.current) {
-                // We join using localQuery.username. Server will confirm actual name.
-                socket.emit('joinRoom', {
-                    room: id,
-                    username: localQuery.username,
-                    gender: localQuery.gender,
-                    country: localQuery.country,
-                    avatar: localQuery.avatar
-                });
-                hasJoinedRef.current = true;
-                socket.emit('getRooms');
-                socket.emit('getSiteUsers');
-                // Load DM conversations on connect
-                if (localStorage.getItem('accessToken')) {
-                    socket.emit('getDMConversations');
-                    socket.emit('getBlockedUsers');
-                }
+            if (!socket.connected) {
+                connectSocket();
             }
 
-        };
+            const onConnect = () => {
+                setIsConnected(true);
+                setIsInitializing(false);
+
+                if (!hasJoinedRef.current) {
+                    // We join using localQuery.username. Server will confirm actual name.
+                    socket.emit('joinRoom', {
+                        room: id,
+                        username: localQuery.username,
+                        gender: localQuery.gender,
+                        country: localQuery.country,
+                        avatar: localQuery.avatar
+                    });
+                    hasJoinedRef.current = true;
+                    socket.emit('getRooms');
+                    socket.emit('getSiteUsers');
+                    // Load DM conversations on connect
+                    if (localStorage.getItem('accessToken')) {
+                        socket.emit('getDMConversations');
+                        socket.emit('getBlockedUsers');
+                    }
+                }
+
+            };
 
         const onDisconnect = () => setIsConnected(false);
         const onConnectError = () => setIsConnected(false);
@@ -246,7 +275,10 @@ export default function Room() {
         if (!id) return;
 
         // ✅ NEW: Identity Synchronization
-        const onRoomJoined = (data: { room: string, username: string }) => {
+        const onRoomJoined = (data: { room: string, username: string, isGuest?: boolean }) => {
+            if (typeof data.isGuest === 'boolean') {
+                setIsGuest(data.isGuest);
+            }
             setActiveUsername(data.username);
             // Update URL cleanly without reloading page
             router.replace({
@@ -312,6 +344,25 @@ export default function Room() {
         socket.on('updateUsers', setUsers);
         socket.on('siteUsersList', setSiteUsers);
         socket.on('roomsList', setRooms);
+        socket.on('roomListUpdated', (updatedPublicRooms: any[]) => {
+            setRooms(prev => [
+                ...prev.filter(room => room.type === 'private'),
+                ...updatedPublicRooms,
+            ]);
+        });
+        socket.on('roomCreated', (room: any) => {
+            const roomId = room.id || room._id;
+            if (!roomId) return;
+            setRooms(prev => [...prev.filter(existing => (existing.id || existing._id) !== roomId), room]);
+            router.push({
+                pathname: `/room/${room.name}`,
+                query: {
+                    username: activeUsernameRef.current,
+                    gender: localQuery.gender,
+                    country: localQuery.country,
+                },
+            });
+        });
         socket.on('searchResults', (results: any[]) => {
             // Map to the format expected by SearchPanel if necessary
             // The SearchPanel expects { _id, sender, message, createdAt }
@@ -538,6 +589,8 @@ export default function Room() {
             socket.off('updateUsers');
             socket.off('siteUsersList');
             socket.off('roomsList');
+            socket.off('roomListUpdated');
+            socket.off('roomCreated');
             socket.off('searchResults');
             socket.off('messageEdited');
             socket.off('messagePinned');
@@ -701,10 +754,14 @@ export default function Room() {
 
     // DM Handlers
     const handleStartDM = useCallback((targetUsername: string) => {
+        if (isGuest) {
+            addToast('Please log in to send direct messages.');
+            return;
+        }
         socket.emit('startDM', { targetUsername });
         // Open floating card instead of sidebar
         setShowDMCard(true);
-    }, []);
+    }, [addToast, isGuest]);
 
     const handleSendDMMessage = useCallback((conversationId: string, message: string, receiver: string, messageType?: string, fileData?: any, replyTo?: string) => {
         socket.emit('sendDMMessage', {
@@ -757,8 +814,39 @@ export default function Room() {
 
     // Friends Handlers
     const handleSendFriendRequest = useCallback((targetUsername: string) => {
+        if (isGuest) {
+            addToast('Please log in to add friends.');
+            return;
+        }
         socket.emit('sendFriendRequest', { targetUsername });
-    }, []);
+    }, [addToast, isGuest]);
+
+    const handleCreateInvite = useCallback(async (roomName: string): Promise<string | null> => {
+        try {
+            const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+            const response = await fetch(`${apiUrl}/api/invites/create`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({
+                    roomName,
+                    duration: '7d',
+                    maxUses: 100,
+                    description: `Invitation to ${roomName}`,
+                }),
+            });
+            const data = await response.json();
+            if (!response.ok) {
+                addToast(data.message || 'Unable to create invite link.');
+                return null;
+            }
+            const origin = window.location.origin;
+            return `${origin}/invite/${encodeURIComponent(data.code)}`;
+        } catch {
+            addToast('Unable to create invite link.');
+            return null;
+        }
+    }, [addToast]);
 
     const handleRespondFriendRequest = useCallback((requestId: string, action: 'accept' | 'reject') => {
         socket.emit('respondFriendRequest', { requestId, action });
@@ -898,7 +986,7 @@ export default function Room() {
                 isGuest={isGuest}
                 currentUserRole={currentUserRole}
                 currentUserGlobalRole={currentUserData?.globalRole}
-                unreadCount={unreadCount}
+                notificationUnreadCount={notificationUnreadCount}
                 dmConversations={dmConversations}
                 activeDMConversation={activeDMConversation}
                 dmMessages={dmMessages}
@@ -913,11 +1001,30 @@ export default function Room() {
                 currentRoom={id as string}
                 roomCountInfo={roomCountInfo}
                 roomBans={roomBans}
-                onCreateRoom={(data) => socket.emit('createRoom', data)}
-                onJoinRoom={(roomId) => socket.emit('joinRoomById', { roomId, gender: localQuery?.gender || 'other', country: localQuery?.country || 'Unknown' })}
-                onLeaveRoom={(roomId) => socket.emit('leaveRoom', { room: roomId })}
+                onCreateRoom={(data) => socket.emit('createRoom', {
+                    name: data.name,
+                    description: data.description,
+                    type: data.type,
+                })}
+                onJoinRoom={(roomName) => router.push({
+                    pathname: `/room/${roomName}`,
+                    query: {
+                        username: activeUsername,
+                        gender: localQuery?.gender || 'other',
+                        country: localQuery?.country || 'Unknown',
+                    },
+                })}
+                onLeaveRoom={(roomName) => socket.emit('leaveRoom', { room: roomName })}
                 onDeleteRoom={(roomId) => socket.emit('deleteRoom', { roomId })}
-                onSwitchRoom={(roomId) => router.push(`/room/${roomId}?username=${activeUsername}&gender=${localQuery?.gender || 'other'}&country=${localQuery?.country || 'Unknown'}`)}
+                onCreateInvite={handleCreateInvite}
+                onSwitchRoom={(roomName) => router.push({
+                    pathname: `/room/${roomName}`,
+                    query: {
+                        username: activeUsername,
+                        gender: localQuery?.gender || 'other',
+                        country: localQuery?.country || 'Unknown',
+                    },
+                })}
                 onUnbanUser={(room, username) => socket.emit('unbanUser', { room, username })}
                 onGetRoomBans={(room) => socket.emit('getRoomBans', { room })}
                 onUpdateProfile={(updates) => socket.emit('updateProfile', { updates })}

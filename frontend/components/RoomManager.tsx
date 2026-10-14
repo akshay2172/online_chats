@@ -57,10 +57,11 @@ interface Props {
   currentRoom?: string;
   currentUser?: string;
   userRole?: 'owner' | 'admin' | 'global_mod' | 'moderator' | 'member';
-  onCreateRoom: (roomData: { name: string; description: string; isPrivate: boolean; type: 'public' | 'private' }) => void;
+  onCreateRoom: (roomData: { name: string; description: string; type: 'public' | 'private' }) => void;
   onJoinRoom: (roomId: string) => void;
   onLeaveRoom: (roomId: string) => void;
   onDeleteRoom: (roomId: string) => void;
+  onCreateInvite?: (roomName: string) => Promise<string | null>;
   onUpdateRoom?: (roomId: string, updates: Partial<Room>) => void;
   onAddMember?: (roomId: string, username: string) => void;
   onRemoveMember?: (roomId: string, username: string) => void;
@@ -82,6 +83,7 @@ export default function RoomManager({
   onJoinRoom,
   onLeaveRoom,
   onDeleteRoom,
+  onCreateInvite,
   onUpdateRoom,
   onAddMember,
   onRemoveMember,
@@ -110,7 +112,6 @@ export default function RoomManager({
     onCreateRoom({
       name: roomName.trim(),
       description: roomDescription.trim(),
-      isPrivate: roomType === 'private',
       type: roomType,
     });
     setShowCreate(false);
@@ -154,13 +155,13 @@ export default function RoomManager({
   const renderRoomCard = (room: Room, showJoin = false) => (
     <div
       key={room.id}
-      className={`p-3 rounded-lg border cursor-pointer transition-all ${currentRoom === room.id ? 'ring-2' : ''}`}
+      className={`p-3 rounded-lg border cursor-pointer transition-all ${currentRoom === room.name ? 'ring-2' : ''}`}
       style={{
-        backgroundColor: currentRoom === room.id ? 'var(--accent-color)' : 'var(--bg-secondary)',
-        borderColor: currentRoom === room.id ? 'var(--accent-color)' : 'var(--border-color)',
-        color: currentRoom === room.id ? 'white' : 'var(--text-primary)'
+        backgroundColor: currentRoom === room.name ? 'var(--accent-color)' : 'var(--bg-secondary)',
+        borderColor: currentRoom === room.name ? 'var(--accent-color)' : 'var(--border-color)',
+        color: currentRoom === room.name ? 'white' : 'var(--text-primary)'
       }}
-      onClick={() => onSwitchRoom(room.id)}
+      onClick={() => onSwitchRoom(room.name)}
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-2">
@@ -168,7 +169,7 @@ export default function RoomManager({
           <span className="font-medium">{room.name}</span>
           {room.type !== 'public' && (
             <span className="text-xs px-1.5 py-0.5 rounded" style={{
-              backgroundColor: currentRoom === room.id ? 'rgba(255,255,255,0.2)' : 'var(--bg-tertiary)',
+              backgroundColor: currentRoom === room.name ? 'rgba(255,255,255,0.2)' : 'var(--bg-tertiary)',
               fontSize: '0.65rem'
             }}>
               🔒
@@ -180,7 +181,7 @@ export default function RoomManager({
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                onJoinRoom(room.id);
+                onJoinRoom(room.name);
               }}
               className="px-3 py-1 text-sm rounded-lg transition-colors"
               style={{ backgroundColor: 'var(--accent-color)', color: 'white' }}
@@ -196,21 +197,39 @@ export default function RoomManager({
               </span>
               <Users className="w-3 h-3 opacity-70" />
               {canManageRoom(room) && (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (showBanManager === room.name) {
-                      setShowBanManager(null);
-                    } else {
-                      setShowBanManager(room.name);
-                      onGetRoomBans?.(room.name);
-                    }
-                  }}
-                  className="p-1 rounded hover:opacity-80 transition-opacity"
-                  title="Manage bans"
-                >
-                  <Shield className="w-3 h-3 opacity-70" />
-                </button>
+                <>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (showBanManager === room.name) {
+                        setShowBanManager(null);
+                      } else {
+                        setShowBanManager(room.name);
+                        onGetRoomBans?.(room.name);
+                      }
+                    }}
+                    className="p-1 rounded hover:opacity-80 transition-opacity"
+                    title="Manage bans"
+                  >
+                    <Shield className="w-3 h-3 opacity-70" />
+                  </button>
+                  {room.type === 'private' && onCreateInvite && (
+                    <button
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        const link = await onCreateInvite(room.name);
+                        if (link) {
+                          await navigator.clipboard?.writeText(link);
+                          alert('Invite link copied to clipboard.');
+                        }
+                      }}
+                      className="p-1 rounded hover:opacity-80 transition-opacity"
+                      title="Copy private room invite link"
+                    >
+                      <Link2 className="w-3 h-3 opacity-70" />
+                    </button>
+                  )}
+                </>
               )}
             </>
           )}

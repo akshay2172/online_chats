@@ -42,7 +42,7 @@ export class InviteService {
     roomName: string,
     username: string
   ): Promise<boolean> {
-    const room = await this.roomModel.findOne({ name: roomName });
+    const room = await this.roomModel.findOne({ name: roomName, isActive: true });
     if (!room) return false;
 
     return (
@@ -59,10 +59,19 @@ export class InviteService {
     maxUses?: number,
     description?: string
   ): Promise<InviteDocument> {
+    if (!['24h', '7d', '30d'].includes(duration)) {
+      throw new Error('Invalid invite duration');
+    }
     // Verify room exists
     const room = await this.roomModel.findOne({ name: roomName });
-    if (!room) {
+    if (!room || !room.isActive) {
       throw new Error('Room not found');
+    }
+    if (room.type !== 'private') {
+      throw new Error('Invite links are only available for private rooms');
+    }
+    if (maxUses !== undefined && (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 10000)) {
+      throw new Error('maxUses must be an integer between 1 and 10000');
     }
 
     // Verify user has permission
@@ -103,6 +112,24 @@ export class InviteService {
     return await this.inviteModel.findOne({ code }).exec();
   }
 
+  async getPublicInvite(code: string) {
+    const invite = await this.getInvite(code);
+    if (!invite || !(invite as any).isValid()) return null;
+    const room = await this.roomModel.findOne({ _id: invite.roomId, isActive: true }).exec();
+    if (!room) return null;
+    return {
+      code: invite.code,
+      roomId: room._id.toString(),
+      roomName: room.name,
+      createdBy: invite.createdBy,
+      expiresAt: invite.expiresAt,
+      maxUses: invite.maxUses,
+      currentUses: invite.currentUses,
+      description: invite.description,
+      isActive: invite.isActive,
+    };
+  }
+
   // Use an invite (registered users only)
   async useInvite(
     code: string,
@@ -126,34 +153,76 @@ export class InviteService {
 
     // Add user to room
     const room = await this.roomModel.findById(invite.roomId);
-    if (!room) {
+    if (!room || !room.isActive) {
       return { success: false, error: 'Room no longer exists' };
     }
-
-    // Add to room members
-    if (!room.members?.includes(username)) {
-      room.members = [...(room.members || []), username];
-      await room.save();
+    if (room.type !== 'private') {
+      return { success: false, error: 'This room does not accept invite links' };
+    }
+    if (room.bannedUsers?.includes(username)) {
+      return { success: false, error: 'You are banned from this room' };
+    }
+    if (room.members?.includes(username)) {
+      return { success: true, roomName: room.name };
     }
 
-    // Update invite usage
-    invite.currentUses += 1;
-    invite.usedBy.push(username);
+    const now = new Date();
+    const claimedInvite = await this.inviteModel.findOneAndUpdate(
+      {
+        code,
+        isActive: true,
+        expiresAt: { $gt: now },
+        usedBy: { $ne: username },
+        $or: [
+          { maxUses: { $exists: false } },
+          { maxUses: null },
+          { $expr: { $lt: ['$currentUses', '$maxUses'] } },
+        ],
+      },
+      [
+        {
+          $set: {
+            currentUses: { $add: ['$currentUses', 1] },
+            usedBy: { $concatArrays: ['$usedBy', [username]] },
+            isActive: {
+              $cond: [
+                {
+                  $and: [
+                    { $ne: [{ $ifNull: ['$maxUses', null] }, null] },
+                    { $gte: [{ $add: ['$currentUses', 1] }, '$maxUses'] },
+                  ],
+                },
+                false,
+                true,
+              ],
+            },
+          },
+        },
+      ],
+      { new: true },
+    ).exec();
 
-    // Auto-deactivate if max uses reached
-    if (invite.maxUses && invite.currentUses >= invite.maxUses) {
-      invite.isActive = false;
+    if (!claimedInvite) {
+      return { success: false, error: 'This invite has expired or reached its usage limit' };
     }
 
-    await invite.save();
+    await this.roomModel.updateOne(
+      { _id: room._id, isActive: true, members: { $ne: username } },
+      { $addToSet: { members: username } },
+    ).exec();
 
     return { success: true, roomName: room.name };
   }
 
   // Get all invites for a room
-  async getRoomInvites(roomName: string): Promise<InviteDocument[]> {
+  async getRoomInvites(roomName: string, username: string): Promise<InviteDocument[]> {
+    const canView = await this.canCreateInvite(roomName, username);
+    if (!canView) {
+      throw new Error('Only room owner and moderators can view invites');
+    }
     return await this.inviteModel
       .find({ roomName, isActive: true })
+      .select('-usedBy')
       .sort({ createdAt: -1 })
       .exec();
   }

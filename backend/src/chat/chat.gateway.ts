@@ -35,6 +35,23 @@ import * as Dto from './dto/chat.dto';
 @UseFilters(WsExceptionFilter)
 export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewayConnection {
 
+  private serializeRoom(room: any) {
+    const source = typeof room?.toObject === 'function' ? room.toObject() : room;
+    return {
+      id: source._id?.toString?.() ?? source.id,
+      name: source.name,
+      description: source.description || '',
+      type: source.type,
+      isPrivate: source.type === 'private',
+      members: source.members || [],
+      moderators: source.moderators || [],
+      owner: source.createdBy,
+      memberCount: (source.members || []).length,
+      createdAt: source.createdAt,
+      avatar: source.avatar,
+    };
+  }
+
   async afterInit(server: Server) {
     // Redis adapter for multi-server Socket.io
     const pubClient = createClient({ url: process.env.REDIS_URL || 'redis://localhost:6379' });
@@ -151,6 +168,94 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
     }
   }
 
+  /**
+   * Room authorization is deliberately checked at the gateway boundary for every
+   * room-scoped event.  Socket.IO room membership is not an authorization
+   * primitive by itself, so both the database room and the Redis presence entry
+   * must agree with the requested canonical room.
+   */
+  private async authorizeRoomAccess(
+    client: AuthenticatedSocket,
+    requestedRoom: string,
+    options: { requireWritable?: boolean } = {},
+  ): Promise<{ room: Awaited<ReturnType<ChatService['getRoomByName']>>; name: string; username: string } | null> {
+    const username = client.data.user?.username;
+    if (!username) return null;
+
+    let name: string;
+    try {
+      name = InputSanitizer.sanitizeRoomName(requestedRoom);
+    } catch {
+      return null;
+    }
+    const room = await this.chatService.getRoomByName(name);
+    if (!room || !room.isActive) return null;
+
+    // Check Socket.IO room membership
+    if (!client.rooms.has(name)) return null;
+
+    const isGuest = client.data.user?.type === 'guest' || username.startsWith('Guest_');
+    if (isGuest && room.type === 'private') return null;
+    if (!isGuest && await this.chatService.isPlatformBanned(username)) return null;
+    if (await this.chatService.isUserBanned(name, username)) return null;
+    if (options.requireWritable && await this.chatService.isUserMuted(name, username)) return null;
+    if (room.type === 'private' && !room.members?.includes(username)) return null;
+
+    // Check Redis presence by username (not socketId — socketId may differ
+    // in multi-tab or reconnect scenarios, Socket.IO room check above is the
+    // primary connection-level gate).
+    const presence = await this.chatService.getUsersInRoom(name);
+    if (!presence.some(user => user.name === username)) return null;
+
+    return { room, name, username };
+  }
+
+  private async authorizeMessageRoom(
+    client: AuthenticatedSocket,
+    requestedRoom: string,
+    messageId: string,
+    options: { requireWritable?: boolean } = {},
+  ) {
+    const access = await this.authorizeRoomAccess(client, requestedRoom, options);
+    if (!access) return null;
+    const message = await this.chatService.getMessageById(messageId);
+    if (!message || message.room !== access.name) return null;
+    return { ...access, message };
+  }
+
+  private validateRoomFileData(fileData: Dto.FileDataDto): Dto.FileDataDto {
+    // File metadata is client supplied, but the URL must point at our upload
+    // endpoint; otherwise a client can persist arbitrary external content.
+    let isServerUpload = fileData.url.startsWith('/uploads/') && !fileData.url.includes('..');
+    if (!isServerUpload) {
+      try {
+        const parsed = new URL(fileData.url);
+        const configuredOrigins = [
+          process.env.API_URL,
+          process.env.PUBLIC_API_URL,
+          process.env.NEXT_PUBLIC_API_URL,
+          'http://localhost:3001',
+          'http://127.0.0.1:3001',
+        ].filter(Boolean).map(origin => new URL(origin as string).origin);
+        isServerUpload = parsed.pathname.startsWith('/uploads/') &&
+          configuredOrigins.includes(parsed.origin);
+      } catch {
+        isServerUpload = false;
+      }
+    }
+    if (!isServerUpload) {
+      throw new WsException('Invalid file URL');
+    }
+    if (fileData.size > 10 * 1024 * 1024) {
+      throw new WsException('File size exceeds limit');
+    }
+    const allowedTypes = /^(image\/(jpeg|png|gif|webp)|application\/(pdf|msword|zip)|audio\/|video\/)/;
+    if (!allowedTypes.test(fileData.mimetype)) {
+      throw new WsException('File type not allowed');
+    }
+    return fileData;
+  }
+
 
 
   @SubscribeMessage('joinRoom')
@@ -202,6 +307,10 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
 
       // Resolve the room before checking membership or joining it.
       let roomDoc = await this.chatService.getRoomByName(room);
+      if (roomDoc && !roomDoc.isActive) {
+        client.emit('error', { message: 'Room is no longer active' });
+        return;
+      }
 
       // --- ðŸ›¡ï¸ 1. Check Platform-Level Ban (Registered Users Only) ---
       if (!isGuest) {
@@ -219,27 +328,14 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         return;
       }
 
-      // --- 🏠 4. Auto-create room if it doesn't exist ---
+      // Only the built-in public lobby may be bootstrapped on join.
+      // Custom rooms must be created explicitly via `createRoom`.
       if (!roomDoc) {
         if (room === 'general') {
-          // The built-in public room is available to every authenticated identity,
-          // including guests and registered users who are not yet verified.
           roomDoc = await this.chatService.findOrCreatePublicRoom('general', username);
         } else {
-          // Guests cannot create custom rooms.
-          if (isGuest) {
-            client.emit('error', { message: 'Guests cannot create rooms. Please register to create a room.' });
-            return;
-          }
-
-          // Registered users must meet eligibility requirements for custom rooms.
-          const { allowed, reason } = await this.chatService.canUserCreateRoomWithReason(username);
-          if (!allowed) {
-            client.emit('error', { message: reason ?? 'You are not eligible to create rooms.' });
-            return;
-          }
-
-          roomDoc = await this.chatService.findOrCreatePublicRoom(room, username);
+          client.emit('error', { status: 404, message: 'Room not found' });
+          return;
         }
       }
 
@@ -258,8 +354,9 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         }
       }
 
-      // Auto-promote dev owner if applicable â€” now uses env-based OWNER_ID, not admins array
-      // (legacy admin_owner promotion removed; use OWNER_ID in .env instead)
+      if (!isGuest && roomDoc.type === 'public') {
+        await this.chatService.addMemberToRoom(room, username);
+      }
 
       // Join Socket.io room
       client.join(room);
@@ -308,7 +405,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       this.server.to(room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room));
 
       // ✅ Tell the client exactly what their username resolved to!
-      client.emit('roomJoined', { room, username });
+      client.emit('roomJoined', { room, username, isGuest });
 
       // Emit room info for the client
       if (roomDoc) {
@@ -342,7 +439,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       const roomName = InputSanitizer.sanitizeRoomName(data.room);
       const roomDoc = await this.chatService.getRoomByName(roomName);
 
-      if (roomDoc) {
+      if (roomDoc && (await this.authorizeRoomAccess(client, roomName))) {
         client.emit('roomInfo', {
           name: roomDoc.name,
           description: roomDoc.description,
@@ -363,8 +460,8 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
   @SubscribeMessage('getRooms')
   async handleGetRooms(@ConnectedSocket() client: AuthenticatedSocket) {
     try {
-      const rooms = await this.chatService.getAllPublicRooms();
-      client.emit('roomsList', rooms);
+      const rooms = await this.chatService.getRoomsVisibleToUser(client.data.user?.username);
+      client.emit('roomsList', rooms.map(room => this.serializeRoom(room)));
 
       // Also send room count info for the current user
       const username = client.data.user?.username;
@@ -384,6 +481,11 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       const room = await this.chatService.getRoomById(data.roomId);
       if (!room) {
         client.emit('error', { message: 'Room not found' });
+        return;
+      }
+      const access = await this.authorizeRoomAccess(client, room.name);
+      if (!access) {
+        client.emit('error', { status: 403, message: 'Forbidden' });
         return;
       }
       client.emit('roomInfo', {
@@ -408,6 +510,11 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Authentication required' });
         return;
       }
+      const access = await this.authorizeRoomAccess(client, data.room, { requireWritable: true });
+      if (!access) {
+        client.emit('error', { status: 403, message: 'You are not authorized to use this room.' });
+        return;
+      }
 
       const ip = client.handshake.address;
 
@@ -429,19 +536,6 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       }
 
       // 3. CHECK ROOM BAN â€” banned users cannot message even if they slipped past joinRoom
-      const isRoomBanned = await this.chatService.isUserBanned(data.room, username);
-      if (isRoomBanned) {
-        client.emit('error', { message: 'You are banned from this room and cannot send messages.' });
-        return;
-      }
-
-      // 4. CHECK MUTE STATUS
-      const isMuted = await this.chatService.isUserMuted(data.room, username);
-      if (isMuted) {
-        client.emit('error', { message: 'You have been muted in this room and cannot send messages.' });
-        return;
-      }
-
       // 5. CHECK RATE LIMIT
       if (!(await this.checkRateLimit(username, ip))) {
         console.log('[DEBUG] About to emit error with message: - chat.gateway.ts:233', 'Rate limit exceeded. Please slow down.');
@@ -503,11 +597,15 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       let replyToMessage = null;
       if (data.replyTo) {
         replyToMessage = await this.chatService.getMessageById(data.replyTo);
+        if (replyToMessage && replyToMessage.room !== access.name) {
+          client.emit('error', { message: 'Reply message is not in this room' });
+          return;
+        }
       }
 
       // 9. CREATE MESSAGE
       const message = await this.chatService.createMessage({
-        room: data.room,
+        room: access.name,
         sender: username,
         message: sanitizedMessage,
         messageType: data.messageType || 'text',
@@ -523,13 +621,13 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
 
 
       // 10. BROADCAST MESSAGE
-      this.server.to(data.room).emit('receiveMessage', message);
+      this.server.to(access.name).emit('receiveMessage', message);
 
       // 11. SEND MENTION NOTIFICATIONS
       // 11. SEND MENTION NOTIFICATIONS
       if (mentions.length > 0) {
         for (const mentionedUser of mentions) {
-          const roomUsers = await this.chatService.getUsersInRoom(data.room);
+          const roomUsers = await this.chatService.getUsersInRoom(access.name);
           const mentionedUserData = roomUsers.find(u => u.name === mentionedUser);
 
           // ðŸ”” 1. Real-time socket notification (existing behavior)
@@ -545,7 +643,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
           await this.notificationService.createMentionNotification(
             mentionedUser,
             username,
-            data.room,
+            access.name,
             message._id.toString(),
             sanitizedMessage
           );
@@ -572,6 +670,11 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Authentication required' });
         return;
       }
+      const access = await this.authorizeRoomAccess(client, data.room, { requireWritable: true });
+      if (!access) {
+        client.emit('error', { status: 403, message: 'You are not authorized to use this room.' });
+        return;
+      }
       const ip = client.handshake.address;
 
       // Check rate limit
@@ -587,9 +690,16 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Invalid GIF URL' });
         return;
       }
+      if (data.replyTo) {
+        const reply = await this.chatService.getMessageById(data.replyTo);
+        if (reply && reply.room !== access.name) {
+          client.emit('error', { message: 'Reply message is not in this room' });
+          return;
+        }
+      }
 
       const message = await this.chatService.createMessage({
-        room: data.room,
+        room: access.name,
         sender: username,
         message: data.gifUrl,
         messageType: 'gif',
@@ -607,7 +717,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         readBy: [username],
       });
 
-      this.server.to(data.room).emit('receiveMessage', message);
+      this.server.to(access.name).emit('receiveMessage', message);
     } catch (error) {
       client.emit('error', { message: 'Failed to send GIF' });
     }
@@ -626,8 +736,13 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Authentication required to edit messages.' });
         return;
       }
+      const access = await this.authorizeMessageRoom(client, data.room, data.messageId);
+      if (!access || access.message.sender !== username) {
+        client.emit('error', { message: 'Message is not in an authorized room or is not yours.' });
+        return;
+      }
       // Fetch the original message and verify ownership
-      const original = await this.chatService.getMessageById(data.messageId);
+      const original = access.message;
       if (!original || original.sender !== username) {
         client.emit('error', { message: 'You can only edit your own messages.' });
         return;
@@ -647,7 +762,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       );
 
       if (updatedMessage) {
-        this.server.to(data.room).emit('messageEdited', updatedMessage);
+        this.server.to(access.name).emit('messageEdited', updatedMessage);
       }
     } catch (error) {
       SecurityLogger.logError(error, { event: 'editMessage', user: client.data.user?.username });
@@ -667,21 +782,18 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         return;
       }
 
-      const message = await this.chatService.getMessageById(data.messageId);
-      if (!message) {
+      const access = await this.authorizeMessageRoom(client, data.room, data.messageId);
+      if (!access) {
         client.emit('error', { message: 'Message not found.' });
         return;
       }
+      const message = access.message;
 
-      const roomDoc = await this.chatService.getRoomByName(data.room);
-      if (!roomDoc) {
-        client.emit('error', { message: 'Room not found.' });
-        return;
-      }
+      const roomDoc = access.room;
 
       const isSender = message.sender === username;
-      const deleterWeight = await this.chatService.getUserHierarchyWeight(username, data.room);
-      const targetWeight = await this.chatService.getUserHierarchyWeight(message.sender, data.room);
+      const deleterWeight = await this.chatService.getUserHierarchyWeight(username, access.name);
+      const targetWeight = await this.chatService.getUserHierarchyWeight(message.sender, access.name);
 
       if (!isSender && deleterWeight <= targetWeight) {
         client.emit('error', { message: 'You do not have permission to delete this message.' });
@@ -689,7 +801,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       }
 
       await this.chatService.deleteMessage(data.messageId);
-      this.server.to(data.room).emit('messageDeleted', {
+      this.server.to(access.name).emit('messageDeleted', {
         messageId: data.messageId,
       });
     } catch (error) {
@@ -707,6 +819,11 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       const authUsername = client.data.user?.username;
       if (!authUsername) {
         client.emit('error', { message: 'Authentication required to react to messages.' });
+        return;
+      }
+      const access = await this.authorizeMessageRoom(client, data.room, data.messageId, { requireWritable: true });
+      if (!access) {
+        client.emit('error', { message: 'Message is not in an authorized room.' });
         return;
       }
 
@@ -727,7 +844,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       }
 
       if (updatedMessage) {
-        this.server.to(data.room).emit('messageReaction', {
+        this.server.to(access.name).emit('messageReaction', {
           messageId: data.messageId,
           reactions: updatedMessage.reactions,
         });
@@ -746,6 +863,8 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
     try {
       const authUsername = client.data.user?.username;
       if (!authUsername) return; // Silent fail if not authenticated
+      const access = await this.authorizeMessageRoom(client, data.room, data.messageId);
+      if (!access) return;
 
       const updatedMessage = await this.chatService.markAsRead(
         data.messageId,
@@ -753,7 +872,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       );
 
       if (updatedMessage) {
-        this.server.to(data.room).emit('messageRead', {
+        this.server.to(access.name).emit('messageRead', {
           messageId: data.messageId,
           readBy: updatedMessage.readBy,
         });
@@ -772,10 +891,12 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
     try {
       const authUsername = client.data.user?.username;
       if (!authUsername) return; // Silent fail if not authenticated
+      const access = await this.authorizeRoomAccess(client, data.room);
+      if (!access) return;
 
-      await this.chatService.markRoomAsRead(data.room, authUsername);
+      await this.chatService.markRoomAsRead(access.name, authUsername);
 
-      this.server.to(data.room).emit('roomMarkedAsRead', {
+      this.server.to(access.name).emit('roomMarkedAsRead', {
         username: authUsername,
       });
     } catch (error) {
@@ -795,6 +916,11 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Authentication required' });
         return;
       }
+      const access = await this.authorizeRoomAccess(client, data.room);
+      if (!access) {
+        client.emit('error', { message: 'You are not authorized to search this room.' });
+        return;
+      }
 
       // Sanitize search query
       const query = InputSanitizer.sanitizeSearchQuery(data.query || '');
@@ -811,7 +937,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         return;
       }
 
-      const results = await this.chatService.searchMessages(data.room, query, 50, data.filters);
+      const results = await this.chatService.searchMessages(access.name, query, 50, data.filters);
       client.emit('searchResults', results);
     } catch (error) {
       SecurityLogger.logError(error, { event: 'searchMessages', user: client.data.user?.username });
@@ -830,12 +956,13 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Authentication required to pin messages.' });
         return;
       }
-
-      const roomDoc = await this.chatService.getRoomByName(data.room);
-      if (!roomDoc) {
-        client.emit('error', { message: 'Room not found.' });
+      const access = await this.authorizeMessageRoom(client, data.room, data.messageId);
+      if (!access) {
+        client.emit('error', { message: 'Message is not in an authorized room.' });
         return;
       }
+
+      const roomDoc = access.room;
 
       const isGlobalMod = await this.chatService.isGlobalModOrAdmin(username);
       const isPlatformOwner = this.chatService.isOwner(username);
@@ -847,10 +974,10 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         return;
       }
 
-      const pinnedMessage = await this.chatService.pinMessage(data.messageId);
+      const pinnedMessage = await this.chatService.pinMessage(access.message._id.toString());
 
       if (pinnedMessage) {
-        this.server.to(data.room).emit('messagePinned', pinnedMessage);
+        this.server.to(access.name).emit('messagePinned', pinnedMessage);
       }
     } catch (error) {
       SecurityLogger.logError(error, { event: 'pinMessage', user: client.data.user?.username });
@@ -869,12 +996,13 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Authentication required to unpin messages.' });
         return;
       }
-
-      const roomDoc = await this.chatService.getRoomByName(data.room);
-      if (!roomDoc) {
-        client.emit('error', { message: 'Room not found.' });
+      const access = await this.authorizeMessageRoom(client, data.room, data.messageId);
+      if (!access) {
+        client.emit('error', { message: 'Message is not in an authorized room.' });
         return;
       }
+
+      const roomDoc = access.room;
 
       const isGlobalMod = await this.chatService.isGlobalModOrAdmin(username);
       const isPlatformOwner = this.chatService.isOwner(username);
@@ -886,10 +1014,10 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         return;
       }
 
-      const unpinnedMessage = await this.chatService.unpinMessage(data.messageId);
+      const unpinnedMessage = await this.chatService.unpinMessage(access.message._id.toString());
 
       if (unpinnedMessage) {
-        this.server.to(data.room).emit('messageUnpinned', {
+        this.server.to(access.name).emit('messageUnpinned', {
           messageId: data.messageId,
         });
       }
@@ -910,6 +1038,11 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Authentication required' });
         return;
       }
+      const access = await this.authorizeRoomAccess(client, data.room, { requireWritable: true });
+      if (!access) {
+        client.emit('error', { status: 403, message: 'You are not authorized to upload to this room.' });
+        return;
+      }
       const ip = client.handshake.address;
 
       // Check rate limit for file uploads
@@ -919,12 +1052,12 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       }
 
       const message = await this.chatService.saveFileMessage(
-        data.room,
+        access.name,
         username,
-        data.fileData,
+        this.validateRoomFileData(data.fileData),
       );
 
-      this.server.to(data.room).emit('receiveMessage', message);
+      this.server.to(access.name).emit('receiveMessage', message);
     } catch (error) {
       SecurityLogger.logError(error, { event: 'uploadFile', user: client.data.user?.username });
       console.error('File upload error: - chat.gateway.ts:658', error);
@@ -942,13 +1075,18 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Authentication required to report messages.' });
         return;
       }
+      const access = await this.authorizeMessageRoom(client, data.room, data.messageId);
+      if (!access) {
+        client.emit('error', { message: 'Message is not in an authorized room.' });
+        return;
+      }
 
-      await this.chatService.updateMessage(data.messageId, {
+      await this.chatService.updateMessage(access.message._id.toString(), {
         isReported: true,
       });
 
       // Notify moderators
-      this.server.to(data.room).emit('messageReported', {
+      this.server.to(access.name).emit('messageReported', {
         messageId: data.messageId,
         reportedBy: authUsername,
         reason: data.reason,
@@ -972,9 +1110,12 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       return;
     }
 
-    client.to(data.room).emit('userTyping', {
+    this.authorizeRoomAccess(client, data.room).then(access => {
+      if (!access) return;
+      client.to(access.name).emit('userTyping', {
       username,
       isTyping: data.isTyping,
+      });
     });
   }
 
@@ -1041,45 +1182,84 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
     @ConnectedSocket() client: AuthenticatedSocket,
   ) {
     try {
-      const username = client.data.user?.username;
-
-      // 1. Block Guests
-      if (!username) {
+      const identity = client.data.user;
+      if (identity?.type !== 'access' || !identity.userId || !identity.username) {
         return client.emit('error', { message: 'Guests cannot create rooms. Please register an account.' });
       }
 
-      // 2. Eligibility + quota check
+      const authenticatedUser = await this.chatService.getUserById(identity.userId);
+      if (!authenticatedUser || authenticatedUser.username !== identity.username) {
+        return client.emit('error', { status: 401, message: 'Authentication required' });
+      }
+      const username = authenticatedUser.username;
+
+      if (await this.chatService.isPlatformBanned(username)) {
+        return client.emit('error', { message: 'Your account is banned from the platform.' });
+      }
+
       const { allowed, reason } = await this.chatService.canUserCreateRoomWithReason(username);
       if (!allowed) {
         return client.emit('error', { message: reason ?? 'You are not eligible to create rooms.' });
       }
 
-      // Sanitize inputs
       const roomName = InputSanitizer.sanitizeRoomName(data.name);
-      const roomType = data.type === 'private' ? 'private' : 'public';
+      const description = data.description
+        ? InputSanitizer.sanitizeText(data.description, 500)
+        : '';
+      const roomType: 'public' | 'private' =
+        data.type === 'private' || data.isPrivate === true ? 'private' : 'public';
 
       const room = await this.chatService.createRoom({
         name: roomName,
-        description: data.description || '',
+        description,
         type: roomType,
         createdBy: username,
-        members: [username],
-        moderators: [],
-        isActive: true,
       });
 
-      client.emit('roomCreated', room);
+      // Auto-join the creator to the Socket.IO room and Redis presence
+      client.join(room.name);
+      const dbUser = await this.chatService.getUserWithRole(username);
+      await this.chatService.addUserToRoom(room.name, {
+        name: username,
+        displayName: dbUser?.displayName || username,
+        gender: 'other',
+        country: '',
+        socketId: client.id,
+        isActive: true,
+        avatar: dbUser?.avatar || undefined,
+        status: 'online',
+      });
 
-      // Send updated room count to the creator
+      client.emit('roomCreated', this.serializeRoom(room));
+      client.emit('roomInfo', {
+        name: room.name,
+        description: room.description,
+        type: room.type,
+      });
+      client.emit('roomJoined', { room: room.name, username, isGuest: false });
+
       const roomCount = await this.chatService.getUserRoomCount(username);
       client.emit('roomCountInfo', roomCount);
 
-      // Only broadcast update if the room is public
       if (room.type === 'public') {
-        this.server.emit('roomListUpdated', await this.chatService.getAllPublicRooms());
+        this.server.emit(
+          'roomListUpdated',
+          (await this.chatService.getAllPublicRooms()).map(publicRoom => this.serializeRoom(publicRoom)),
+        );
+      } else {
+        client.emit(
+          'roomsList',
+          (await this.chatService.getRoomsVisibleToUser(username)).map(visibleRoom => this.serializeRoom(visibleRoom)),
+        );
       }
     } catch (error) {
-      client.emit('error', { message: 'Failed to create room' });
+      SecurityLogger.logError(error, { event: 'createRoom', user: client.data.user?.username });
+      const message =
+        error instanceof Error &&
+        /already exists|cannot be recreated|Invalid room|Room name/i.test(error.message)
+          ? error.message
+          : 'Failed to create room';
+      client.emit('error', { message });
     }
   }
 
@@ -1101,9 +1281,13 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         return;
       }
       const username = authenticatedUser.username;
+      if (await this.chatService.isPlatformBanned(username)) {
+        client.emit('error', { message: 'Your account is banned from the platform.' });
+        return;
+      }
 
       const room = await this.chatService.getRoomById(data.roomId);
-      if (!room) {
+      if (!room || !room.isActive) {
         client.emit('error', { status: 404, message: 'Room not found' });
         return;
       }
@@ -1235,18 +1419,34 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Room not found.' });
         return;
       }
+      const access = await this.authorizeRoomAccess(client, room.name);
+      if (!access) {
+        client.emit('error', { status: 403, message: 'You must be an active room member to invite users.' });
+        return;
+      }
+      const canInvite = room.createdBy === inviterUsername ||
+        room.moderators?.includes(inviterUsername) ||
+        await this.chatService.isGlobalModOrAdmin(inviterUsername) ||
+        this.chatService.isOwner(inviterUsername);
+      if (!canInvite) {
+        client.emit('error', { status: 403, message: 'You do not have permission to invite users.' });
+        return;
+      }
 
       // We need to create an actual invite link
       // For now, let's just trigger a notification if we have the service
       // But we need the inviteService to generate a code, which isn't injected directly in gateway yet
       // As a fallback, emit an event that directly alerts the user or creates a simple notification
 
-      this.server.emit('roomInviteReceived', {
-        targetUsername: data.targetUsername,
-        inviterUsername,
-        roomName: room.name,
-        roomId: room._id.toString()
-      });
+      const targetSockets = await this.chatService.getUserSocketIds(data.targetUsername);
+      for (const socketId of targetSockets) {
+        this.server.to(socketId).emit('roomInviteReceived', {
+          targetUsername: data.targetUsername,
+          inviterUsername,
+          roomName: room.name,
+          roomId: room._id.toString()
+        });
+      }
 
       await this.notificationService.createRoomInviteNotification(
         data.targetUsername,
@@ -1291,7 +1491,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       await this.chatService.deleteRoom(data.roomId);
 
       this.server.to(room.name).emit('roomDeleted', { roomId: data.roomId });
-      this.server.emit('roomListUpdated', await this.chatService.getAllPublicRooms());
+      this.server.emit('roomListUpdated', (await this.chatService.getAllPublicRooms()).map(room => this.serializeRoom(room)));
     } catch (error) {
       SecurityLogger.logError(error, { event: 'deleteRoom', user: client.data.user?.username });
       client.emit('error', { message: 'Failed to delete room' });
@@ -1319,6 +1519,10 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
 
       const roomDoc = await this.chatService.getRoomByName(room);
       if (!roomDoc) return;
+      if (!await this.authorizeRoomAccess(client, room)) {
+        client.emit('error', { status: 403, message: 'You must be an active room member.' });
+        return;
+      }
 
       // ðŸ‘‘ OWNER PROTECTION: Nobody can kick the platform owner
       if (this.chatService.isOwner(targetUsername)) {
@@ -1386,6 +1590,15 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       const roomDoc = await this.chatService.getRoomByName(room);
       if (!roomDoc) {
         client.emit('error', { message: 'Room not found' });
+        return;
+      }
+      const access = await this.authorizeRoomAccess(client, roomDoc.name);
+      if (!access) {
+        client.emit('error', { status: 403, message: 'You must be an active room member.' });
+        return;
+      }
+      if (!await this.authorizeRoomAccess(client, room)) {
+        client.emit('error', { status: 403, message: 'You must be an active room member.' });
         return;
       }
 
@@ -1456,6 +1669,10 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Room not found' });
         return;
       }
+      if (!await this.authorizeRoomAccess(client, room)) {
+        client.emit('error', { status: 403, message: 'You must be an active room member.' });
+        return;
+      }
 
       // ðŸ‘‘ OWNER PROTECTION: Nobody can mute the platform owner
       if (this.chatService.isOwner(targetUsername)) {
@@ -1517,6 +1734,10 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Room not found' });
         return;
       }
+      if (!await this.authorizeRoomAccess(client, room)) {
+        client.emit('error', { status: 403, message: 'You must be an active room member.' });
+        return;
+      }
 
       // âš–ï¸ HIERARCHY ENGINE
       const actorWeight = await this.chatService.getUserHierarchyWeight(moderator, room);
@@ -1566,6 +1787,10 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       const roomDoc = await this.chatService.getRoomByName(room);
       if (!roomDoc) {
         client.emit('error', { message: 'Room not found' });
+        return;
+      }
+      if (!await this.authorizeRoomAccess(client, room)) {
+        client.emit('error', { status: 403, message: 'You must be an active room member.' });
         return;
       }
 
@@ -1628,6 +1853,11 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Room not found' });
         return;
       }
+      const access = await this.authorizeRoomAccess(client, roomDoc.name);
+      if (!access) {
+        client.emit('error', { status: 403, message: 'You must be an active room member.' });
+        return;
+      }
 
       const canView = roomDoc.createdBy === username ||
         roomDoc.moderators?.includes(username) ||
@@ -1639,8 +1869,8 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         return;
       }
 
-      const bans = await this.chatService.getRoomBans(data.room);
-      client.emit('roomBans', { room: data.room, bans });
+      const bans = await this.chatService.getRoomBans(access.name);
+      client.emit('roomBans', { room: access.name, bans });
     } catch (error) {
       SecurityLogger.logError(error, { event: 'getRoomBans', user: client.data.user?.username });
       client.emit('error', { message: 'Failed to get room bans' });
@@ -1733,6 +1963,10 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         client.emit('error', { message: 'Room not found' });
         return;
       }
+      if (!await this.authorizeRoomAccess(client, room.name)) {
+        client.emit('error', { status: 403, message: 'You must be an active room member.' });
+        return;
+      }
 
       // Security checks: actor identity & hierarchy
       const isPlatformOwner = this.chatService.isOwner(moderator);
@@ -1769,7 +2003,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
       }
 
       // Room-ban check â€” if they're banned from the room, disallow room-level promotions
-      const isRoomBanned = await this.chatService.isUserBanned(data.room, data.username);
+      const isRoomBanned = await this.chatService.isUserBanned(room.name, data.username);
       if (isRoomBanned) {
         client.emit('error', { message: 'Target user is banned from the room.' });
         return;
@@ -1789,7 +2023,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         await this.notificationService.createPromotedNotification(
           data.username,
           moderator,
-          data.room,
+          room.name,
           'admin'
         );
 
@@ -1800,7 +2034,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         });
 
         // Broadcast updated users/roles for the room so clients refresh
-        this.server.to(data.room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(data.room));
+        this.server.to(room.name).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room.name));
         return;
       }
 
@@ -1816,7 +2050,7 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         await this.notificationService.createPromotedNotification(
           data.username,
           moderator,
-          data.room,
+          room.name,
           'admin_removed'
         );
 
@@ -1826,42 +2060,42 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
           by: moderator,
         });
 
-        this.server.to(data.room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(data.room));
+        this.server.to(room.name).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room.name));
         return;
       }
 
       // Room-level promotions/demotions: moderator/member
       if (data.role === 'moderator') {
-        await this.chatService.promoteUser(data.room, data.username, 'moderator');
+        await this.chatService.promoteUser(room.name, data.username, 'moderator');
 
         await this.notificationService.createPromotedNotification(
           data.username,
           moderator,
-          data.room,
+          room.name,
           'moderator'
         );
 
-        this.server.to(data.room).emit('userPromoted', {
+        this.server.to(room.name).emit('userPromoted', {
           username: data.username,
           role: 'moderator',
           by: moderator
         });
 
-        this.server.to(data.room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(data.room));
+        this.server.to(room.name).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room.name));
         return;
       }
 
       if (data.role === 'member') {
         // handle removal of moderator role in room (if exists)
-        await this.chatService.promoteUser(data.room, data.username, 'member');
+        await this.chatService.promoteUser(room.name, data.username, 'member');
 
-        this.server.to(data.room).emit('userPromoted', {
+        this.server.to(room.name).emit('userPromoted', {
           username: data.username,
           role: 'member',
           by: moderator
         });
 
-        this.server.to(data.room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(data.room));
+        this.server.to(room.name).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room.name));
         return;
       }
 
@@ -1883,6 +2117,11 @@ export class ChatGateway implements OnGatewayInit, OnGatewayDisconnect, OnGatewa
         return;
       }
       const room = InputSanitizer.sanitizeRoomName(data.room);
+      const access = await this.authorizeRoomAccess(client, room);
+      if (!access) {
+        client.emit('error', { status: 403, message: 'You are not an active member of this room.' });
+        return;
+      }
 
       client.leave(room);
       await this.chatService.removeUserFromRoom(room, username);

@@ -18,7 +18,14 @@ export class FileDataDto {
 }
 export class GifDataDto { @IsOptional() @IsNumber() @Min(0) @Max(10000) width?: number; @IsOptional() @IsNumber() @Min(0) @Max(10000) height?: number; @IsOptional() @IsString() @MaxLength(2048) preview?: string; }
 export class SearchFiltersDto { @IsOptional() @IsString() @MaxLength(50) from?: string; @IsOptional() @IsString() @MaxLength(100) has?: string; @IsOptional() @IsString() @MaxLength(40) before?: string; @IsOptional() @IsString() @MaxLength(40) after?: string; @IsOptional() @IsString() @MaxLength(50) mentions?: string; }
-export class ProfileUpdatesDto { @IsOptional() @IsString() @MaxLength(100) displayName?: string; @IsOptional() @IsString() @MaxLength(500) bio?: string; @IsOptional() @IsString() @MaxLength(2048) avatar?: string; @IsOptional() @IsString() @MaxLength(2048) coverPhoto?: string; }
+export class ProfileUpdatesDto {
+  @IsOptional() @IsString() @MaxLength(100) displayName?: string;
+  @IsOptional() @IsString() @MaxLength(500) bio?: string;
+  @IsOptional() @IsString() @MaxLength(2048) avatar?: string;
+  @IsOptional() @IsString() @MaxLength(2048) coverPhoto?: string;
+  @IsOptional() @IsInt() @Min(13) @Max(120) age?: number | null;
+  @IsOptional() @IsEnum(['online', 'offline', 'away', 'busy', 'dnd']) status?: 'online' | 'offline' | 'away' | 'busy' | 'dnd';
+}
 
 export class RoomDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(ROOM) room: string; }
 export class UsernameDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) username: string; }
@@ -40,7 +47,12 @@ export class ReportMessageDto extends RoomMessageDto { @IsOptional() @IsString()
 export class TypingDto extends RoomDto { @IsBoolean() isTyping: boolean; }
 export class DmTypingDto extends ConversationDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) receiverUsername: string; @IsBoolean() isTyping: boolean; }
 export class UpdateProfileDto { @ValidateNested() @Type(() => ProfileUpdatesDto) updates: ProfileUpdatesDto; }
-export class CreateRoomDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(ROOM) name: string; @IsOptional() @IsString() @MaxLength(500) description?: string; @IsEnum(['public','private']) type: 'public'|'private'; }
+export class CreateRoomDto {
+  @IsString() @IsNotEmpty() @MaxLength(50) @Matches(ROOM) name: string;
+  @IsOptional() @IsString() @MaxLength(500) description?: string;
+  @IsEnum(['public', 'private']) type: 'public' | 'private';
+  @IsOptional() @IsBoolean() isPrivate?: boolean;
+}
 export class JoinRoomByIdDto extends RoomIdDto { @IsOptional() @IsString() @MaxLength(100) displayName?: string; @IsOptional() @IsString() @MaxLength(50) country?: string; @IsOptional() @IsEnum(['male','female','other']) gender?: 'male'|'female'|'other'; @IsOptional() @IsString() @MaxLength(2048) avatar?: string; }
 export class TargetUserDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) usernameToBlock: string; }
 export class TargetUnblockUserDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) usernameToUnblock: string; }

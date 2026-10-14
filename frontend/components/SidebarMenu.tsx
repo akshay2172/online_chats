@@ -29,7 +29,7 @@ interface SidebarMenuProps {
     currentUserRole: string;
     currentUserGlobalRole?: string;
     // Notifications
-    unreadCount?: number;
+    notificationUnreadCount?: number;
     // DM props
     dmConversations: any[];
     activeDMConversation: any;
@@ -50,6 +50,7 @@ interface SidebarMenuProps {
     onJoinRoom: (roomId: string) => void;
     onLeaveRoom: (roomId: string) => void;
     onDeleteRoom: (roomId: string) => void;
+    onCreateInvite?: (roomName: string) => Promise<string | null>;
     onSwitchRoom: (roomId: string) => void;
     onUnbanUser: (room: string, username: string) => void;
     onGetRoomBans: (room: string) => void;
@@ -154,7 +155,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
             { icon: <User className="w-5 h-5" />, label: 'Profile', panel: 'profile', guestHidden: true },
             { icon: <UserPlus className="w-5 h-5" />, label: 'Friends', panel: 'friends', guestHidden: true },
             { icon: <Users className="w-5 h-5" />, label: 'Site Users', panel: 'siteUsers' },
-            { icon: <Bell className="w-5 h-5" />, label: 'Notifications', panel: 'notifications', badge: props.unreadCount },
+            { icon: <Bell className="w-5 h-5" />, label: 'Notifications', panel: 'notifications', badge: props.notificationUnreadCount },
             { icon: <MessageCircle className="w-5 h-5" />, label: 'Direct Messages', action: () => window.dispatchEvent(new CustomEvent('openDMCard')), badge: props.dmUnreadTotal, guestHidden: true },
             { icon: <Home className="w-5 h-5" />, label: 'Rooms', panel: 'rooms', dividerAfter: true },
             { icon: <Settings className="w-5 h-5" />, label: 'Settings', panel: 'settings' },
@@ -199,12 +200,12 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                     <ProfileCard
                         username={viewingProfileUsername}
                         isOwnProfile={viewingProfileUsername === props.username}
-                        onStartDM={!props.isGuest ? handleStartDM : undefined}
-                        onSendFriendRequest={!props.isGuest ? props.onSendFriendRequest : undefined}
-                        onBlockUser={!props.isGuest ? props.onBlockUser : undefined}
-                        onUnblockUser={!props.isGuest ? props.onUnblockUser : undefined}
-                        onReportProfile={!props.isGuest ? props.onReportProfile : undefined}
-                        onInviteToRoom={!props.isGuest ? props.onInviteToRoom : undefined}
+                        onStartDM={handleStartDM}
+                        onSendFriendRequest={props.onSendFriendRequest}
+                        onBlockUser={props.onBlockUser}
+                        onUnblockUser={props.onUnblockUser}
+                        onReportProfile={props.onReportProfile}
+                        onInviteToRoom={props.onInviteToRoom}
                         fallbackData={siteUser ? {
                             displayName: siteUser.displayName || siteUser.name || siteUser.username,
                             avatar: siteUser.avatar,
@@ -256,6 +257,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         onJoinRoom={props.onJoinRoom}
                         onLeaveRoom={props.onLeaveRoom}
                         onDeleteRoom={props.onDeleteRoom}
+                        onCreateInvite={props.onCreateInvite}
                         onSwitchRoom={props.onSwitchRoom}
                         onUnbanUser={props.onUnbanUser}
                         onGetRoomBans={props.onGetRoomBans}

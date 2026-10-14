@@ -79,7 +79,7 @@ export class InputSanitizer {
       throw new Error('This username is reserved');
     }
 
-    return validator.escape(username);
+    return username;
   }
 
   // Sanitize email
@@ -118,7 +118,7 @@ export class InputSanitizer {
       throw new Error('Room name can only contain letters, numbers, spaces, hyphens, and underscores');
     }
 
-    return validator.escape(roomName);
+    return roomName;
   }
 
   // Sanitize file names

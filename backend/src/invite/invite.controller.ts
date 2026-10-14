@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Delete, Body, Param, UseGuards, Req, UnauthorizedException } from '@nestjs/common';
+import { Controller, Get, Post, Delete, Body, Param, UseGuards, Req, UnauthorizedException, NotFoundException } from '@nestjs/common';
 import { Request } from 'express';
 import { InviteService, InviteDuration } from './invite.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -46,13 +46,17 @@ export class InviteController {
   }
 
   @Get('room/:roomName')
-  async getRoomInvites(@Param('roomName') roomName: string) {
-    return await this.inviteService.getRoomInvites(roomName);
+  @UseGuards(JwtAuthGuard)
+  async getRoomInvites(@Param('roomName') roomName: string, @Req() req: AuthenticatedRequest) {
+    if (!req.user?.username) throw new UnauthorizedException('Authentication required');
+    return await this.inviteService.getRoomInvites(roomName, req.user.username);
   }
 
   @Get(':code')
   async getInvite(@Param('code') code: string) {
-    return await this.inviteService.getInvite(code);
+    const invite = await this.inviteService.getPublicInvite(code);
+    if (!invite) throw new NotFoundException('Invalid or expired invite');
+    return invite;
   }
 
   @Post(':code/deactivate')
