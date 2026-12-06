@@ -1,0 +1,505 @@
+import { SubscribeMessage, MessageBody, ConnectedSocket } from '@nestjs/websockets';
+import { AuthenticatedSocket } from '../../../middleware/socket-auth.middleware';
+import { InputSanitizer } from '../../utils/input-sanitizer';
+import { SecurityLogger } from '../../utils/security-logger';
+import { ChatService } from '../chat.service';
+import * as Dto from '../dto/chat.dto';
+
+
+import { ChatGatewayBase } from './chat.gateway-base';
+
+export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
+  @SubscribeMessage('joinRoom')
+  async handleJoinRoom(
+    @MessageBody() data: Dto.JoinRoomDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      // --- SECURITY FIX: Guest Identity Segregation ---
+      let username = client.data.user?.username;
+      const isGuest = client.data.user?.type === 'guest';
+
+      if (isGuest) {
+        if (!data.username) {
+          client.emit('error', { message: 'Username required for guests' });
+          return;
+        }
+        // Prevent 'Guest_Guest_name' if they reconnect with the prefix already applied
+        const cleanName = data.username.replace(/^Guest_/i, '');
+        // Enforce prefix
+        username = `Guest_${InputSanitizer.sanitizeUsername(cleanName)}`;
+      }
+      // ------------------------------------------------
+
+      const ip = client.handshake.address;
+
+      if (!data.room || data.room === 'undefined') {
+        client.emit('error', { message: 'Invalid room ID' });
+        return;
+      }
+      const room = InputSanitizer.sanitizeRoomName(data.room);
+      const country = InputSanitizer.sanitizeText(data.country, 50);
+      const gender = InputSanitizer.sanitizeGender(data.gender);
+
+      const identity = client.data.user;
+      let authenticatedUser: Awaited<ReturnType<ChatService['getUserById']>> = null;
+      if (!isGuest) {
+        if (!identity?.userId || !username) {
+          client.emit('error', { status: 401, message: 'Authentication required' });
+          return;
+        }
+        authenticatedUser = await this.chatService.getUserById(identity.userId);
+        if (!authenticatedUser || authenticatedUser.username !== username) {
+          client.emit('error', { status: 401, message: 'Authentication required' });
+          return;
+        }
+        username = authenticatedUser.username;
+      }
+
+      // Resolve the room before checking membership or joining it.
+      let roomDoc = await this.chatService.getRoomByName(room);
+      if (roomDoc && !roomDoc.isActive) {
+        client.emit('error', { message: 'Room is no longer active' });
+        return;
+      }
+
+      // --- ðŸ›¡ï¸ 1. Check Platform-Level Ban (Registered Users Only) ---
+      if (!isGuest) {
+        const isPlatformBanned = await this.chatService.isPlatformBanned(username);
+        if (isPlatformBanned) {
+          client.emit('error', { message: 'Your account has been banned from the platform.' });
+          return;
+        }
+      }
+
+      // --- 🚫 2. Check Room-Level Ban ---
+      const isBanned = await this.chatService.isUserBanned(room, username);
+      if (isBanned) {
+        client.emit('error', { message: 'You are banned from this room' });
+        return;
+      }
+
+      // Only the built-in public lobby may be bootstrapped on join.
+      // Custom rooms must be created explicitly via `createRoom`.
+      if (!roomDoc) {
+        if (room === 'general') {
+          roomDoc = await this.chatService.findOrCreatePublicRoom('general', username);
+        } else {
+          client.emit('error', { status: 404, message: 'Room not found' });
+          return;
+        }
+      }
+
+      // Re-check after the atomic upsert: a concurrent request may have
+      // created a private room while this join request was in flight.
+      if (roomDoc.type === 'private') {
+        if (isGuest) {
+          client.emit('error', { status: 403, message: 'Forbidden: private rooms require membership' });
+          return;
+        }
+        const isMember = authenticatedUser &&
+          roomDoc.members?.includes(authenticatedUser.username);
+        if (!isMember) {
+          client.emit('error', { status: 403, message: 'Forbidden: you are not a member of this private room' });
+          return;
+        }
+      }
+
+      if (!isGuest && roomDoc.type === 'public') {
+        await this.chatService.addMemberToRoom(room, username);
+      }
+
+      // Join Socket.io room
+      client.join(room);
+      if (isGuest) {
+        client.data.user!.username = username;
+        client.data.user!.type = 'guest';
+      }
+
+      // Fetch displayName from DB for registered users
+      let displayName = data.displayName || username;
+      if (!isGuest) {
+        const dbUser = await this.chatService.getUserWithRole(username);
+        if (dbUser?.displayName) displayName = dbUser.displayName;
+      }
+
+      // Before adding user to room, prune stale entries for ANY user whose socket is no longer connected
+      const existingUsers = await this.chatService.getUsersInRoom(room);
+      for (const existing of existingUsers) {
+          if (!this.server.sockets.sockets.has(existing.socketId)) {
+              await this.chatService.removeStaleSocketEntry(room, existing.socketId);
+          }
+      }
+
+      // Add to active users in memory
+      await this.chatService.addUserToRoom(room, {
+        name: username, displayName, gender, country, socketId: client.id, isActive: true, avatar: data.avatar, status: 'online',
+      });
+
+      // Update Database Status
+      if (!isGuest) await this.chatService.updateUserStatus(username, 'online');
+
+      // Load Messages & Data
+      const messages = await this.chatService.getMessages(room, 100);
+      client.emit('loadMessages', messages.reverse());
+
+      const pinnedMessages = await this.chatService.getPinnedMessages(room);
+      client.emit('loadPinnedMessages', pinnedMessages);
+
+      if (!isGuest) {
+        const unreadCount = await this.chatService.getUnreadCount(room, username);
+        client.emit('unreadCount', unreadCount);
+      }
+
+      // Broadcast to Room
+      this.server.to(room).emit('userEvent', { type: 'join', username, avatar: data.avatar });
+      this.server.to(room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room));
+
+      // ✅ Tell the client exactly what their username resolved to!
+      client.emit('roomJoined', { room, username, isGuest });
+
+      // Emit room info for the client
+      if (roomDoc) {
+        client.emit('roomInfo', {
+          name: roomDoc.name,
+          description: roomDoc.description,
+          type: roomDoc.type,
+        });
+      } else if (room === 'general') {
+        client.emit('roomInfo', {
+          name: 'general',
+          description: 'General public room',
+          type: 'public',
+        });
+      }
+
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'joinRoom', user: client.data.user?.username });
+      client.emit('error', { message: error instanceof Error ? error.message : 'Unknown error' });
+    }
+  }
+
+
+
+  @SubscribeMessage('getRoomInfo')
+  async handleGetRoomInfo(
+    @MessageBody() data: Dto.RoomInfoDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      if (!data.room || data.room === 'undefined') return;
+      const roomName = InputSanitizer.sanitizeRoomName(data.room);
+      const roomDoc = await this.chatService.getRoomByName(roomName);
+
+      if (roomDoc && (await this.authorizeRoomAccess(client, roomName))) {
+        client.emit('roomInfo', {
+          name: roomDoc.name,
+          description: roomDoc.description,
+          type: roomDoc.type,
+        });
+      } else if (roomName === 'general') {
+        client.emit('roomInfo', {
+          name: 'general',
+          description: 'General public room',
+          type: 'public',
+        });
+      }
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'getRoomInfo', user: client.data.user?.username });
+    }
+  }
+
+
+  @SubscribeMessage('getRooms')
+  async handleGetRooms(@ConnectedSocket() client: AuthenticatedSocket) {
+    try {
+      const rooms = await this.chatService.getRoomsVisibleToUser(client.data.user?.username);
+      client.emit('roomsList', rooms.map(room => this.serializeRoom(room)));
+
+      // Also send room count info for the current user
+      const username = client.data.user?.username;
+      if (username) {
+        const roomCount = await this.chatService.getUserRoomCount(username);
+        client.emit('roomCountInfo', roomCount);
+      }
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'getRooms', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to get rooms' });
+    }
+  }
+
+
+  @SubscribeMessage('getRoomById')
+  async handleGetRoomById(@MessageBody() data: Dto.RoomIdDto, @ConnectedSocket() client: AuthenticatedSocket) {
+    try {
+      const room = await this.chatService.getRoomById(data.roomId);
+      if (!room) {
+        client.emit('error', { message: 'Room not found' });
+        return;
+      }
+      const access = await this.authorizeRoomAccess(client, room.name);
+      if (!access) {
+        client.emit('error', { status: 403, message: 'Forbidden' });
+        return;
+      }
+      client.emit('roomInfo', {
+        _id: room._id.toString(),
+        name: room.name,
+        description: room.description,
+        type: room.type,
+      });
+    } catch (err) {
+      client.emit('error', { message: 'Failed to fetch room' });
+    }
+  }
+
+  @SubscribeMessage('createRoom')
+  async handleCreateRoom(
+    @MessageBody() data: Dto.CreateRoomDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const identity = client.data.user;
+      if (identity?.type !== 'access' || !identity.userId || !identity.username) {
+        return client.emit('error', { message: 'Guests cannot create rooms. Please register an account.' });
+      }
+
+      const authenticatedUser = await this.chatService.getUserById(identity.userId);
+      if (!authenticatedUser || authenticatedUser.username !== identity.username) {
+        return client.emit('error', { status: 401, message: 'Authentication required' });
+      }
+      const username = authenticatedUser.username;
+
+      if (await this.chatService.isPlatformBanned(username)) {
+        return client.emit('error', { message: 'Your account is banned from the platform.' });
+      }
+
+      const { allowed, reason } = await this.chatService.canUserCreateRoomWithReason(username);
+      if (!allowed) {
+        return client.emit('error', { message: reason ?? 'You are not eligible to create rooms.' });
+      }
+
+      const roomName = InputSanitizer.sanitizeRoomName(data.name);
+      const description = data.description
+        ? InputSanitizer.sanitizeText(data.description, 500)
+        : '';
+      const roomType: 'public' | 'private' =
+        data.type === 'private' || data.isPrivate === true ? 'private' : 'public';
+
+      const room = await this.chatService.createRoom({
+        name: roomName,
+        description,
+        type: roomType,
+        createdBy: username,
+      });
+
+      // Auto-join the creator to the Socket.IO room and Redis presence
+      client.join(room.name);
+      const dbUser = await this.chatService.getUserWithRole(username);
+      await this.chatService.addUserToRoom(room.name, {
+        name: username,
+        displayName: dbUser?.displayName || username,
+        gender: 'other',
+        country: '',
+        socketId: client.id,
+        isActive: true,
+        avatar: dbUser?.avatar || undefined,
+        status: 'online',
+      });
+
+      client.emit('roomCreated', this.serializeRoom(room));
+      client.emit('roomInfo', {
+        name: room.name,
+        description: room.description,
+        type: room.type,
+      });
+      client.emit('roomJoined', { room: room.name, username, isGuest: false });
+
+      const roomCount = await this.chatService.getUserRoomCount(username);
+      client.emit('roomCountInfo', roomCount);
+
+      if (room.type === 'public') {
+        this.server.emit(
+          'roomListUpdated',
+          (await this.chatService.getAllPublicRooms()).map(publicRoom => this.serializeRoom(publicRoom)),
+        );
+      } else {
+        client.emit(
+          'roomsList',
+          (await this.chatService.getRoomsVisibleToUser(username)).map(visibleRoom => this.serializeRoom(visibleRoom)),
+        );
+      }
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'createRoom', user: client.data.user?.username });
+      const message =
+        error instanceof Error &&
+        /already exists|cannot be recreated|Invalid room|Room name/i.test(error.message)
+          ? error.message
+          : 'Failed to create room';
+      client.emit('error', { message });
+    }
+  }
+
+
+
+  @SubscribeMessage('joinRoomById')
+  async handleJoinRoomById(
+    @MessageBody() data: Dto.JoinRoomByIdDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const identity = client.data.user;
+      if (identity?.type !== 'access' || !identity.userId || !identity.username) {
+        client.emit('error', { status: 401, message: 'Authentication required' });
+        return;
+      }
+      const authenticatedUser = await this.chatService.getUserById(identity.userId);
+      if (!authenticatedUser || authenticatedUser.username !== identity.username) {
+        client.emit('error', { status: 401, message: 'Authentication required' });
+        return;
+      }
+      const username = authenticatedUser.username;
+      if (await this.chatService.isPlatformBanned(username)) {
+        client.emit('error', { message: 'Your account is banned from the platform.' });
+        return;
+      }
+
+      const room = await this.chatService.getRoomById(data.roomId);
+      if (!room || !room.isActive) {
+        client.emit('error', { status: 404, message: 'Room not found' });
+        return;
+      }
+
+      // Check room-level ban
+      const isBanned = await this.chatService.isUserBanned(room.name, username);
+      if (isBanned) {
+        client.emit('error', { message: 'You are banned from this room' });
+        return;
+      }
+
+      // Check private room access â€” invite link only
+      if (room.type === 'private') {
+        const isMember = room.members?.includes(username);
+        if (!isMember) {
+          client.emit('error', { status: 403, message: 'Forbidden: you are not a member of this private room' });
+          return;
+        }
+      }
+
+      await this.chatService.addMemberToRoom(room.name, username);
+
+      // Now join the room
+      client.join(room.name);
+      // Fetch displayName from DB
+      let displayName = data.displayName || username;
+      const dbUser = await this.chatService.getUserWithRole(username);
+      if (dbUser?.displayName) displayName = dbUser.displayName;
+
+      await this.chatService.addUserToRoom(room.name, {
+        name: username,
+        displayName,
+        gender: data.gender,
+        country: data.country,
+        socketId: client.id,
+        isActive: true,
+        avatar: data.avatar,
+        status: 'online',
+      });
+
+      // send an acknowledgement to the joining client
+      client.emit('joinedRoom', {
+        roomId: room._id.toString(),
+        roomName: room.name,
+        type: room.type,
+        members: await this.chatService.getUsersInRoomWithRoles(room.name),
+      });
+
+      // broadcast updateUsers and userJoined to other room members
+      this.server.to(room.name).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room.name));
+      this.server.to(room.name).emit('userJoined', { username, room: room.name });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'joinRoomById', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to join room' });
+    }
+  }
+
+
+  @SubscribeMessage('deleteRoom')
+  async handleDeleteRoom(
+    @MessageBody() data: Dto.DeleteRoomDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const room = await this.chatService.getRoomById(data.roomId);
+      if (!room) {
+        client.emit('error', { message: 'Room not found.' });
+        return;
+      }
+
+      const requestUser = client.data.user?.username;
+      if (!requestUser) {
+        client.emit('error', { message: 'Authentication required to delete a room.' });
+        return;
+      }
+
+      // ðŸ‘‘ Owner can delete ANY room regardless of ownership
+      const isOwner = this.chatService.isOwner(requestUser);
+      const isAdmin = await this.chatService.isGlobalModOrAdmin(requestUser);
+      if (!isOwner && !isAdmin && room.createdBy !== requestUser) {
+        client.emit('error', { message: 'Only the room owner or platform staff can delete rooms.' });
+        return;
+      }
+
+      await this.chatService.deleteRoom(data.roomId);
+
+      this.server.to(room.name).emit('roomDeleted', { roomId: data.roomId });
+      this.server.emit('roomListUpdated', (await this.chatService.getAllPublicRooms()).map(room => this.serializeRoom(room)));
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'deleteRoom', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to delete room' });
+    }
+  }
+
+
+
+  // Moderation
+
+  @SubscribeMessage('leaveRoom')
+  async handleLeaveRoom(
+    @MessageBody() data: Dto.RoomDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required' });
+        return;
+      }
+      const room = InputSanitizer.sanitizeRoomName(data.room);
+      const access = await this.authorizeRoomAccess(client, room);
+      if (!access) {
+        client.emit('error', { status: 403, message: 'You are not an active member of this room.' });
+        return;
+      }
+
+      client.leave(room);
+      await this.chatService.removeUserFromRoom(room, username);
+
+      this.server.to(room).emit('userEvent', {
+        type: 'leave',
+        username: username,
+      });
+
+      this.server.to(room).emit(
+        'updateUsers',
+        await this.chatService.getUsersInRoomWithRoles(room),
+      );
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'leaveRoom', user: client.data.user?.username });
+    }
+  }
+
+  // ==================== DM SYSTEM ====================
+
+
+}

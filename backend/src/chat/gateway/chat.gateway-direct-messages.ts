@@ -1,0 +1,590 @@
+import { SubscribeMessage, MessageBody, ConnectedSocket } from '@nestjs/websockets';
+import { AuthenticatedSocket } from '../../../middleware/socket-auth.middleware';
+import { InputSanitizer, ContentModerator } from '../../utils/input-sanitizer';
+import { SecurityLogger } from '../../utils/security-logger';
+import * as Dto from '../dto/chat.dto';
+
+
+
+
+
+import { ChatGatewayModerationHandlers } from './chat.gateway-moderation';
+
+export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModerationHandlers {
+  @SubscribeMessage('dmTyping')
+  async handleDMTyping(
+    @MessageBody() data: Dto.DmTypingDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    const username = client.data.user?.username;
+    if (!username) return;
+
+    const receiverSockets = await this.chatService.getUserSocketIds(data.receiverUsername);
+    for (const socketId of receiverSockets) {
+      this.server.to(socketId).emit('dmUserTyping', {
+        conversationId: data.conversationId,
+        username,
+        isTyping: data.isTyping,
+      });
+    }
+  }
+
+
+  @SubscribeMessage('startDM')
+  async handleStartDM(
+    @MessageBody() data: Dto.StartDmDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      // Only authenticated users can start DMs (no guest fallback)
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'You must be logged in to send direct messages.' });
+        return;
+      }
+
+      if (username === data.targetUsername) {
+        client.emit('error', { message: 'You cannot DM yourself.' });
+        return;
+      }
+
+      // Check if target user exists
+      const targetUser = await this.chatService.getUserByUsername(data.targetUsername);
+      if (!targetUser) {
+        client.emit('error', { message: 'User not found.' });
+        return;
+      }
+
+      // Check blocks (both directions)
+      const isBlockedByTarget = await this.chatService.isUserBlocked(data.targetUsername, username);
+      if (isBlockedByTarget) {
+        client.emit('dmBlocked', {
+          targetUsername: data.targetUsername,
+          direction: 'blockedByTarget',
+          message: 'This user has blocked you.',
+          targetUser: {
+            username: targetUser.username,
+            avatar: targetUser.avatar,
+            displayName: targetUser.displayName,
+            status: targetUser.status || 'offline',
+          }
+        });
+        return;
+      }
+
+      const hasBlockedTarget = await this.chatService.isUserBlocked(username, data.targetUsername);
+      if (hasBlockedTarget) {
+        client.emit('dmBlocked', {
+          targetUsername: data.targetUsername,
+          direction: 'blockedByYou',
+          message: 'You have blocked this user. Unblock them to send messages.',
+          targetUser: {
+            username: targetUser.username,
+            avatar: targetUser.avatar,
+            displayName: targetUser.displayName,
+            status: targetUser.status || 'offline',
+          }
+        });
+        return;
+      }
+
+      const conversation = await this.chatService.getOrCreateDMConversation(username, data.targetUsername);
+
+      // Load recent messages
+      const messages = await this.chatService.getDMMessages(conversation._id.toString(), 50);
+
+      // ✅ FIX: Enrich conversation with otherUser data (matches getDMConversations format)
+      const enrichedConversation = {
+        ...conversation.toObject(),
+        otherUser: {
+          username: targetUser.username,
+          avatar: targetUser.avatar,
+          status: targetUser.status || 'offline',
+          displayName: targetUser.displayName,
+          bio: targetUser.bio,
+        },
+        unreadCount: 0, // Starting a DM, unread is 0 for the initiator
+      };
+
+      client.emit('dmConversationStarted', {
+        conversation: enrichedConversation,
+        messages: messages.reverse(),
+      });
+    } catch (error) {
+      console.error('âŒ startDM error:', error);
+      SecurityLogger.logError(error, { event: 'startDM', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to start DM.' });
+    }
+  }
+
+
+  @SubscribeMessage('sendDMMessage')
+  async handleSendDMMessage(
+    @MessageBody() data: Dto.SendDmMessageDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'You must be logged in to send direct messages.' });
+        return;
+      }
+
+      const ip = client.handshake.address;
+
+      // Rate limit check
+      if (!(await this.checkRateLimit(username, ip))) {
+        client.emit('error', { message: 'Rate limit exceeded. Please slow down.' });
+        return;
+      }
+
+      // Check blocks
+      const isBlockedByReceiver = await this.chatService.isUserBlocked(data.receiver, username);
+      if (isBlockedByReceiver) {
+        client.emit('dmBlocked', {
+          targetUsername: data.receiver,
+          direction: 'blockedByTarget',
+          message: 'This user has blocked you.',
+        });
+        client.emit('error', { message: 'You cannot message this user.' });
+        return;
+      }
+
+      // Sanitize message
+      let sanitizedMessage: string;
+      try {
+        sanitizedMessage = InputSanitizer.sanitizeMessage(data.message);
+      } catch {
+        client.emit('error', { message: 'Invalid message format.' });
+        return;
+      }
+
+      // Content moderation
+      if (ContentModerator.containsProfanity(sanitizedMessage)) {
+        client.emit('error', { message: 'Message contains inappropriate content.' });
+        return;
+      }
+
+      // Build reply context
+      let replyToMessage = null;
+      if (data.replyTo) {
+        const replyMsg = await this.chatService.getDMMessageById(data.replyTo);
+        if (replyMsg) {
+          replyToMessage = {
+            messageId: replyMsg._id.toString(),
+            sender: replyMsg.sender,
+            message: replyMsg.message.substring(0, 100),
+          };
+        }
+      }
+
+      const dmMessage = await this.chatService.sendDMMessage(
+        data.conversationId,
+        username,
+        data.receiver,
+        sanitizedMessage,
+        data.messageType || 'text',
+        data.fileData,
+        data.replyTo,
+        replyToMessage,
+      );
+
+      // Emit to sender
+      client.emit('receiveDMMessage', dmMessage);
+
+      // Emit to receiver's active sockets
+      const receiverSockets = await this.chatService.getUserSocketIds(data.receiver);
+      for (const socketId of receiverSockets) {
+        this.server.to(socketId).emit('receiveDMMessage', dmMessage);
+        // Also notify receiver of conversation update
+        this.server.to(socketId).emit('dmConversationUpdated', {
+          conversationId: data.conversationId,
+          lastMessage: sanitizedMessage.substring(0, 100),
+          lastMessageSender: username,
+          lastMessageAt: new Date(),
+        });
+      }
+
+      // Delivery confirmation - if receiver is online, mark as delivered
+      if (receiverSockets.length > 0) {
+        await this.chatService.markDMMessageDelivered(dmMessage._id.toString());
+        client.emit('dmMessageDelivered', {
+          conversationId: data.conversationId,
+          messageId: dmMessage._id.toString(),
+          deliveredAt: new Date().toISOString(),
+        });
+      }
+
+      // Add DM notification
+      await this.notificationService.createDMReceivedNotification(
+        data.receiver,
+        username,
+        data.conversationId
+      );
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'sendDMMessage', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to send DM.' });
+    }
+  }
+
+
+  @SubscribeMessage('getDMConversations')
+  async handleGetDMConversations(
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+
+      const conversations = await this.chatService.getDMConversations(username);
+      client.emit('dmConversationsList', conversations);
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'getDMConversations', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to load DM conversations.' });
+    }
+  }
+
+
+  @SubscribeMessage('loadDMMessages')
+  async handleLoadDMMessages(
+    @MessageBody() data: Dto.LoadDmMessagesDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+
+      const messages = await this.chatService.getDMMessages(
+        data.conversationId,
+        50,
+        data.skip || 0,
+      );
+
+      client.emit('dmMessagesLoaded', {
+        conversationId: data.conversationId,
+        messages: messages.reverse(),
+      });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'loadDMMessages', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to load DM messages.' });
+    }
+  }
+
+
+  @SubscribeMessage('markDMAsRead')
+  async handleMarkDMAsRead(
+    @MessageBody() data: Dto.ConversationDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) return;
+
+      await this.chatService.markDMAsRead(data.conversationId, username);
+      client.emit('dmRead', { conversationId: data.conversationId });
+
+      // Notify the other participant (the sender) that messages were read
+      const conversation = await this.chatService.getDMConversationById(data.conversationId);
+      if (conversation) {
+        const otherUser = conversation.participants.find((p: string) => p !== username);
+        if (otherUser) {
+          const senderSockets = await this.chatService.getUserSocketIds(otherUser);
+          for (const socketId of senderSockets) {
+            this.server.to(socketId).emit('dmMessagesRead', {
+              conversationId: data.conversationId,
+              readBy: username,
+              readAt: new Date().toISOString(),
+            });
+          }
+        }
+      }
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'markDMAsRead', user: client.data.user?.username });
+    }
+  }
+
+
+  @SubscribeMessage('deleteDMConversation')
+  async handleDeleteDMConversation(
+    @MessageBody() data: Dto.ConversationDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+
+      await this.chatService.deleteDMConversation(data.conversationId, username);
+      client.emit('dmConversationDeleted', { conversationId: data.conversationId });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'deleteDMConversation', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to delete DM conversation.' });
+    }
+  }
+
+
+  @SubscribeMessage('pinDMMessage')
+  async handlePinDMMessage(
+    @MessageBody() data: Dto.DmMessageRefDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) return;
+      const pinned = await this.chatService.pinDMMessage(data.messageId);
+      if (pinned) {
+        client.emit('dmMessagePinned', { conversationId: data.conversationId, messageId: data.messageId });
+        const conversation = await this.chatService.getDMConversationById(data.conversationId);
+        if (conversation) {
+          const otherUser = conversation.participants.find((p: string) => p !== username);
+          if (otherUser) {
+            const otherSockets = await this.chatService.getUserSocketIds(otherUser);
+            for (const s of otherSockets) {
+              this.server.to(s).emit('dmMessagePinned', { conversationId: data.conversationId, messageId: data.messageId });
+            }
+          }
+        }
+      }
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'pinDMMessage', user: client.data.user?.username });
+    }
+  }
+
+
+  @SubscribeMessage('unpinDMMessage')
+  async handleUnpinDMMessage(
+    @MessageBody() data: Dto.DmMessageRefDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) return;
+      const unpinned = await this.chatService.unpinDMMessage(data.messageId);
+      if (unpinned) {
+        client.emit('dmMessageUnpinned', { conversationId: data.conversationId, messageId: data.messageId });
+        const conversation = await this.chatService.getDMConversationById(data.conversationId);
+        if (conversation) {
+          const otherUser = conversation.participants.find((p: string) => p !== username);
+          if (otherUser) {
+            const otherSockets = await this.chatService.getUserSocketIds(otherUser);
+            for (const s of otherSockets) {
+              this.server.to(s).emit('dmMessageUnpinned', { conversationId: data.conversationId, messageId: data.messageId });
+            }
+          }
+        }
+      }
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'unpinDMMessage', user: client.data.user?.username });
+    }
+  }
+
+
+  @SubscribeMessage('reportDMMessage')
+  async handleReportDMMessage(
+    @MessageBody() data: Dto.DmMessageRefDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) return;
+      const reported = await this.chatService.reportDMMessage(data.messageId);
+      if (reported) {
+        client.emit('dmMessageReported', { conversationId: data.conversationId, messageId: data.messageId });
+      }
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'reportDMMessage', user: client.data.user?.username });
+    }
+  }
+
+  @SubscribeMessage('reactDMMessage')
+  async handleReactDM(
+    @MessageBody() data: Dto.ReactDmDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) return;
+
+      let msg;
+      if (data.action === 'add') {
+        msg = await this.chatService.addDMReaction(data.messageId, data.emoji, username);
+      } else {
+        msg = await this.chatService.removeDMReaction(data.messageId, data.emoji, username);
+      }
+
+      if (msg) {
+        const conversation = await this.chatService.getDMConversationById(data.conversationId);
+        if (conversation) {
+          const participants = conversation.participants;
+          for (const p of participants) {
+            const sockets = await this.chatService.getUserSocketIds(p);
+            sockets.forEach(s => this.server.to(s).emit('dmMessageReaction', { messageId: data.messageId, reactions: msg.reactions }));
+          }
+        }
+      }
+    } catch (e) {
+      SecurityLogger.logError(e, { event: 'reactDMMessage', user: client.data.user?.username });
+    }
+  }
+
+
+  @SubscribeMessage('deleteDMMessage')
+  async handleDeleteDMMessage(
+    @MessageBody() data: Dto.DmMessageRefDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) return;
+
+      const success = await this.chatService.softDeleteDMMessage(data.messageId, username);
+      if (success) {
+        const conversation = await this.chatService.getDMConversationById(data.conversationId);
+        if (conversation) {
+          for (const p of conversation.participants) {
+            const sockets = await this.chatService.getUserSocketIds(p);
+            sockets.forEach(s => this.server.to(s).emit('dmMessageDeleted', { messageId: data.messageId }));
+          }
+        }
+      }
+    } catch (e) {
+      SecurityLogger.logError(e, { event: 'deleteDMMessage', user: client.data.user?.username });
+    }
+  }
+
+
+  @SubscribeMessage('editDMMessage')
+  async handleEditDMMessage(
+    @MessageBody() data: Dto.EditDmDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) return;
+
+      const sanitized = InputSanitizer.sanitizeMessage(data.newMessage);
+      const msg = await this.chatService.editDMMessage(data.messageId, sanitized, username);
+      if (msg) {
+        const conversation = await this.chatService.getDMConversationById(data.conversationId);
+        if (conversation) {
+          for (const p of conversation.participants) {
+            const sockets = await this.chatService.getUserSocketIds(p);
+            sockets.forEach(s => this.server.to(s).emit('dmMessageEdited', { message: msg }));
+          }
+        }
+      }
+    } catch (e) {
+      SecurityLogger.logError(e, { event: 'editDMMessage', user: client.data.user?.username });
+    }
+  }
+
+
+  @SubscribeMessage('sendDMGif')
+  async handleSendDMGif(
+    @MessageBody() data: Dto.SendDmGifDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+
+      const dmMessage = await this.chatService.sendDMMessage(
+        data.conversationId, username, data.receiver, data.gifUrl, 'gif', data.gifData
+      );
+
+      client.emit('receiveDMMessage', dmMessage);
+      const receiverSockets = await this.chatService.getUserSocketIds(data.receiver);
+      for (const s of receiverSockets) {
+        this.server.to(s).emit('receiveDMMessage', dmMessage);
+      }
+
+      // Notify receiver of conversation update
+      for (const s of receiverSockets) {
+        this.server.to(s).emit('dmConversationUpdated', {
+          conversationId: data.conversationId,
+          lastMessage: 'Sent a GIF',
+          lastMessageSender: username,
+          lastMessageAt: new Date(),
+        });
+      }
+
+      // Delivery confirmation
+      if (receiverSockets.length > 0) {
+        await this.chatService.markDMMessageDelivered(dmMessage._id.toString());
+        client.emit('dmMessageDelivered', {
+          conversationId: data.conversationId,
+          messageId: dmMessage._id.toString(),
+          deliveredAt: new Date().toISOString(),
+        });
+      }
+    } catch (e) {
+      SecurityLogger.logError(e, { event: 'sendDMGif', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to send GIF.' });
+    }
+  }
+
+
+  @SubscribeMessage('uploadDMFile')
+  async handleUploadDMFile(
+    @MessageBody() data: Dto.UploadDmFileDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+
+      let msgType = 'file';
+      if (data.fileData.mimetype?.startsWith('image/')) msgType = 'image';
+      if (data.fileData.mimetype?.startsWith('audio/')) msgType = 'voice';
+
+      const dmMessage = await this.chatService.sendDMMessage(
+        data.conversationId, username, data.receiver, 'Sent a file', msgType, data.fileData
+      );
+
+      client.emit('receiveDMMessage', dmMessage);
+      const receiverSockets = await this.chatService.getUserSocketIds(data.receiver);
+      for (const s of receiverSockets) {
+        this.server.to(s).emit('receiveDMMessage', dmMessage);
+      }
+
+      // Notify receiver of conversation update
+      for (const s of receiverSockets) {
+        this.server.to(s).emit('dmConversationUpdated', {
+          conversationId: data.conversationId,
+          lastMessage: msgType === 'image' ? 'Sent an image' : 'Sent a file',
+          lastMessageSender: username,
+          lastMessageAt: new Date(),
+        });
+      }
+
+      // Delivery confirmation
+      if (receiverSockets.length > 0) {
+        await this.chatService.markDMMessageDelivered(dmMessage._id.toString());
+        client.emit('dmMessageDelivered', {
+          conversationId: data.conversationId,
+          messageId: dmMessage._id.toString(),
+          deliveredAt: new Date().toISOString(),
+        });
+      }
+    } catch (e) {
+      SecurityLogger.logError(e, { event: 'uploadDMFile', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to send file.' });
+    }
+  }
+
+
+}

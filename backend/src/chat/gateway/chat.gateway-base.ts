@@ -1,0 +1,275 @@
+import {
+  WebSocketServer,
+  OnGatewayDisconnect,
+  OnGatewayConnection,
+  OnGatewayInit,
+} from '@nestjs/websockets';
+import { Server, Socket } from 'socket.io';
+import { ChatService } from '../chat.service';
+import { socketAuthMiddleware, socketRateLimitMiddleware, IPBanList, AuthenticatedSocket } from '../../../middleware/socket-auth.middleware';
+import { InputSanitizer } from '../../utils/input-sanitizer';
+import { SecurityLogger } from '../../utils/security-logger';
+import { NotificationService } from '../../notification/notification.service';
+import { UploadService } from '../../upload/upload.service';
+import { createAdapter } from '@socket.io/redis-adapter';
+import { createClient } from 'redis';
+import { RedisService } from '../../redis/redis.service';
+import { WsException } from '@nestjs/websockets';
+import * as Dto from '../dto/chat.dto';
+
+export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconnect, OnGatewayConnection {
+
+  protected serializeRoom(room: any) {
+    const source = typeof room?.toObject === 'function' ? room.toObject() : room;
+    return {
+      id: source._id?.toString?.() ?? source.id,
+      name: source.name,
+      description: source.description || '',
+      type: source.type,
+      isPrivate: source.type === 'private',
+      members: source.members || [],
+      moderators: source.moderators || [],
+      owner: source.createdBy,
+      memberCount: (source.members || []).length,
+      createdAt: source.createdAt,
+      avatar: source.avatar,
+    };
+  }
+
+  async afterInit(server: Server) {
+    // Redis adapter for multi-server Socket.io
+    const pubClient = createClient({ url: process.env.REDIS_URL || 'redis://localhost:6379' });
+    const subClient = pubClient.duplicate();
+    await Promise.all([pubClient.connect(), subClient.connect()]);
+    server.adapter(createAdapter(pubClient, subClient));
+
+    // Apply authentication middleware
+    server.use(socketAuthMiddleware);
+
+    // Apply Rate Limiting middleware
+    server.use(socketRateLimitMiddleware);
+
+    // Apply IP ban middleware
+    server.use((socket: Socket, next) => IPBanList.middleware(socket, next));
+
+    SecurityLogger.logServerStart();
+    console.log('✅ Secure WebSocket Gateway initialized with Redis adapter');
+  }
+
+  constructor(
+    protected chatService: ChatService,
+    protected notificationService: NotificationService,
+    protected uploadService: UploadService,
+    protected redisService: RedisService,
+  ) { }
+
+  @WebSocketServer()
+  server: Server;
+
+  protected readonly RATE_LIMIT_WINDOW = 60000; // 1 minute
+  protected readonly RATE_LIMIT_MAX = 30; // 30 messages per minute
+
+  async handleConnection(client: AuthenticatedSocket) {
+    const username = client.data.user?.username || 'guest';
+    const ip = client.handshake.address;
+    if (client.data.user?.type === 'access' && username !== 'guest') {
+      SecurityLogger.logAuthSuccess(username, ip, client.id);
+      // Register socket for DM delivery
+      this.chatService.registerUserSocket(username, client.id);
+      console.log(`✅ User connected: ${username} (${client.id}) from ${ip} - chat.gateway.ts:54`);
+
+      // Auto-send friends data
+      try {
+        const [friends, friendReqs] = await Promise.all([
+          this.chatService.getFriends(username),
+          this.chatService.getFriendRequests(username),
+        ]);
+        client.emit('friendsList', friends);
+        client.emit('friendRequestsList', friendReqs);
+
+        // Mark all undelivered DMs as delivered
+        const undeliveredMessages = await this.chatService.markPendingDMsAsDelivered(username);
+        for (const msg of undeliveredMessages) {
+          const senderSockets = await this.chatService.getUserSocketIds(msg.sender);
+          for (const socketId of senderSockets) {
+            this.server.to(socketId).emit('dmMessageDelivered', {
+              conversationId: msg.conversationId,
+              messageId: msg._id.toString(),
+              deliveredAt: msg.deliveredAt.toISOString(),
+            });
+          }
+        }
+      } catch (err) {
+        console.error('Failed to load friends on connect:', err);
+      }
+    } else {
+      console.log(`👤 Guest connected: (${client.id}) from ${ip} - chat.gateway.ts:56`);
+
+      // ✅ FIX: Notify client if their token was invalid/expired
+      if (client.data.authError) {
+        client.emit('authDowngraded', {
+          reason: client.data.authError,
+          message: client.data.authError === 'Token expired'
+            ? 'Your session has expired. Please log in again.'
+            : 'Authentication failed. Please log in again.',
+        });
+      }
+    }
+  }
+
+  // Rate limiting check
+  protected async checkRateLimit(username: string, ip: string): Promise<boolean> {
+    const key = `ratelimit:${username}`;
+    const now = Date.now();
+    const redis = this.redisService.getClient();
+
+    // Add current timestamp to sorted set
+    await redis.zAdd(key, { score: now, value: now.toString() });
+    // Remove entries outside the window
+    await redis.zRemRangeByScore(key, 0, now - this.RATE_LIMIT_WINDOW);
+    // Count entries in window
+    const count = await redis.zCard(key);
+    // Auto-expire the key after the window
+    await redis.expire(key, Math.ceil(this.RATE_LIMIT_WINDOW / 1000) + 1);
+
+    if (count > this.RATE_LIMIT_MAX) {
+      SecurityLogger.logRateLimitExceeded(username, ip);
+      return false; // Rate limit exceeded
+    }
+    return true;
+  }
+
+  // Idempotency deduplication check
+  protected async isDuplicateRequest(requestId?: string): Promise<boolean> {
+    if (!requestId) return false;
+    try {
+      const redis = this.redisService.getClient();
+      const key = `idempotency:${requestId}`;
+      const set = await redis.set(key, '1', { EX: 10, NX: true });
+      return set === null;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Room authorization is deliberately checked at the gateway boundary for every
+   * room-scoped event.  Socket.IO room membership is not an authorization
+   * primitive by itself, so both the database room and the Redis presence entry
+   * must agree with the requested canonical room.
+   */
+  protected async authorizeRoomAccess(
+    client: AuthenticatedSocket,
+    requestedRoom: string,
+    options: { requireWritable?: boolean } = {},
+  ): Promise<{ room: Awaited<ReturnType<ChatService['getRoomByName']>>; name: string; username: string } | null> {
+    const username = client.data.user?.username;
+    if (!username) return null;
+
+    let name: string;
+    try {
+      name = InputSanitizer.sanitizeRoomName(requestedRoom);
+    } catch {
+      return null;
+    }
+    const room = await this.chatService.getRoomByName(name);
+    if (!room || !room.isActive) return null;
+
+    // Check Socket.IO room membership
+    if (!client.rooms.has(name)) return null;
+
+    const isGuest = client.data.user?.type === 'guest' || username.startsWith('Guest_');
+    if (isGuest && room.type === 'private') return null;
+    if (!isGuest && await this.chatService.isPlatformBanned(username)) return null;
+    if (await this.chatService.isUserBanned(name, username)) return null;
+    if (options.requireWritable && await this.chatService.isUserMuted(name, username)) return null;
+    if (room.type === 'private' && !room.members?.includes(username)) return null;
+
+    // Check Redis presence by username (not socketId — socketId may differ
+    // in multi-tab or reconnect scenarios, Socket.IO room check above is the
+    // primary connection-level gate).
+    const presence = await this.chatService.getUsersInRoom(name);
+    if (!presence.some(user => user.name === username)) return null;
+
+    return { room, name, username };
+  }
+
+  protected async authorizeMessageRoom(
+    client: AuthenticatedSocket,
+    requestedRoom: string,
+    messageId: string,
+    options: { requireWritable?: boolean } = {},
+  ) {
+    const access = await this.authorizeRoomAccess(client, requestedRoom, options);
+    if (!access) return null;
+    const message = await this.chatService.getMessageById(messageId);
+    if (!message || message.room !== access.name) return null;
+    return { ...access, message };
+  }
+
+  protected validateRoomFileData(fileData: Dto.FileDataDto): Dto.FileDataDto {
+    // File metadata is client supplied, but the URL must point at our upload
+    // endpoint; otherwise a client can persist arbitrary external content.
+    let isServerUpload = fileData.url.startsWith('/uploads/') && !fileData.url.includes('..');
+    if (!isServerUpload) {
+      try {
+        const parsed = new URL(fileData.url);
+        const configuredOrigins = [
+          process.env.API_URL,
+          process.env.PUBLIC_API_URL,
+          process.env.NEXT_PUBLIC_API_URL,
+          'http://localhost:3001',
+          'http://127.0.0.1:3001',
+        ].filter(Boolean).map(origin => new URL(origin as string).origin);
+        isServerUpload = parsed.pathname.startsWith('/uploads/') &&
+          configuredOrigins.includes(parsed.origin);
+      } catch {
+        isServerUpload = false;
+      }
+    }
+    if (!isServerUpload) {
+      throw new WsException('Invalid file URL');
+    }
+    if (fileData.size > 10 * 1024 * 1024) {
+      throw new WsException('File size exceeds limit');
+    }
+    const allowedTypes = /^(image\/(jpeg|png|gif|webp)|application\/(pdf|msword|zip)|audio\/|video\/)/;
+    if (!allowedTypes.test(fileData.mimetype)) {
+      throw new WsException('File type not allowed');
+    }
+    return fileData;
+  }
+
+  async handleDisconnect(client: AuthenticatedSocket) {
+    // Unregister socket for DM delivery
+    const username = client.data.user?.username;
+    if (username) {
+      await this.chatService.unregisterUserSocket(username, client.id);
+
+      // If no other tabs/devices are connected for this user, mark as offline
+      const remainingIds = await this.chatService.getUserSocketIds(username);
+      if (remainingIds.length === 0) {
+        await this.chatService.updateUserStatus(username, 'offline');
+      }
+    }
+
+    const results = await this.chatService.getRoomsBySocket(client.id);
+
+    for (const { room, user } of results) {
+      await this.chatService.removeUserFromRoom(room, user.name);
+
+      this.server.to(room).emit('userEvent', {
+        type: 'leave',
+        username: user.name,
+      });
+
+      this.server.to(room).emit(
+        'updateUsers',
+        await this.chatService.getUsersInRoomWithRoles(room),
+      );
+    }
+  }
+
+
+
+}
