@@ -18,4 +18,10 @@ SMTP_PASS="armm linx zgyj rrbx"
 SMTP_FROM="Global Chat <noreply@globalchat.com>"
 
 
-backend env
+backend .env
+
+
+frontend .env.local
+
+NEXT_PUBLIC_API_URL=http://localhost:3001
+NEXT_PUBLIC_SOCKET_URL=http://localhost:3001
