@@ -185,11 +185,10 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     if (options.requireWritable && await this.chatService.isUserMuted(name, username)) return null;
     if (room.type === 'private' && !room.members?.includes(username)) return null;
 
-    // Check Redis presence by username (not socketId — socketId may differ
-    // in multi-tab or reconnect scenarios, Socket.IO room check above is the
-    // primary connection-level gate).
+    // Require this exact socket to be present so a stale connection cannot
+    // use another tab's presence record.
     const presence = await this.chatService.getUsersInRoom(name);
-    if (!presence.some(user => user.name === username)) return null;
+    if (!presence.some(user => user.name === username && user.socketId === client.id)) return null;
 
     return { room, name, username };
   }
@@ -257,12 +256,16 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     const results = await this.chatService.getRoomsBySocket(client.id);
 
     for (const { room, user } of results) {
-      await this.chatService.removeUserFromRoom(room, user.name);
+      const removedUsers = await this.chatService.removeUserFromRoom(room, client.id);
+      if (removedUsers.length === 0) continue;
 
-      this.server.to(room).emit('userEvent', {
-        type: 'leave',
-        username: user.name,
-      });
+      const remainingUsers = await this.chatService.getUsersInRoom(room);
+      if (!remainingUsers.some(activeUser => activeUser.name === user.name)) {
+        this.server.to(room).emit('userEvent', {
+          type: 'leave',
+          username: user.name,
+        });
+      }
 
       this.server.to(room).emit(
         'updateUsers',

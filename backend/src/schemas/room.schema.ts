@@ -4,6 +4,14 @@ import { Document } from 'mongoose';
 
 export type RoomDocument = Room & Document;
 
+export interface RoomMuteRecord {
+  mutedBy: string;
+  reason: string;
+  mutedAt: Date;
+  durationMinutes: number;
+  expiresAt?: Date;
+}
+
 @Schema({ timestamps: true })
 export class Room {
   @Prop({ required: true, unique: true })
@@ -26,6 +34,9 @@ export class Room {
 
   @Prop({ type: [String], default: [] })
   mutedUsers: string[];
+
+  @Prop({ type: Object, default: {} })
+  mutes: Record<string, RoomMuteRecord>;
 
   @Prop({ type: String, enum: ['public', 'private'], default: 'public' })
   type: 'public' | 'private';

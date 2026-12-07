@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsEnum, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 
 const USER = /^[A-Za-z0-9_]{1,50}$/;
 const ROOM = /^[a-zA-Z0-9\s\-_]{3,50}$/;
@@ -60,6 +60,11 @@ export class ReportUserDto { @IsString() @MaxLength(50) @Matches(USER) usernameT
 export class InviteUserDto { @IsString() @MaxLength(50) @Matches(USER) targetUsername: string; @IsString() @MaxLength(128) @Matches(ID) roomId: string; }
 export class DeleteRoomDto { @IsString() @MaxLength(128) @Matches(ID) roomId: string; }
 export class ModerationDto extends RoomDto { @IsString() @MaxLength(50) @Matches(USER) username: string; @IsOptional() @IsString() @MaxLength(1000) reason?: string; @IsOptional() @IsInt() @Min(0) @Max(31536000) duration?: number; }
+export class MuteUserDto extends RoomDto {
+  @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) username: string;
+  @IsInt() @IsIn([0, 1, 5, 10, 60, 1440, 10080]) duration: number;
+  @IsString() @IsNotEmpty() @MaxLength(1000) reason: string;
+}
 export class BanUserDto extends ModerationDto {}
 export class PromoteUserDto extends RoomDto { @IsString() @MaxLength(50) @Matches(USER) username: string; @IsEnum(['admin','moderator','member']) role: 'admin'|'moderator'|'member'; }
 export class StartDmDto { @IsString() @MaxLength(50) @Matches(USER) targetUsername: string; }

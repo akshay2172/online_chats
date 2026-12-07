@@ -158,14 +158,18 @@ export class NotificationService {
         recipientUsername: string,
         bannedBy: string,
         room: string,
-        reason?: string
+        reason?: string,
+        durationMinutes?: number,
     ): Promise<NotificationDocument> {
+        const durationMessage = durationMinutes
+            ? ` for ${durationMinutes} minute${durationMinutes === 1 ? '' : 's'}`
+            : '';
         return this.createNotification({
             recipientUsername,
             type: 'banned',
             title: 'You were banned',
-            message: `You were banned from ${room} by ${bannedBy}${reason ? `: ${reason}` : ''}`,
-            data: { room, bannedBy, reason },
+            message: `You were banned from ${room}${durationMessage} by ${bannedBy}${reason ? `: ${reason}` : ''}`,
+            data: { room, bannedBy, reason, durationMinutes },
             expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         });
     }
@@ -175,15 +179,38 @@ export class NotificationService {
         recipientUsername: string,
         mutedBy: string,
         room: string,
-        reason?: string
+        reason?: string,
+        durationMinutes?: number,
     ): Promise<NotificationDocument> {
+        const durationMessage = durationMinutes
+            ? ` for ${durationMinutes} minute${durationMinutes === 1 ? '' : 's'}`
+            : '';
         return this.createNotification({
             recipientUsername,
             type: 'muted',
             title: 'You were muted',
-            message: `You were muted in ${room} by ${mutedBy}${reason ? `: ${reason}` : ''}`,
-            data: { room, mutedBy, reason },
+            message: `You were muted in ${room}${durationMessage} by ${mutedBy}${reason ? `: ${reason}` : ''}`,
+            data: { room, mutedBy, reason, durationMinutes },
             expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        });
+    }
+
+    async createUnmutedNotification(
+        recipientUsername: string,
+        room: string,
+        unmutedBy?: string,
+        expired = false,
+    ): Promise<NotificationDocument> {
+        return this.createNotification({
+            recipientUsername,
+            type: 'unmuted',
+            title: expired ? 'Your mute has expired' : 'You were unmuted',
+            message: expired
+                ? `Your mute in ${room} has expired`
+                : `You were unmuted in ${room} by ${unmutedBy}`,
+            data: { room, unmutedBy, expired },
+            actionUrl: `/room/${room}`,
+            expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         });
     }
 

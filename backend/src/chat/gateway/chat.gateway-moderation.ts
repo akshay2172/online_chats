@@ -57,11 +57,11 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
       }
 
       // Execute Kick
-      const userSocket = await this.chatService.getUserSocketId(room, targetUsername);
-      if (userSocket) {
-        this.server.to(userSocket).emit('kicked', { room, by: moderator });
-        const socket = this.server.sockets.sockets.get(userSocket);
-        if (socket) socket.leave(room);
+      const targetSocketIds = (await this.chatService.getUsersInRoom(room))
+        .filter(user => user.name === targetUsername)
+        .map(user => user.socketId);
+      if (targetSocketIds.length > 0) {
+        await this.server.in(targetSocketIds).socketsLeave(room);
       }
 
       await this.chatService.removeUserFromRoom(room, targetUsername);
@@ -133,20 +133,32 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
       }
 
       // Execute Ban
-      await this.chatService.banUserFromRoom(room, username, moderator, data.reason, data.duration);
+      const ban = await this.chatService.banUserFromRoom(room, username, moderator, data.reason, data.duration);
 
-      const userSockets = await this.chatService.getUserSocketIds(username);
-      for (const socketId of userSockets) {
-        this.server.to(socketId).emit('banned', { room, by: moderator, reason: data.reason, duration: data.duration });
-        const socket = this.server.sockets.sockets.get(socketId);
-        if (socket) socket.leave(room);
+      const targetSocketIds = (await this.chatService.getUsersInRoom(room))
+        .filter(user => user.name === username)
+        .map(user => user.socketId);
+      if (targetSocketIds.length > 0) {
+        await this.server.in(targetSocketIds).socketsLeave(room);
       }
 
       await this.chatService.removeUserFromRoom(room, username);
-      this.server.to(room).emit('userBanned', { username, by: moderator, reason: data.reason, duration: data.duration });
+      this.server.to(room).emit('userBanned', {
+        username,
+        by: moderator,
+        reason: data.reason,
+        duration: data.duration,
+        expiresAt: ban.expiresAt,
+      });
       this.server.to(room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room));
 
-      await this.notificationService.createBannedNotification(username, moderator, room);
+      await this.notificationService.createBannedNotification(
+        username,
+        moderator,
+        room,
+        data.reason,
+        data.duration,
+      );
       await this.chatService.logModerationAction('ban', moderator, username, room, data.reason);
       SecurityLogger.logUserBanned(moderator, username, room, data.reason);
 
@@ -161,7 +173,7 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
 
   @SubscribeMessage('muteUser')
   async handleMuteUser(
-    @MessageBody() data: Dto.ModerationDto,
+    @MessageBody() data: Dto.MuteUserDto,
     @ConnectedSocket() client: AuthenticatedSocket,
   ) {
     try {
@@ -174,6 +186,11 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
 
       const room = InputSanitizer.sanitizeRoomName(data.room);
       const targetUsername = InputSanitizer.sanitizeUsername(data.username);
+      const reason = InputSanitizer.sanitizeText(data.reason, 1000).trim();
+      if (!reason) {
+        client.emit('error', { message: 'A reason is required to mute a user.' });
+        return;
+      }
 
       const roomDoc = await this.chatService.getRoomByName(room);
       if (!roomDoc) {
@@ -206,17 +223,33 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
       }
 
       // Execute mute
-      await this.chatService.muteUser(room, targetUsername);
+      const mute = await this.chatService.muteUser(
+        room,
+        targetUsername,
+        moderator,
+        reason,
+        data.duration,
+      );
 
-      const userSocket = await this.chatService.getUserSocketId(room, targetUsername);
-      if (userSocket) {
-        this.server.to(userSocket).emit('muted', { room, by: moderator, reason: data.reason });
-      }
-
-      this.server.to(room).emit('userMuted', { username: targetUsername, by: moderator, reason: data.reason });
+      const targetSocketIds = (await this.chatService.getUsersInRoom(room))
+        .filter(user => user.name === targetUsername)
+        .map(user => user.socketId);
+      this.server.to(room).emit('userMuted', {
+        username: targetUsername,
+        by: moderator,
+        reason,
+        duration: data.duration,
+        expiresAt: mute.expiresAt,
+      });
       this.server.to(room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room));
-      await this.notificationService.createMutedNotification(targetUsername, moderator, room, data.reason);
-      await this.chatService.logModerationAction('mute', moderator, targetUsername, room, data.reason);
+      await this.notificationService.createMutedNotification(
+        targetUsername,
+        moderator,
+        room,
+        reason,
+        data.duration,
+      );
+      await this.chatService.logModerationAction('mute', moderator, targetUsername, room, reason);
 
     } catch (error) {
       SecurityLogger.logError(error, { event: 'muteUser', user: client.data.user?.username });
@@ -265,12 +298,12 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         return;
       }
 
-      await this.chatService.unmuteUser(room, targetUsername);
+      const activeMute = (await this.chatService.getRoomMutes(room))
+        .some(mute => mute.username === targetUsername);
+      if (!activeMute) return;
 
-      const userSocket = await this.chatService.getUserSocketId(room, targetUsername);
-      if (userSocket) {
-        this.server.to(userSocket).emit('unmuted', { room, by: moderator });
-      }
+      await this.chatService.unmuteUser(room, targetUsername);
+      await this.notificationService.createUnmutedNotification(targetUsername, room, moderator);
 
       this.server.to(room).emit('userUnmuted', { username: targetUsername, by: moderator });
       this.server.to(room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room));
@@ -391,6 +424,36 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
     }
   }
 
+  @SubscribeMessage('getRoomModerationState')
+  async handleGetRoomModerationState(
+    @MessageBody() data: Dto.RoomInfoDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) return;
+
+      const room = InputSanitizer.sanitizeRoomName(data.room);
+      const access = await this.authorizeRoomAccess(client, room);
+      if (!access) return;
+
+      const hierarchyWeight = await this.chatService.getUserHierarchyWeight(username, access.name);
+      if (hierarchyWeight <= 0) return;
+
+      const [bans, mutes] = await Promise.all([
+        this.chatService.getRoomBans(access.name),
+        this.chatService.getRoomMutes(access.name),
+      ]);
+      client.emit('roomModerationState', { room: access.name, bans, mutes });
+    } catch (error) {
+      SecurityLogger.logError(error, {
+        event: 'getRoomModerationState',
+        user: client.data.user?.username,
+      });
+      client.emit('error', { message: 'Failed to load room moderation state' });
+    }
+  }
+
   // --- NEW: Platform Ban (Global Mod/Admin only) ---
 
   @SubscribeMessage('platformBan')
@@ -437,21 +500,19 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
       }
 
       await this.chatService.banUserPlatform(targetUsername, true);
-
-      // Disconnect the banned user from all rooms
-      for (const [, socket] of this.server.sockets.sockets) {
-        const authSocket = socket as AuthenticatedSocket;
-        if (authSocket.data.user?.username === targetUsername) {
-          authSocket.emit('platformBanned', { by: moderator, reason: data.reason });
-          authSocket.disconnect(true);
-        }
-      }
-
       await this.notificationService.createPlatformBannedNotification(
         targetUsername,
         moderator,
         data.reason
       );
+
+      // Disconnect the banned user from all rooms
+      for (const [, socket] of this.server.sockets.sockets) {
+        const authSocket = socket as AuthenticatedSocket;
+        if (authSocket.data.user?.username === targetUsername) {
+          authSocket.disconnect(true);
+        }
+      }
 
       client.emit('platformBanSuccess', { username: targetUsername });
       SecurityLogger.logUserBanned(moderator, targetUsername, 'PLATFORM', data.reason);
@@ -604,6 +665,13 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
       if (data.role === 'member') {
         // handle removal of moderator role in room (if exists)
         await this.chatService.promoteUser(room.name, data.username, 'member');
+
+        await this.notificationService.createPromotedNotification(
+          data.username,
+          moderator,
+          room.name,
+          'member'
+        );
 
         this.server.to(room.name).emit('userPromoted', {
           username: data.username,

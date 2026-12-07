@@ -22,16 +22,10 @@ import {
   Copy,
   Forward,
   AtSign,
-  UserX,
-  Shield,
-  Ban,
-  UserCheck,
-  Crown,
-  Bell,
-  BellOff,
 } from 'lucide-react';
 import { useDarkMode } from '../pages/_app';
 import LinkPreview from './LinkPreview';
+import { resolveMediaUrl } from '../utils/media-url';
 
 export interface Message {
   _id?: string;
@@ -73,17 +67,10 @@ interface Props {
   onPinMessage?: (messageId: string) => void;
   onUnpinMessage?: (messageId: string) => void;
   onReact: (messageId: string, emoji: string, action: 'add' | 'remove') => void;
-  onKickUser?: (username: string) => void;
-  onBanUser?: (username: string) => void;
-  onPlatformBanUser?: (username: string) => void;
   onBlockUser?: (username: string) => void;
-  onMuteUser?: (username: string) => void;
-  onUnmuteUser?: (username: string) => void;
-  onPromoteUser?: (username: string, role: 'admin' | 'moderator' | 'member') => void;
-  roomName?: string;
   currentUser?: string;
-  currentUserRole?: 'owner' | 'admin' | 'moderator' | 'member';
-  currentUserGlobalRole?: 'owner' | 'admin' | 'global_mod' | 'user';
+  currentUserRole?: string;
+  currentUserGlobalRole?: string;
   replyTo?: Message | null;
   onCancelReply?: () => void;
   onSearch?: (query: string) => void;
@@ -93,6 +80,7 @@ interface Props {
   showSearch?: boolean;
   onToggleSearch?: () => void;
   onJumpToMessage?: (messageId: string) => void;
+  onAtBottomChange?: (atBottom: boolean) => void;
   highlightedMessageId?: string | null;
   users?: Array<{ name: string; displayName?: string; status?: string; avatar?: string; role?: string; globalRole?: string }>;
 }
@@ -105,14 +93,7 @@ const ChatWindow: React.FC<Props> = ({
   onEditMessage,
   onPinMessage,
   onUnpinMessage,
-  onKickUser,
-  onBanUser,
-  onPlatformBanUser,
   onBlockUser,
-  onMuteUser,
-  onUnmuteUser,
-  onPromoteUser,
-  roomName = '',
   currentUser = 'You',
   currentUserRole = 'member',
   currentUserGlobalRole = 'user',
@@ -126,6 +107,7 @@ const ChatWindow: React.FC<Props> = ({
   showSearch = false,
   onToggleSearch,
   onJumpToMessage,
+  onAtBottomChange,
   highlightedMessageId,
   users = [],
 }) => {
@@ -150,14 +132,18 @@ const ChatWindow: React.FC<Props> = ({
   const shouldAutoScroll = useRef(true);
 
   useEffect(() => {
-    if (shouldAutoScroll.current) scrollToBottom();
-  }, [messages]);
+    if (shouldAutoScroll.current) {
+      scrollToBottom();
+      onAtBottomChange?.(true);
+    }
+  }, [messages, onAtBottomChange]);
 
   const onScroll = () => {
     const el = chatRef.current;
     if (el) {
-      shouldAutoScroll.current =
-        el.scrollHeight - el.scrollTop - el.clientHeight < 50;
+      const isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 50;
+      shouldAutoScroll.current = isAtBottom;
+      onAtBottomChange?.(isAtBottom);
     }
   };
 
@@ -380,47 +366,18 @@ const ChatWindow: React.FC<Props> = ({
     return 0;
   };
 
-  const getTargetUser = (targetUsername: string) => {
-    return users.find((u) => u.name === targetUsername);
-  };
-
-  const canModerate = (targetUser: string) => {
-    if (targetUser === currentUser) return false;
-
-    const target = getTargetUser(targetUser);
+  const canModerate = (targetUsername: string) => {
+    if (targetUsername === currentUser) return false;
+    const target = users.find(user => user.name === targetUsername);
     const targetWeight = getHierarchyWeight(target?.role, target?.globalRole);
     const myWeight = getHierarchyWeight(currentUserRole, currentUserGlobalRole);
-
     return myWeight > targetWeight && myWeight > 0;
-  };
-
-  const canPromote = (targetUser: string) => {
-    if (targetUser === currentUser) return false;
-
-    const target = getTargetUser(targetUser);
-    const targetWeight = getHierarchyWeight(target?.role, target?.globalRole);
-    const myWeight = getHierarchyWeight(currentUserRole, currentUserGlobalRole);
-
-    // You must be strictly higher in the hierarchy to promote someone
-    if (myWeight <= targetWeight) return false;
-
-    // Platform owner can promote anyone (and only owner can grant global 'admin')
-    if (currentUserGlobalRole === 'owner') return true;
-
-    // Global admin / global_mod can perform room-level promotions (moderator/member)
-    if (currentUserGlobalRole === 'admin' || currentUserGlobalRole === 'global_mod') {
-      return true;
-    }
-
-    // Room owner (room-level owner role stored in currentUserRole) can promote within the room
-    if (currentUserRole === 'owner') return true;
-
-    return false;
   };
 
   const renderMessageContent = (msg: Message, isMe: boolean = false) => {
     const msgId = getMessageId(msg);
     const isEditing = editingMessage === msgId;
+    const fileUrl = msg.fileData?.url ? resolveMediaUrl(msg.fileData.url) : '';
 
     if (isEditing) {
       return (
@@ -468,18 +425,18 @@ const ChatWindow: React.FC<Props> = ({
       return (
         <div className="space-y-2">
           <img
-            src={msg.fileData.url}
+            src={fileUrl}
             alt={msg.fileData.originalName}
             crossOrigin="anonymous"
             className="max-h-64 rounded-lg cursor-pointer hover:opacity-90 transition-opacity"
             style={{ maxWidth: 'min(384px, 100%)' }}
-            onClick={() => window.open(msg.fileData?.url, '_blank')}
+            onClick={() => window.open(fileUrl, '_blank')}
             onError={(e) => {
-              console.error('Image load error:', msg.fileData?.url);
+              console.error('Image load error:', fileUrl);
               // Fallback: try to reload without CORS
               const img = e.currentTarget;
               img.crossOrigin = '';
-              img.src = msg.fileData?.url + '?retry=' + Date.now();
+              img.src = fileUrl + '?retry=' + Date.now();
             }}
           />
           <p className="text-xs opacity-75" style={{ color: 'var(--text-muted)' }}>
@@ -519,7 +476,7 @@ const ChatWindow: React.FC<Props> = ({
             </p>
           </div>
           <a
-            href={msg.fileData.url}
+            href={fileUrl}
             download={msg.fileData.originalName}
             className="p-2 rounded-full transition-colors"
             style={{ '--hover-bg': 'var(--bg-tertiary)' } as React.CSSProperties}
@@ -544,7 +501,7 @@ const ChatWindow: React.FC<Props> = ({
             preload="metadata"
             crossOrigin="anonymous"
           >
-            <source src={msg.fileData.url} type={msg.fileData.mimetype || 'audio/webm'} />
+            <source src={fileUrl} type={msg.fileData.mimetype || 'audio/webm'} />
             Your browser does not support the audio element.
           </audio>
         </div>
@@ -891,125 +848,6 @@ const ChatWindow: React.FC<Props> = ({
                                 </button>
                               )}
 
-                              {/* Moderation Actions */}
-                              {!isMe && canModerate(msg.sender) && (
-                                <>
-                                  <div className="border-t my-1" style={{ borderColor: 'var(--border-color)' }} />
-                                  <button
-                                    onClick={() => {
-                                      onKickUser?.(msg.sender);
-                                      setActiveMenu(null);
-                                    }}
-                                    className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-orange-600 hover:bg-orange-50 dark:hover:bg-orange-900/20"
-                                  >
-                                    <UserX className="w-4 h-4" />
-                                    Kick {msg.sender}
-                                  </button>
-
-                                  {/* Only show 'Room Ban' if NOT in 'generalchat' */}
-                                  {roomName !== 'general' && roomName !== 'general chat' && (
-                                    <button
-                                      onClick={() => {
-                                        onBanUser?.(msg.sender);
-                                        setActiveMenu(null);
-                                      }}
-                                      className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
-                                    >
-                                      <Ban className="w-4 h-4" />
-                                      Room Ban {msg.sender}
-                                    </button>
-                                  )}
-
-                                  {/* Platform Ban -> only for global mods/admins */}
-                                  {(currentUserGlobalRole === 'admin' || currentUserGlobalRole === 'global_mod' || currentUserGlobalRole === 'owner') && (
-                                    <button
-                                      onClick={() => {
-                                        if (onPlatformBanUser) {
-                                          onPlatformBanUser(msg.sender);
-                                        }
-                                        setActiveMenu(null);
-                                      }}
-                                      className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-red-800 hover:bg-red-100 dark:hover:bg-red-900/40 font-bold"
-                                    >
-                                      <Ban className="w-4 h-4" />
-                                      Platform Ban {msg.sender}
-                                    </button>
-                                  )}
-                                </>
-                              )}
-
-                              {/* Promotion Actions */}
-                              {!isMe && (() => {
-                                const target = getTargetUser(msg.sender);
-                                const targetWeight = getHierarchyWeight(target?.role, target?.globalRole);
-                                const myWeight = getHierarchyWeight(currentUserRole, currentUserGlobalRole);
-
-                                // Only show promotion menu if actor strictly higher than target
-                                if (myWeight <= targetWeight) return null;
-
-                                return (
-                                  <>
-                                    <div className="border-t my-1" style={{ borderColor: 'var(--border-color)' }} />
-
-                                    {/* Remove Admin (platform owner only) */}
-                                    {target?.globalRole === 'admin' && currentUserGlobalRole === 'owner' && (
-                                      <button
-                                        onClick={() => {
-                                          onPromoteUser?.(msg.sender, 'member'); // backend treats this as demote admin if target.globalRole === 'admin'
-                                          setActiveMenu(null);
-                                        }}
-                                        className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20"
-                                      >
-                                        <Shield className="w-4 h-4" />
-                                        Remove Admin
-                                      </button>
-                                    )}
-
-                                    {/* Promote to Admin (platform owner only) */}
-                                    {target?.globalRole !== 'admin' && currentUserGlobalRole === 'owner' && (
-                                      <button
-                                        onClick={() => {
-                                          onPromoteUser?.(msg.sender, 'admin');
-                                          setActiveMenu(null);
-                                        }}
-                                        className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/20"
-                                      >
-                                        <Shield className="w-4 h-4" />
-                                        Promote to Admin
-                                      </button>
-                                    )}
-
-                                    {/* Room-level Promote to Mod */}
-                                    {target?.role !== 'moderator' && target?.role !== 'owner' && (
-                                      <button
-                                        onClick={() => {
-                                          onPromoteUser?.(msg.sender, 'moderator');
-                                          setActiveMenu(null);
-                                        }}
-                                        className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20"
-                                      >
-                                        <UserCheck className="w-4 h-4" />
-                                        Promote to Mod
-                                      </button>
-                                    )}
-
-                                    {/* Remove Mod status */}
-                                    {(target?.role === 'moderator') && (
-                                      <button
-                                        onClick={() => {
-                                          onPromoteUser?.(msg.sender, 'member');
-                                          setActiveMenu(null);
-                                        }}
-                                        className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-gray-600 hover:bg-gray-50 dark:hover:bg-gray-900/20"
-                                      >
-                                        <UserX className="w-4 h-4" />
-                                        Remove Mod Status
-                                      </button>
-                                    )}
-                                  </>
-                                );
-                              })()}
-
                               {/* Edit (own messages only) */}
                               {isMe && msg.messageType === 'text' && (
                                 <button
@@ -1075,34 +913,6 @@ const ChatWindow: React.FC<Props> = ({
                                 </button>
                               )}
 
-                              {!isMe && canModerate(msg.sender) && (
-                                <>
-                                  <div className="border-t my-1" style={{ borderColor: 'var(--border-color)' }} />
-                                  {/* Mute */}
-                                  <button
-                                    onClick={() => {
-                                      onMuteUser?.(msg.sender);
-                                      setActiveMenu(null);
-                                    }}
-                                    className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-orange-600 hover:bg-orange-50 dark:hover:bg-orange-900/20"
-                                  >
-                                    <BellOff className="w-4 h-4" />
-                                    Mute {msg.sender}
-                                  </button>
-
-                                  {/* Unmute */}
-                                  <button
-                                    onClick={() => {
-                                      onUnmuteUser?.(msg.sender);
-                                      setActiveMenu(null);
-                                    }}
-                                    className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-green-600 hover:bg-green-50 dark:hover:bg-green-900/20"
-                                  >
-                                    <Bell className="w-4 h-4" />
-                                    Unmute {msg.sender}
-                                  </button>
-                                </>
-                              )}
                             </div>
                           )}
                         </div>
@@ -1188,6 +998,7 @@ const ChatWindow: React.FC<Props> = ({
         )}
         <div ref={messagesEndRef} />
       </div>
+
     </div>
   );
 };

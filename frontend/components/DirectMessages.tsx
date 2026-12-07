@@ -5,6 +5,7 @@ import {
   ArrowLeft, Send, Paperclip, Image as ImageIcon, Loader2, Check, CheckCheck
 } from 'lucide-react';
 import { useDarkMode } from '../pages/_app';
+import { resolveMediaUrl } from '../utils/media-url';
 
 interface DMConversation {
   _id: string;
@@ -229,7 +230,7 @@ export default function DirectMessages({
                       </div>
                     )}
                     {msg.messageType === 'image' && msg.fileData?.url ? (
-                      <img src={msg.fileData.url} alt="" className="rounded-lg max-w-full mb-1" style={{ maxHeight: '200px' }} />
+                      <img src={resolveMediaUrl(msg.fileData.url)} alt="" className="rounded-lg max-w-full mb-1" style={{ maxHeight: '200px' }} />
                     ) : null}
                     <p className="text-sm whitespace-pre-wrap break-words">{msg.message}</p>
                     <div className={`flex items-center gap-1 mt-1 ${isMine ? 'justify-end' : 'justify-start'}`}>

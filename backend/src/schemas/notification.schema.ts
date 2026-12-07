@@ -15,6 +15,7 @@ export type NotificationType =
   | 'banned'            // User was banned from a room
   | 'unbanned'          // User was unbanned from a room
   | 'muted'             // User was muted in a room
+  | 'unmuted'           // User was unmuted in a room
   | 'promoted'          // User was promoted to moderator
   | 'system_error'      // System error notification
   | 'friend_request'    // Received a friend request

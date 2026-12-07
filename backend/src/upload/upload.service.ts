@@ -18,11 +18,13 @@ export class UploadService {
         'application/msword',
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'application/zip',
+        'application/x-zip-compressed',
     ];
 
     private readonly ALLOWED_AUDIO_TYPES = [
         'audio/mpeg',      // mp3
         'audio/wav',
+        'audio/mp4',
         'audio/ogg',
         'audio/webm',
     ];

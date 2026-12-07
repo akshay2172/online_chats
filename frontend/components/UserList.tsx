@@ -292,7 +292,16 @@ const UserList: React.FC<Props> = ({
                   {onlineUsers.length}
                 </span>
               </div>
-              {/* Close button removed - controlled by parent toggle */}
+              {showToggle && (
+                <button
+                  type="button"
+                  onClick={handleToggle}
+                  className="p-1 rounded-lg hover-bg-secondary"
+                  aria-label="Close active users"
+                >
+                  <X className="w-5 h-5" style={{ color: 'var(--text-muted)' }} />
+                </button>
+              )}
             </div>
           </div>
 

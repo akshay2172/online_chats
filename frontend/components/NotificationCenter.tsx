@@ -3,7 +3,7 @@
 // - Types: Mentions + Room Invites + System Alerts
 // - Persistence: MongoDB (survives page reloads)
 // - UI: Dropdown panel
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Bell,
   X,
@@ -25,7 +25,7 @@ import { useDarkMode } from '../pages/_app';
 
 interface Notification {
   _id: string;
-  type: 'mention' | 'room_invite' | 'kicked' | 'banned' | 'unbanned' | 'muted' | 'promoted' | 'system_error' | 'friend_request' | 'friend_accepted' | 'dm_received' | 'platform_banned';
+  type: 'mention' | 'room_invite' | 'kicked' | 'banned' | 'unbanned' | 'muted' | 'unmuted' | 'promoted' | 'system_error' | 'friend_request' | 'friend_accepted' | 'dm_received' | 'platform_banned';
   title: string;
   message: string;
   data?: any;
@@ -37,6 +37,7 @@ interface Notification {
 interface Props {
   username: string;
   onNotificationClick?: (notification: Notification) => void;
+  onUnreadCountChange?: (count: number) => void;
   inline?: boolean; // Render directly into Sidebar without dropdown wrapper
 }
 
@@ -52,6 +53,7 @@ const getNotificationIcon = (type: Notification['type']) => {
     case 'platform_banned':
       return <Ban className="w-5 h-5 text-red-500" />;
     case 'unbanned':
+    case 'unmuted':
       return <Shield className="w-5 h-5 text-green-500" />;
     case 'muted':
       return <AlertCircle className="w-5 h-5 text-orange-400" />;
@@ -83,28 +85,53 @@ const formatTimeAgo = (dateString: string): string => {
   return date.toLocaleDateString();
 };
 
-export default function NotificationCenter({ username, onNotificationClick, inline = false }: Props) {
+export default function NotificationCenter({
+  username,
+  onNotificationClick,
+  onUnreadCountChange,
+  inline = false,
+}: Props) {
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+  const hasLoadedRef = useRef(false);
+  const unreadCountRef = useRef(0);
+  const isMarkingAllAsReadRef = useRef(false);
   const { darkMode } = useDarkMode();
+
+  const apiUrl = (
+    process.env.NEXT_PUBLIC_API_URL ||
+    process.env.NEXT_PUBLIC_SOCKET_URL ||
+    'http://localhost:3001'
+  ).replace(/\/+$/, '');
+  const updateUnreadCount = (count: number) => {
+    const nextCount = Math.max(0, count);
+    unreadCountRef.current = nextCount;
+    setUnreadCount(nextCount);
+    onUnreadCountChange?.(nextCount);
+  };
 
   // Fetch notifications
   const fetchNotifications = async () => {
-    setIsLoading(true);
+    if (!hasLoadedRef.current) setIsLoading(true);
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-      const response = await fetch(`${apiUrl}/api/notifications/${username}`);
-
-      if (response.ok) {
-        const data = await response.json();
-        setNotifications(data.notifications || []);
-        setUnreadCount(data.unreadCount || 0);
-      }
+      const response = await fetch(`${apiUrl}/api/notifications/${encodeURIComponent(username)}`, {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!response.ok) throw new Error(`Notification request failed (${response.status})`);
+      const data = await response.json();
+      if (!Array.isArray(data.notifications)) throw new Error('Invalid notification response');
+      setNotifications(data.notifications);
+      updateUnreadCount(Number(data.unreadCount) || 0);
+      setErrorMessage('');
     } catch (error) {
       console.error('Failed to fetch notifications:', error);
+      setErrorMessage('Could not load notifications. Please sign in and try again.');
     } finally {
+      hasLoadedRef.current = true;
       setIsLoading(false);
     }
   };
@@ -112,69 +139,78 @@ export default function NotificationCenter({ username, onNotificationClick, inli
   // Load notifications on mount and when username changes
   useEffect(() => {
     if (username) {
+      hasLoadedRef.current = false;
       fetchNotifications();
 
       // Poll for new notifications every 30 seconds
       const interval = setInterval(fetchNotifications, 30000);
       return () => clearInterval(interval);
     }
+    setNotifications([]);
+    updateUnreadCount(0);
+    hasLoadedRef.current = false;
   }, [username]);
 
   // Mark notification as read
   const markAsRead = async (notificationId: string) => {
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+      const wasUnread = notifications.some(notification => notification._id === notificationId && !notification.isRead);
       const response = await fetch(`${apiUrl}/api/notifications/${notificationId}/read`, {
         method: 'POST',
+        credentials: 'include',
       });
-
-      if (response.ok) {
-        setNotifications(prev =>
-          prev.map(n => n._id === notificationId ? { ...n, isRead: true } : n)
-        );
-        setUnreadCount(prev => Math.max(0, prev - 1));
-      }
+      if (!response.ok) throw new Error(`Mark notification read failed (${response.status})`);
+      setNotifications(prev => prev.map(n => n._id === notificationId ? { ...n, isRead: true } : n));
+      if (wasUnread) updateUnreadCount(unreadCountRef.current - 1);
+      setErrorMessage('');
     } catch (error) {
       console.error('Failed to mark as read:', error);
+      setErrorMessage('Could not update this notification. Please try again.');
     }
   };
 
   // Mark all as read
   const markAllAsRead = async () => {
+    if (unreadCountRef.current === 0 || isMarkingAllAsReadRef.current) return;
+    isMarkingAllAsReadRef.current = true;
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-      const response = await fetch(`${apiUrl}/api/notifications/${username}/read-all`, {
+      const response = await fetch(`${apiUrl}/api/notifications/${encodeURIComponent(username)}/read-all`, {
         method: 'POST',
+        credentials: 'include',
       });
-
-      if (response.ok) {
-        setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
-        setUnreadCount(0);
-      }
+      if (!response.ok) throw new Error(`Mark all notifications read failed (${response.status})`);
+      setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+      updateUnreadCount(0);
+      setErrorMessage('');
     } catch (error) {
       console.error('Failed to mark all as read:', error);
+      setErrorMessage('Could not update notifications. Please try again.');
+    } finally {
+      isMarkingAllAsReadRef.current = false;
     }
   };
 
   // Delete notification
   const deleteNotification = async (notificationId: string) => {
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+      const wasUnread = notifications.some(notification => notification._id === notificationId && !notification.isRead);
       const response = await fetch(`${apiUrl}/api/notifications/${notificationId}`, {
         method: 'DELETE',
+        credentials: 'include',
       });
-
-      if (response.ok) {
-        setNotifications(prev => prev.filter(n => n._id !== notificationId));
-      }
+      if (!response.ok) throw new Error(`Delete notification failed (${response.status})`);
+      setNotifications(prev => prev.filter(n => n._id !== notificationId));
+      if (wasUnread) updateUnreadCount(unreadCountRef.current - 1);
+      setErrorMessage('');
     } catch (error) {
       console.error('Failed to delete notification:', error);
+      setErrorMessage('Could not delete this notification. Please try again.');
     }
   };
 
   // Handle notification click
-  const handleNotificationClick = (notification: Notification) => {
-    markAsRead(notification._id);
+  const handleNotificationClick = async (notification: Notification) => {
+    await markAsRead(notification._id);
 
     if (onNotificationClick) {
       onNotificationClick(notification);
@@ -247,10 +283,27 @@ export default function NotificationCenter({ username, onNotificationClick, inli
       </div>
 
       {/* Notifications List */}
-      <div className="overflow-y-auto max-h-[400px]">
+      <div
+        className="overflow-y-auto max-h-[400px]"
+        onScroll={(event) => {
+          const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+          if (scrollHeight - scrollTop - clientHeight <= 8) {
+            void markAllAsRead();
+          }
+        }}
+      >
+        {errorMessage && (
+          <p role="alert" className="px-4 pt-3 text-sm text-red-500">
+            {errorMessage}
+          </p>
+        )}
         {isLoading ? (
           <div className="p-8 text-center" style={{ color: 'var(--text-muted)' }}>
             Loading...
+          </div>
+        ) : errorMessage && notifications.length === 0 ? (
+          <div className="p-8 text-center" style={{ color: 'var(--text-muted)' }}>
+            Notifications are temporarily unavailable.
           </div>
         ) : notifications.length === 0 ? (
           <div className="p-8 text-center">

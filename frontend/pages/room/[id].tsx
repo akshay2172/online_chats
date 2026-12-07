@@ -65,6 +65,7 @@ export default function Room() {
     const [toasts, setToasts] = useState<{ id: number; text: string }[]>([]);
     const [replyingTo, setReplyingTo] = useState<Message | null>(null);
     const [typingUsers, setTypingUsers] = useState<string[]>([]);
+    const typingTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
     const [isConnected, setIsConnected] = useState(false);
     const [pinnedMessages, setPinnedMessages] = useState<Message[]>([]);
     const [isInitializing, setIsInitializing] = useState(true);
@@ -75,11 +76,17 @@ export default function Room() {
     const [searchQuery, setSearchQuery] = useState('');
     const [isSearching, setIsSearching] = useState(false);
     const [unreadMessageId, setUnreadMessageId] = useState<string | null>(null);
-    const [showUserList, setShowUserList] = useState(true);
+    const [showUserList, setShowUserList] = useState(false);
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+    const lastNotificationJumpRef = useRef<string | null>(null);
+    const notificationCountRequestVersionRef = useRef(0);
+    const chatIsAtBottomRef = useRef(false);
+    const roomReadPendingRef = useRef(false);
+    const roomReadPendingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [isGuest, setIsGuest] = useState(true);
     const [roomCountInfo, setRoomCountInfo] = useState<{ created: number; limit: number } | undefined>(undefined);
     const [roomBans, setRoomBans] = useState<any[]>([]);
+    const [roomMutes, setRoomMutes] = useState<any[]>([]);
     const [currentRoomInfo, setCurrentRoomInfo] = useState<{ name?: string; description?: string; type?: string } | null>(null);
 
     const [siteUsers, setSiteUsers] = useState<any[]>([]);
@@ -116,21 +123,50 @@ export default function Room() {
     }, [activeUsername]);
 
     useEffect(() => {
+        if (!router.isReady) return;
+
+        const queryMessageId = router.query.message;
+        const messageId = Array.isArray(queryMessageId) ? queryMessageId[0] : queryMessageId;
+        if (!messageId) {
+            lastNotificationJumpRef.current = null;
+            return;
+        }
+
+        const messageIsLoaded = messages.some(message => String(message._id || message.id) === messageId);
+        if (!messageIsLoaded || lastNotificationJumpRef.current === messageId) return;
+
+        lastNotificationJumpRef.current = messageId;
+        const timer = setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('jumpToMessage', { detail: messageId }));
+        }, 0);
+        return () => clearTimeout(timer);
+    }, [router.isReady, router.query.message, messages]);
+
+    useEffect(() => {
         if (!activeUsername) {
+            notificationCountRequestVersionRef.current += 1;
             setNotificationUnreadCount(0);
             return;
         }
 
         let isActive = true;
         const fetchNotificationUnreadCount = async () => {
+            const requestVersion = notificationCountRequestVersionRef.current;
             try {
-                const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-                const response = await fetch(`${apiUrl}/api/notifications/${encodeURIComponent(activeUsername)}`);
+                const apiUrl = (
+                    process.env.NEXT_PUBLIC_API_URL ||
+                    process.env.NEXT_PUBLIC_SOCKET_URL ||
+                    'http://localhost:3001'
+                ).replace(/\/+$/, '');
+                const response = await fetch(`${apiUrl}/api/notifications/${encodeURIComponent(activeUsername)}`, {
+                    credentials: 'include',
+                    cache: 'no-store',
+                });
                 if (!response.ok) return;
 
                 const data = await response.json();
-                if (isActive) {
-                    setNotificationUnreadCount(data.unreadCount || 0);
+                if (isActive && requestVersion === notificationCountRequestVersionRef.current) {
+                    setNotificationUnreadCount(Math.max(0, Number(data.unreadCount) || 0));
                 }
             } catch (error) {
                 console.error('Failed to fetch notification unread count:', error);
@@ -198,11 +234,83 @@ export default function Room() {
     // Reset join tracking when room ID changes
     useEffect(() => {
         hasJoinedRef.current = false;
+        setTypingUsers([]);
+        setRoomBans([]);
+        setRoomMutes([]);
     }, [id]);
+
+    useEffect(() => {
+        const desktopQuery = window.matchMedia('(min-width: 1024px)');
+        const syncUserListVisibility = () => setShowUserList(desktopQuery.matches);
+
+        syncUserListVisibility();
+        desktopQuery.addEventListener('change', syncUserListVisibility);
+        return () => desktopQuery.removeEventListener('change', syncUserListVisibility);
+    }, []);
 
     const addToast = useCallback((text: string) => {
         const id = Date.now() + Math.random();
         setToasts((prev: any) => [...prev, { id, text }]);
+    }, []);
+
+    const handleChatAtBottomChange = useCallback((isAtBottom: boolean) => {
+        chatIsAtBottomRef.current = isAtBottom;
+        if (!isAtBottom || document.visibilityState !== 'visible' || !id || roomReadPendingRef.current) return;
+
+        const username = activeUsernameRef.current;
+        const hasUnreadMessages = messages.some(message =>
+            message.sender !== username && !message.readBy?.includes(username)
+        );
+        if (!hasUnreadMessages) return;
+
+        roomReadPendingRef.current = true;
+        socket.emit('markRoomAsRead', { room: id });
+        if (roomReadPendingTimeoutRef.current) clearTimeout(roomReadPendingTimeoutRef.current);
+        roomReadPendingTimeoutRef.current = setTimeout(() => {
+            roomReadPendingRef.current = false;
+            roomReadPendingTimeoutRef.current = null;
+        }, 5000);
+    }, [id, messages]);
+
+    useEffect(() => {
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible' && chatIsAtBottomRef.current) {
+                handleChatAtBottomChange(true);
+            }
+        };
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }, [handleChatAtBottomChange]);
+
+    useEffect(() => {
+        chatIsAtBottomRef.current = false;
+        roomReadPendingRef.current = false;
+        return () => {
+            if (roomReadPendingTimeoutRef.current) {
+                clearTimeout(roomReadPendingTimeoutRef.current);
+                roomReadPendingTimeoutRef.current = null;
+            }
+        };
+    }, [id]);
+
+    useEffect(() => {
+        const expiries = [...roomBans, ...roomMutes]
+            .map(item => item.expiresAt ? new Date(item.expiresAt).getTime() : Number.POSITIVE_INFINITY)
+            .filter(expiry => Number.isFinite(expiry) && expiry > Date.now());
+        if (expiries.length === 0) return;
+
+        const timeout = setTimeout(() => {
+            const now = Date.now();
+            setRoomBans(prev => prev.filter(item => !item.expiresAt || new Date(item.expiresAt).getTime() > now));
+            setRoomMutes(prev => prev.filter(item => !item.expiresAt || new Date(item.expiresAt).getTime() > now));
+        }, Math.max(0, Math.min(...expiries) - Date.now()));
+
+        return () => clearTimeout(timeout);
+    }, [roomBans, roomMutes]);
+
+    const handleNotificationUnreadCountChange = useCallback((count: number) => {
+        notificationCountRequestVersionRef.current += 1;
+        setNotificationUnreadCount(Math.max(0, Math.trunc(count)));
     }, []);
 
     // Connect socket and set up event listeners
@@ -291,6 +399,7 @@ export default function Room() {
                 pathname: `/room/${id}`,
                 query: { ...router.query, username: data.username }
             }, undefined, { shallow: true });
+            socket.emit('getRoomModerationState', { room: data.room });
         };
 
         const onRoomInfo = (data: any) => {
@@ -328,11 +437,6 @@ export default function Room() {
                 }];
             });
 
-            if (msg.sender !== currentU && msg._id) {
-                setTimeout(() => {
-                    socket.emit('markAsRead', { messageId: msg._id, room: id });
-                }, 3000);
-            }
         };
 
         const onUserEvent = ({ type, username: eventUsername }: { type: string; username: string }) => {
@@ -389,10 +493,51 @@ export default function Room() {
         socket.on('messageDeleted', ({ messageId }) => setMessages(prev => prev.filter(m => m._id !== messageId && m.id !== messageId)));
         socket.on('messageReaction', (data) => setMessages(prev => prev.map(m => (m._id === data.messageId || m.id === data.messageId) ? { ...m, reactions: data.reactions } : m)));
         socket.on('messageRead', (data) => setMessages(prev => prev.map(m => (m._id === data.messageId || m.id === data.messageId) ? { ...m, readBy: data.readBy, isRead: data.readBy.includes(activeUsernameRef.current) } : m)));
-        socket.on('roomMarkedAsRead', () => { setMessages(prev => prev.map(m => ({ ...m, isRead: true }))); setUnreadCount(0); });
+        socket.on('roomMarkedAsRead', (data: { username: string; room: string }) => {
+            if (data.room !== id) return;
+            if (data.username === activeUsernameRef.current) {
+                setUnreadCount(0);
+                roomReadPendingRef.current = false;
+                if (roomReadPendingTimeoutRef.current) {
+                    clearTimeout(roomReadPendingTimeoutRef.current);
+                    roomReadPendingTimeoutRef.current = null;
+                }
+            }
+            setMessages(prev => prev.map(message => {
+                if (message.sender === data.username) return message;
+                const readBy = message.readBy || [];
+                const updatedReadBy = readBy.includes(data.username)
+                    ? readBy
+                    : [...readBy, data.username];
+                const currentUsername = activeUsernameRef.current;
+                return {
+                    ...message,
+                    readBy: updatedReadBy,
+                    isRead: message.sender === currentUsername || updatedReadBy.includes(currentUsername),
+                };
+            }));
+        });
         socket.on('messageUnpinned', (data: any) => { const mId = data.messageId || data._id; setMessages(prev => prev.map(m => (m._id === mId || m.id === mId) ? { ...m, isPinned: false } : m)); setPinnedMessages(prev => prev.filter(m => m._id !== mId && m.id !== mId)); });
         socket.on('mention', (data) => addToast(`${data.mentionedBy} mentioned you`));
-        socket.on('userTyping', ({ username: tu, isTyping }) => { if (tu === activeUsernameRef.current) return; setTypingUsers(prev => isTyping ? (prev.includes(tu) ? prev : [...prev, tu]) : prev.filter(u => u !== tu)); });
+        const onUserTyping = ({ username: typingUsername, isTyping }: { username: string; isTyping: boolean }) => {
+            if (typingUsername === activeUsernameRef.current) return;
+
+            const existingTimeout = typingTimeoutsRef.current.get(typingUsername);
+            if (existingTimeout) clearTimeout(existingTimeout);
+            typingTimeoutsRef.current.delete(typingUsername);
+
+            if (!isTyping) {
+                setTypingUsers(prev => prev.filter(username => username !== typingUsername));
+                return;
+            }
+
+            setTypingUsers(prev => prev.includes(typingUsername) ? prev : [...prev, typingUsername]);
+            typingTimeoutsRef.current.set(typingUsername, setTimeout(() => {
+                typingTimeoutsRef.current.delete(typingUsername);
+                setTypingUsers(prev => prev.filter(username => username !== typingUsername));
+            }, 5000));
+        };
+        socket.on('userTyping', onUserTyping);
         socket.on('error', ({ message }) => {
             addToast(message);
             setIsSearching(false);
@@ -400,26 +545,50 @@ export default function Room() {
 
         // Room system events
         socket.on('roomCountInfo', setRoomCountInfo);
-        socket.on('roomBans', (data: any) => setRoomBans(data.bans || []));
-        socket.on('userUnbanned', ({ username: u, by: b }) => {
-            addToast(`${u} was unbanned by ${b}`);
+        socket.on('roomBans', (data: any) => {
+            if (data.room === id) setRoomBans(data.bans || []);
+        });
+        const onRoomModerationState = (data: any) => {
+            if (data.room !== id) return;
+            setRoomBans(data.bans || []);
+            setRoomMutes(data.mutes || []);
+        };
+        socket.on('roomModerationState', onRoomModerationState);
+        socket.on('userUnbanned', ({ username: u }) => {
+            setRoomBans(prev => prev.filter(ban => ban.username !== u));
             socket.emit('getRoomBans', { room: id });
         });
-        socket.on('userBanned', ({ username: u, by: b, reason, duration }) => {
-            const msg = duration ? `${u} was banned for ${duration} min` : `${u} was banned`;
-            addToast(reason ? `${msg} — ${reason}` : msg);
-        });
-        socket.on('platformBanned', ({ by: b, reason }) => {
-            addToast(`You have been platform-banned by ${b}${reason ? ': ' + reason : ''}`);
+        socket.on('userBanned', ({ username: u, by: b, reason, duration, expiresAt }) => {
+            setRoomBans(prev => [
+                ...prev.filter(ban => ban.username !== u),
+                {
+                    _id: `active:${u}`,
+                    username: u,
+                    bannedBy: b,
+                    reason,
+                    banType: duration ? 'temporary' : 'permanent',
+                    duration,
+                    expiresAt,
+                },
+            ]);
         });
 
         socket.on('userMuted', (data: any) => {
-            addToast(`${data.username} was muted by ${data.by}`);
+            setRoomMutes(prev => [
+                ...prev.filter(mute => mute.username !== data.username),
+                {
+                    username: data.username,
+                    mutedBy: data.by,
+                    reason: data.reason,
+                    durationMinutes: data.duration,
+                    expiresAt: data.expiresAt,
+                },
+            ]);
             socket.emit('getRoomUsers', { room: id });
         });
 
         socket.on('userUnmuted', (data: any) => {
-            addToast(`${data.username} was unmuted by ${data.by}`);
+            setRoomMutes(prev => prev.filter(mute => mute.username !== data.username));
             socket.emit('getRoomUsers', { room: id });
         });
 
@@ -453,6 +622,7 @@ export default function Room() {
         socket.on('dmConversationStarted', (data: any) => {
             setActiveDMConversation(data.conversation);
             setDmMessages(data.messages || []);
+            socket.emit('getDMConversations');
             // Open Floating Card instead of Sidebar
             setShowDMCard(true);
             setDmBlockedInfo(null);
@@ -608,14 +778,16 @@ export default function Room() {
             socket.off('roomMarkedAsRead');
             socket.off('messageUnpinned');
             socket.off('mention');
-            socket.off('userTyping');
+            socket.off('userTyping', onUserTyping);
+            typingTimeoutsRef.current.forEach(clearTimeout);
+            typingTimeoutsRef.current.clear();
             socket.off('dmUserTyping');
             socket.off('error');
             socket.off('roomCountInfo');
             socket.off('roomBans');
+            socket.off('roomModerationState', onRoomModerationState);
             socket.off('userUnbanned');
             socket.off('userBanned');
-            socket.off('platformBanned');
             socket.off('userMuted');
             socket.off('userUnmuted');
             socket.off('dmConversationsList');
@@ -643,7 +815,7 @@ export default function Room() {
 
 
         };
-    }, [id]);
+    }, [id, addToast]);
 
     useEffect(() => {
         const handleBeforeUnload = () => {
@@ -659,14 +831,17 @@ export default function Room() {
         window.addEventListener('beforeunload', handleBeforeUnload);
         window.addEventListener('openDMPanel', forceOpenSidebar);
         window.addEventListener('viewProfileInSidebar', forceOpenSidebar);
-        window.addEventListener('openDMCard', () => setShowDMCard(true));
-        window.addEventListener('showToast', (e: any) => addToast(e.detail));
+        const openDMCard = () => setShowDMCard(true);
+        const onShowToast = (event: Event) => addToast((event as CustomEvent<string>).detail);
+        window.addEventListener('openDMCard', openDMCard);
+        window.addEventListener('showToast', onShowToast);
 
         return () => {
             window.removeEventListener('beforeunload', handleBeforeUnload);
             window.removeEventListener('openDMPanel', forceOpenSidebar);
             window.removeEventListener('viewProfileInSidebar', forceOpenSidebar);
-            window.removeEventListener('showToast', (e: any) => addToast(e.detail));
+            window.removeEventListener('openDMCard', openDMCard);
+            window.removeEventListener('showToast', onShowToast);
             if (id && activeUsernameRef.current) {
                 socket.emit('leaveRoom', { room: id });
             }
@@ -713,9 +888,7 @@ export default function Room() {
             });
             if (!response.ok) throw new Error(`Upload failed (${response.status})`);
             const { url, filename, originalName, mimetype, size } = await response.json();
-            const fullUrl = url.startsWith('http') ? url : `${API_BASE_URL}${url}`;
-
-            socket.emit('uploadFile', { room: id, fileData: { filename, originalName, mimetype, size, url: fullUrl } });
+            socket.emit('uploadFile', { room: id, fileData: { filename, originalName, mimetype, size, url } });
             addToast('File uploaded');
         } catch (error) {
             addToast('Upload failed');
@@ -735,7 +908,10 @@ export default function Room() {
 
     const handleVoiceRecord = useCallback(async (audioBlob: Blob) => {
         try {
-            const formData = new FormData(); formData.append('file', audioBlob, 'voice.webm');
+            const mimeType = audioBlob.type || 'audio/webm';
+            const extension = mimeType === 'audio/mp4' ? 'mp4' : mimeType === 'audio/ogg' ? 'ogg' : 'webm';
+            const originalName = `voice.${extension}`;
+            const formData = new FormData(); formData.append('file', audioBlob, originalName);
             const token = localStorage.getItem('accessToken');
             const response = await fetch(`${API_BASE_URL}/api/upload`, {
                 method: 'POST',
@@ -744,10 +920,9 @@ export default function Room() {
                 headers: token ? { 'Authorization': `Bearer ${token}` } : {}
             });
             if (!response.ok) throw new Error(`Upload failed (${response.status})`);
-            const { url, filename } = await response.json();
-            const fullUrl = url.startsWith('http') ? url : `${API_BASE_URL}${url}`;
+            const { url, filename, mimetype, size } = await response.json();
 
-            socket.emit('uploadFile', { room: id, fileData: { filename, originalName: 'voice.webm', mimetype: 'audio/webm', size: audioBlob.size, url: fullUrl } });
+            socket.emit('uploadFile', { room: id, fileData: { filename, originalName, mimetype, size, url } });
             addToast('Voice sent');
         } catch { addToast('Voice failed'); }
     }, [id]);
@@ -816,8 +991,7 @@ export default function Room() {
             });
             if (!response.ok) throw new Error(`Upload failed (${response.status})`);
             const { url, filename, originalName, mimetype, size } = await response.json();
-            const fullUrl = url.startsWith('http') ? url : `${API_BASE_URL}${url}`;
-            socket.emit('uploadDMFile', { conversationId, receiver, fileData: { filename, originalName, mimetype, size, url: fullUrl } });
+            socket.emit('uploadDMFile', { conversationId, receiver, fileData: { filename, originalName, mimetype, size, url } });
         } catch { addToast('Upload failed'); }
     }, []);
 
@@ -996,6 +1170,7 @@ export default function Room() {
                 currentUserRole={currentUserRole}
                 currentUserGlobalRole={currentUserData?.globalRole}
                 notificationUnreadCount={notificationUnreadCount}
+                onNotificationUnreadCountChange={handleNotificationUnreadCountChange}
                 dmConversations={dmConversations}
                 activeDMConversation={activeDMConversation}
                 dmMessages={dmMessages}
@@ -1010,10 +1185,24 @@ export default function Room() {
                 currentRoom={id as string}
                 roomCountInfo={roomCountInfo}
                 roomBans={roomBans}
-                onCreateRoom={(data) => socket.emit('createRoom', {
-                    name: data.name,
-                    description: data.description,
-                    type: data.type,
+                onCreateRoom={(data) => new Promise<void>((resolve, reject) => {
+                    let settled = false;
+                    const timeout = setTimeout(() => {
+                        settled = true;
+                        reject(new Error('Room creation timed out. Please check your room list before retrying.'));
+                    }, 30000);
+
+                    socket.emit('createRoom', data, (response: { success: boolean; message?: string }) => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timeout);
+
+                        if (response?.success) {
+                            resolve();
+                        } else {
+                            reject(new Error(response?.message || 'Failed to create room. Please try again.'));
+                        }
+                    });
                 })}
                 onJoinRoom={(roomName) => router.push({
                     pathname: `/room/${roomName}`,
@@ -1051,6 +1240,27 @@ export default function Room() {
                 onUnblockUser={handleUnblockUser}
                 onReportProfile={handleReportUser}
                 onInviteToRoom={handleInviteToRoom}
+                roomModeration={{
+                    roomName: id as string,
+                    currentUser: activeUsername,
+                    currentUserRole,
+                    currentUserGlobalRole: currentUserData?.globalRole,
+                    users,
+                    bans: roomBans,
+                    mutes: roomMutes,
+                    onKickUser: (username) => socket.emit('kickUser', { room: id, username }),
+                    onBanUser: (username) => socket.emit('banUser', { room: id, username }),
+                    onUnbanUser: (username) => socket.emit('unbanUser', { room: id, username }),
+                    onPlatformBanUser: (username) => socket.emit('platformBan', { username }),
+                    onMuteUser: (username, duration, reason) => socket.emit('muteUser', {
+                        room: id,
+                        username,
+                        duration,
+                        reason,
+                    }),
+                    onUnmuteUser: (username) => socket.emit('unmuteUser', { room: id, username }),
+                    onPromoteUser: (username, role) => socket.emit('promoteUser', { room: id, username, role }),
+                }}
                 blockedUsers={blockedUsers}
             />
 
@@ -1067,9 +1277,10 @@ export default function Room() {
                                     className="p-2 rounded-lg relative transition-colors mr-2 group shrink-0" 
                                     style={{ backgroundColor: 'var(--bg-secondary)' }} 
                                     aria-label="Open menu"
+                                    aria-expanded={isSidebarOpen}
                                 >
                                     <Menu className="w-6 h-6" style={{ color: 'var(--text-primary)' }} />
-                                    {unreadCount > 0 && <span className="absolute top-0 right-0 w-5 h-5 bg-red-500 text-white text-xs font-bold rounded-full flex items-center justify-center transform scale-90 translate-x-1 -translate-y-1">{unreadCount}</span>}
+                                    {notificationUnreadCount > 0 && <span className="absolute top-0 right-0 min-w-5 h-5 px-1 bg-red-500 text-white text-xs font-bold rounded-full flex items-center justify-center transform scale-90 translate-x-1 -translate-y-1">{notificationUnreadCount > 99 ? '99+' : notificationUnreadCount}</span>}
                                 </button>
                                 <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-blue-600 rounded-full flex items-center justify-center text-white font-semibold shrink-0 shadow-sm">
                                     {typeof id === 'string' && id.length > 0 ? id.charAt(0).toUpperCase() : '?'}
@@ -1191,11 +1402,11 @@ export default function Room() {
                     </div>
 
                     <ChatWindow
-                        roomName={id as string}
                         messages={messages}
+                        onAtBottomChange={handleChatAtBottomChange}
                         onReact={handleReact}
                         currentUser={activeUsername}
-                        currentUserRole={currentUserRole as any}
+                        currentUserRole={currentUserRole}
                         currentUserGlobalRole={currentUserData?.globalRole}
                         users={users}
                         onDeleteMessage={(messageId) => socket.emit('deleteMessage', { room: id, messageId })}
@@ -1204,12 +1415,6 @@ export default function Room() {
                         onEditMessage={(msgId, text) => socket.emit('editMessage', { messageId: msgId, newMessage: text, room: id })}
                         onPinMessage={(msgId) => socket.emit('pinMessage', { room: id, messageId: msgId })}
                         onUnpinMessage={(msgId) => socket.emit('unpinMessage', { room: id, messageId: msgId })}
-                        onKickUser={(u) => socket.emit('kickUser', { room: id, username: u })}
-                        onBanUser={(u) => socket.emit('banUser', { room: id, username: u })}
-                        onPlatformBanUser={(u) => socket.emit('platformBan', { username: u })}
-                        onMuteUser={(username) => socket.emit('muteUser', { room: id, username, reason: 'muted from UI' })}
-                        onUnmuteUser={(username) => socket.emit('unmuteUser', { room: id, username })}
-                        onPromoteUser={(u, role) => socket.emit('promoteUser', { room: id, username: u, role })}
                         pinnedMessages={pinnedMessages}
                         onlineUsers={users.filter(u => u.isActive).map(u => u.name)}
                         unreadMessageId={unreadMessageId}
@@ -1261,7 +1466,7 @@ export default function Room() {
                 <div className={`fixed inset-0 z-40 lg:hidden ${showUserList ? 'block' : 'hidden'}`}>
                     <div className="absolute inset-0 bg-black/50" onClick={() => setShowUserList(false)} />
                     <div className="absolute right-0 top-0 h-full w-80 max-w-[85vw] shadow-xl" style={{ backgroundColor: 'var(--bg-primary)' }}>
-                        <UserList users={users} currentUser={activeUsername} isOpen={true} showToggle={false} onStartDM={!isGuest ? handleStartDM : undefined} onViewProfile={handleViewProfile} />
+                        <UserList users={users} currentUser={activeUsername} isOpen={true} showToggle={true} onToggle={() => setShowUserList(false)} onStartDM={!isGuest ? handleStartDM : undefined} onViewProfile={handleViewProfile} />
                     </div>
                 </div>
 

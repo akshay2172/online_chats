@@ -57,7 +57,7 @@ interface Props {
   currentRoom?: string;
   currentUser?: string;
   userRole?: 'owner' | 'admin' | 'global_mod' | 'moderator' | 'member';
-  onCreateRoom: (roomData: { name: string; description: string; type: 'public' | 'private' }) => void;
+  onCreateRoom: (roomData: { name: string; description: string; type: 'public' | 'private' }) => Promise<void>;
   onJoinRoom: (roomId: string) => void;
   onLeaveRoom: (roomId: string) => void;
   onDeleteRoom: (roomId: string) => void;
@@ -99,26 +99,39 @@ export default function RoomManager({
   const [showBanManager, setShowBanManager] = useState<string | null>(null);
   const [roomName, setRoomName] = useState('');
   const [roomDescription, setRoomDescription] = useState('');
-  const [isPrivate, setIsPrivate] = useState(false);
   const [roomType, setRoomType] = useState<'public' | 'private'>('public');
+  const [isCreating, setIsCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const { darkMode } = useDarkMode();
 
   const isLimitReached = roomCountInfo && roomCountInfo.created >= roomCountInfo.limit;
+  const isRoomNameValid = /^[a-zA-Z0-9\s_-]{3,50}$/.test(roomName.trim());
 
-  const handleCreate = () => {
-    if (!roomName.trim()) return;
-    if (isLimitReached) return;
-    onCreateRoom({
-      name: roomName.trim(),
-      description: roomDescription.trim(),
-      type: roomType,
-    });
-    setShowCreate(false);
-    setRoomName('');
-    setRoomDescription('');
-    setIsPrivate(false);
-    setRoomType('public');
+  const handleCreate = async () => {
+    if (!isRoomNameValid) {
+      setCreateError('Room names must be 3-50 characters and use only letters, numbers, spaces, hyphens, or underscores.');
+      return;
+    }
+    if (isLimitReached || isCreating) return;
+
+    setIsCreating(true);
+    setCreateError('');
+    try {
+      await onCreateRoom({
+        name: roomName.trim(),
+        description: roomDescription.trim(),
+        type: roomType,
+      });
+      setShowCreate(false);
+      setRoomName('');
+      setRoomDescription('');
+      setRoomType('public');
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : 'Failed to create room. Please try again.');
+    } finally {
+      setIsCreating(false);
+    }
   };
 
   const canManageRoom = (room: Room) => {
@@ -336,7 +349,10 @@ export default function RoomManager({
         </div>
         {!isGuest && (
           <button
-            onClick={() => setShowCreate(true)}
+            onClick={() => {
+              setCreateError('');
+              setShowCreate(true);
+            }}
             disabled={!!isLimitReached}
             className="p-2 rounded-lg transition-colors flex items-center space-x-1 disabled:opacity-50 disabled:cursor-not-allowed"
             style={{
@@ -389,7 +405,9 @@ export default function RoomManager({
       {showCreate && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
-          onClick={() => setShowCreate(false)}
+          onClick={() => {
+            if (!isCreating) setShowCreate(false);
+          }}
         >
           <div
             className="rounded-xl shadow-xl p-6 max-w-md w-full"
@@ -408,6 +426,7 @@ export default function RoomManager({
               </h3>
               <button
                 onClick={() => setShowCreate(false)}
+                disabled={isCreating}
                 className="p-1 rounded transition-colors hover-bg-secondary"
               >
                 <X className="w-5 h-5" style={{ color: 'var(--text-muted)' }} />
@@ -448,7 +467,12 @@ export default function RoomManager({
                 </label>
                 <input
                   value={roomName}
-                  onChange={(e) => setRoomName(e.target.value)}
+                  maxLength={50}
+                  onChange={(e) => {
+                    setRoomName(e.target.value);
+                    setCreateError('');
+                  }}
+                  disabled={isCreating}
                   placeholder="e.g., General Chat"
                   className="w-full p-3 rounded-lg border outline-none focus:ring-2 focus:ring-blue-500 transition-all"
                   style={{
@@ -457,6 +481,9 @@ export default function RoomManager({
                     color: 'var(--text-primary)'
                   }}
                 />
+                <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                  3-50 characters; letters, numbers, spaces, hyphens, and underscores.
+                </p>
               </div>
 
               <div>
@@ -468,7 +495,9 @@ export default function RoomManager({
                 </label>
                 <textarea
                   value={roomDescription}
+                  maxLength={500}
                   onChange={(e) => setRoomDescription(e.target.value)}
+                  disabled={isCreating}
                   placeholder="What's this room about?"
                   rows={2}
                   className="w-full p-3 rounded-lg border outline-none focus:ring-2 focus:ring-blue-500 transition-all resize-none"
@@ -500,9 +529,10 @@ export default function RoomManager({
                       <button
                         key={type}
                         onClick={() => {
+                          if (isCreating) return;
                           setRoomType(type);
-                          setIsPrivate(type === 'private');
                         }}
+                        disabled={isCreating}
                         className={`p-3 rounded-lg border flex flex-col items-center space-y-1 transition-all ${roomType === type ? 'ring-2 ring-blue-500' : ''}`}
                         style={{
                           backgroundColor: roomType === type ? 'var(--accent-color)' : 'var(--bg-secondary)',
@@ -519,22 +549,27 @@ export default function RoomManager({
                 </div>
               </div>
 
-
+              {createError && (
+                <p className="text-sm text-red-500" role="alert">
+                  {createError}
+                </p>
+              )}
 
               <div className="flex gap-2 pt-2">
                 <button
                   onClick={handleCreate}
-                  disabled={!roomName.trim() || !!isLimitReached}
+                  disabled={!isRoomNameValid || !!isLimitReached || isCreating}
                   className="flex-1 py-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                   style={{
                     backgroundColor: 'var(--accent-color)',
                     color: 'white'
                   }}
                 >
-                  Create Room
+                  {isCreating ? 'Creating...' : 'Create Room'}
                 </button>
                 <button
                   onClick={() => setShowCreate(false)}
+                  disabled={isCreating}
                   className="flex-1 py-2 rounded-lg transition-colors"
                   style={{
                     backgroundColor: 'var(--bg-tertiary)',

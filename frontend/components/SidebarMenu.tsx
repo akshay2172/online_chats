@@ -10,7 +10,8 @@ import { useDarkMode } from '../pages/_app';
 import NotificationCenter from './NotificationCenter';
 import DirectMessages from './DirectMessages';
 import RoomManager from './RoomManager';
-import ProfileCard from './ProfileCard';
+import ProfileCard, { type RoomModerationContext } from './ProfileCard';
+import { disconnectSocket } from '../utils/socket';
 
 // ─── Types ────────────────────────────────────────────────────
 interface SidebarMenuProps {
@@ -30,6 +31,7 @@ interface SidebarMenuProps {
     currentUserGlobalRole?: string;
     // Notifications
     notificationUnreadCount?: number;
+    onNotificationUnreadCountChange?: (count: number) => void;
     // DM props
     dmConversations: any[];
     activeDMConversation: any;
@@ -46,7 +48,7 @@ interface SidebarMenuProps {
     currentRoom: string;
     roomCountInfo?: { created: number; limit: number };
     roomBans: any[];
-    onCreateRoom: (data: any) => void;
+    onCreateRoom: (data: { name: string; description: string; type: 'public' | 'private' }) => Promise<void>;
     onJoinRoom: (roomId: string) => void;
     onLeaveRoom: (roomId: string) => void;
     onDeleteRoom: (roomId: string) => void;
@@ -67,6 +69,7 @@ interface SidebarMenuProps {
     onUnblockUser?: (username: string) => void;
     onReportProfile?: (username: string) => void;
     onInviteToRoom?: (username: string) => void;
+    roomModeration?: RoomModerationContext;
     // Friends
     friends?: any[];
     friendRequests?: any[];
@@ -134,11 +137,35 @@ export default function SidebarMenu(props: SidebarMenuProps) {
         };
     }, []);
 
+    useEffect(() => {
+        if (!props.isOpen) return;
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') props.onClose();
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [props.isOpen, props.onClose]);
+
     if (!props.isOpen) return null;
 
-    const handleLogout = () => {
+    const handleLogout = async () => {
+        disconnectSocket();
+        try {
+            const apiUrl = (
+                process.env.NEXT_PUBLIC_API_URL ||
+                process.env.NEXT_PUBLIC_SOCKET_URL ||
+                'http://localhost:3001'
+            ).replace(/\/+$/, '');
+            const response = await fetch(`${apiUrl}/api/auth/logout`, {
+                method: 'POST',
+                credentials: 'include',
+            });
+            if (!response.ok) console.error(`Logout request failed (${response.status})`);
+        } catch (error) {
+            console.error('Logout request failed:', error);
+        }
         localStorage.clear();
-        window.location.href = '/';
+        window.location.replace('/');
     };
 
     // ─── Menu Items ────────────────────────────────────────
@@ -206,6 +233,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         onUnblockUser={props.onUnblockUser}
                         onReportProfile={props.onReportProfile}
                         onInviteToRoom={props.onInviteToRoom}
+                        roomModeration={props.roomModeration}
                         fallbackData={siteUser ? {
                             displayName: siteUser.displayName || siteUser.name || siteUser.username,
                             avatar: siteUser.avatar,
@@ -225,7 +253,13 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                 return renderSiteUsersPanel();
 
             case 'notifications':
-                return <NotificationCenter username={props.username} inline={true} />;
+                return (
+                    <NotificationCenter
+                        username={props.username}
+                        onUnreadCountChange={props.onNotificationUnreadCountChange}
+                        inline={true}
+                    />
+                );
 
             case 'directMessages':
                 return (
@@ -851,7 +885,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
         : '';
 
     return (
-        <div className="fixed inset-0 z-50 flex">
+        <div className="fixed inset-0 z-50 flex" role="dialog" aria-modal="true" aria-label="Main menu">
             {/* Backdrop */}
             <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={props.onClose} />
 
@@ -916,6 +950,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                         onClick={() => {
                                             if (item.action) {
                                                 item.action();
+                                                props.onClose();
                                             } else if (item.panel) {
                                                 setActivePanel(item.panel);
                                             }

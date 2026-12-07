@@ -91,6 +91,7 @@ export default function Home() {
       const data = await response.json();
 
       if (response.ok) {
+        localStorage.removeItem('avatar');
         localStorage.setItem('username', data.username);
         const genderVal = data.gender || 'other';
         const countryVal = data.country || 'Unknown';

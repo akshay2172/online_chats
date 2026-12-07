@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
 import { useDarkMode } from '../pages/_app';
+import { TENOR_API_KEY } from '../utils/tenor';
 
 interface Props {
   onSend: (message: string, replyTo?: string | null, mentions?: string[], messageType?: 'text' | 'gif' | 'sticker') => void;
@@ -85,8 +86,6 @@ const MessageInput: React.FC<Props> = ({
   const MIN_ROWS = 1;
   const MAX_ROWS = 6;
   const LINE_HEIGHT = 20;
-
-  const TENOR_API_KEY = 'AIzaSyAyimkuYQYF_FXVALexPuGQctUWRURdCYQ';
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -298,7 +297,16 @@ const MessageInput: React.FC<Props> = ({
   const startRecording = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream);
+      const supportedMimeType = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/ogg;codecs=opus',
+        'audio/ogg',
+        'audio/mp4',
+      ].find(type => MediaRecorder.isTypeSupported(type));
+      const mediaRecorder = supportedMimeType
+        ? new MediaRecorder(stream, { mimeType: supportedMimeType })
+        : new MediaRecorder(stream);
       mediaRecorderRef.current = mediaRecorder;
 
       const audioChunks: Blob[] = [];
@@ -307,7 +315,9 @@ const MessageInput: React.FC<Props> = ({
       };
 
       mediaRecorder.onstop = () => {
-        const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+        const mimeType = (mediaRecorder.mimeType || audioChunks.find(chunk => chunk.type)?.type || 'audio/webm')
+          .split(';')[0];
+        const audioBlob = new Blob(audioChunks, { type: mimeType });
         // Check local ref or state equivalent to see if it was cancelled
         if (onVoiceRecord && !(mediaRecorderRef.current as any)?.cancelled) {
           onVoiceRecord(audioBlob);
@@ -358,6 +368,11 @@ const MessageInput: React.FC<Props> = ({
   };
 
   const searchGifs = async (query: string) => {
+    if (!TENOR_API_KEY) {
+      setGifs([]);
+      return;
+    }
+
     if (!query.trim()) {
       // Load trending GIFs if no query
       setIsLoadingGifs(true);
@@ -365,6 +380,7 @@ const MessageInput: React.FC<Props> = ({
         const response = await fetch(
           `https://tenor.googleapis.com/v2/featured?key=${TENOR_API_KEY}&limit=30`
         );
+        if (!response.ok) throw new Error(`GIF search failed (${response.status})`);
         const data = await response.json();
         setGifs(data.results || []);
       } catch (error) {
@@ -381,6 +397,7 @@ const MessageInput: React.FC<Props> = ({
       const response = await fetch(
         `https://tenor.googleapis.com/v2/search?q=${encodeURIComponent(query)}&key=${TENOR_API_KEY}&limit=30`
       );
+      if (!response.ok) throw new Error(`GIF search failed (${response.status})`);
       const data = await response.json();
       setGifs(data.results || []);
     } catch (error) {
@@ -635,7 +652,7 @@ const MessageInput: React.FC<Props> = ({
               value={gifSearch}
               onChange={(e) => {
                 setGifSearch(e.target.value);
-                if (e.target.value) searchGifs(e.target.value);
+                searchGifs(e.target.value);
               }}
               className="w-full p-2 border rounded transition-colors"
               style={{
@@ -645,7 +662,11 @@ const MessageInput: React.FC<Props> = ({
               }}
             />
           </div>
-          {isLoadingGifs ? (
+          {!TENOR_API_KEY ? (
+            <p className="py-4 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+              Configure NEXT_PUBLIC_TENOR_API_KEY to enable GIF search.
+            </p>
+          ) : isLoadingGifs ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="w-8 h-8 animate-spin" style={{ color: 'var(--accent-color)' }} />
             </div>
@@ -794,7 +815,7 @@ const MessageInput: React.FC<Props> = ({
                   setShowGifPicker(!showGifPicker);
                   setShowStickerPicker(false);
                   setShowMenu(false);
-                  if (!showGifPicker) searchGifs('trending');
+                  if (!showGifPicker) searchGifs('');
                 }}
                 className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item transition-colors"
                 style={{ color: 'var(--text-primary)' }}

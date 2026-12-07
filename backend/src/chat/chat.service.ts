@@ -4,13 +4,15 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Message, MessageDocument } from '../schemas/message.schema';
 import { User, UserDocument } from '../schemas/user.schema';
-import { Room, RoomDocument } from '../schemas/room.schema';
+import { Room, RoomDocument, RoomMuteRecord } from '../schemas/room.schema';
 import { RoomBan, RoomBanDocument } from '../schemas/room-ban.schema';
 import { ModerationLog, ModerationLogDocument } from '../schemas/moderation-log.schema';
 import { DMConversation, DMConversationDocument } from '../schemas/dm-conversation.schema';
 import { DMMessage, DMMessageDocument } from '../schemas/dm-message.schema';
 import { FriendRequest, FriendRequestDocument } from '../schemas/friend-request.schema';
 import { RedisService } from '../redis/redis.service';
+import { SecurityLogger } from '../utils/security-logger';
+import { randomUUID } from 'crypto';
 
 export interface RoomUser {
   name: string;
@@ -22,6 +24,13 @@ export interface RoomUser {
   avatar?: string;
   status?: string;
   role?: 'owner' | 'moderator' | 'member';
+}
+
+export class RoomCreationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RoomCreationError';
+  }
 }
 
 @Injectable()
@@ -48,15 +57,6 @@ export class ChatService {
 
   // User Management
   async addUserToRoom(room: string, user: RoomUser) {
-    // Remove any stale entries for this username (from previous sessions)  
-    const existingUsers = await this.getUsersInRoom(room);  
-    for (const existing of existingUsers) {  
-      if (existing.name === user.name && existing.socketId !== user.socketId) {  
-        await this.redis.hDel(`room:users:${room}`, existing.socketId);  
-        console.log(`Cleaned up stale entry for ${user.name} (old socketId: ${existing.socketId})`);  
-      }  
-    }  
-
     // Store user data as JSON in a Redis hash, keyed by socketId
     await this.redis.hSet(
       `room:users:${room}`,
@@ -154,7 +154,11 @@ export class ChatService {
     const user = await this.userModel.findOne({ username });
     if (!user) return { allowed: false, reason: 'User not found.' };
 
-    const roomsCreated = await this.roomModel.countDocuments({ createdBy: username, isActive: true });
+    const roomsCreated = await this.roomModel.countDocuments({
+      createdBy: username,
+      isActive: true,
+      name: { $not: /^general$/i },
+    });
     const roleLimit = this.getRoleLimit(user);
 
     // --- Quota check (applies to all non-owner roles) ---
@@ -234,13 +238,16 @@ export class ChatService {
   }
 
 
-  async removeUserFromRoom(room: string, usernameOrSocketId: string) {
+  async removeUserFromRoom(room: string, usernameOrSocketId: string): Promise<RoomUser[]> {
     const users = await this.getUsersInRoom(room);
+    const removedUsers: RoomUser[] = [];
     for (const user of users) {
       if (user.socketId === usernameOrSocketId || user.name === usernameOrSocketId) {
-        await this.redis.hDel(`room:users:${room}`, user.socketId);
+        const removed = await this.redis.hDel(`room:users:${room}`, user.socketId);
+        if (removed > 0) removedUsers.push(user);
       }
     }
+    return removedUsers;
   }
 
   async getRoomsBySocket(socketId: string): Promise<{ room: string; user: RoomUser }[]> {
@@ -297,7 +304,7 @@ export class ChatService {
     bannedBy: string,
     reason?: string,
     duration?: number, // minutes, 0 or undefined = permanent
-  ): Promise<void> {
+  ): Promise<RoomBanDocument> {
     // Deactivate any existing bans first
     await this.roomBanModel.updateMany(
       { roomName, username, isActive: true },
@@ -315,17 +322,7 @@ export class ChatService {
     if (duration && duration > 0) {
       banData.expiresAt = new Date(Date.now() + duration * 60 * 1000);
     }
-    await this.roomBanModel.create(banData);
-
-    // Also keep legacy bannedUsers array in sync
-    const room = await this.roomModel.findOne({ name: roomName });
-    if (room) {
-      if (!room.bannedUsers) room.bannedUsers = [];
-      if (!room.bannedUsers.includes(username)) {
-        room.bannedUsers.push(username);
-        await room.save();
-      }
-    }
+    return this.roomBanModel.create(banData);
   }
 
   async isUserBanned(roomName: string, username: string): Promise<boolean> {
@@ -343,13 +340,18 @@ export class ChatService {
     if (activeBan) return true;
 
     // Auto-expire stale temp bans
-    await this.roomBanModel.updateMany(
+    const expiredBans = await this.roomBanModel.updateMany(
       { roomName, username, banType: 'temporary', expiresAt: { $lte: new Date() }, isActive: true },
       { isActive: false },
     );
 
     // Fallback: check legacy bannedUsers array
     const room = await this.roomModel.findOne({ name: roomName });
+    if (expiredBans.modifiedCount > 0 && room?.bannedUsers?.includes(username)) {
+      room.bannedUsers = room.bannedUsers.filter(user => user !== username);
+      await room.save();
+      return false;
+    }
     return room?.bannedUsers?.includes(username) || false;
   }
 
@@ -385,7 +387,11 @@ export class ChatService {
     const user = await this.userModel.findOne({ username });
     if (!user) return { created: 0, limit: 3 };
 
-    const created = await this.roomModel.countDocuments({ createdBy: username, isActive: true });
+    const created = await this.roomModel.countDocuments({
+      createdBy: username,
+      isActive: true,
+      name: { $not: /^general$/i },
+    });
     return { created, limit: this.getRoleLimit(user) };
   }
 
@@ -477,16 +483,12 @@ export class ChatService {
 
   // Read Receipts
   async markAsRead(messageId: string, username: string): Promise<MessageDocument | null> {
-    const message = await this.messageModel.findById(messageId);
-    if (!message) return null;
-
-    const readBy = message.readBy || [];
-    if (!readBy.includes(username)) {
-      readBy.push(username);
-    }
-
     return await this.messageModel
-      .findByIdAndUpdate(messageId, { readBy }, { new: true })
+      .findOneAndUpdate(
+        { _id: messageId, isDeleted: false },
+        { $addToSet: { readBy: username } },
+        { new: true },
+      )
       .exec();
   }
 
@@ -496,6 +498,7 @@ export class ChatService {
         room,
         sender: { $ne: username },
         readBy: { $ne: username },
+        isDeleted: false,
       },
       {
         $addToSet: { readBy: username }
@@ -636,36 +639,78 @@ export class ChatService {
     type: 'public' | 'private';
     createdBy: string;
   }): Promise<RoomDocument> {
-    const name = roomData.name;
-    if (/^general$/i.test(name)) {
-      throw new Error('The general room already exists and cannot be recreated.');
-    }
-
-    const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const existing = await this.roomModel
-      .findOne({ name: new RegExp(`^${escapedName}$`, 'i') })
-      .exec();
-    if (existing) {
-      throw new Error('A room with this name already exists.');
-    }
-
-    try {
-      const room = new this.roomModel({
-        name,
-        description: roomData.description || '',
-        type: roomData.type,
-        createdBy: roomData.createdBy,
-        members: [roomData.createdBy],
-        moderators: [],
-        isActive: true,
-      });
-      return await room.save();
-    } catch (error: any) {
-      if (error?.code === 11000) {
-        throw new Error('A room with this name already exists.');
+    return this.withRoomCreationLock(async () => {
+      if (await this.isPlatformBanned(roomData.createdBy)) {
+        throw new RoomCreationError('Your account is banned from the platform.');
       }
-      throw error;
+
+      const { allowed, reason } = await this.canUserCreateRoomWithReason(roomData.createdBy);
+      if (!allowed) {
+        throw new RoomCreationError(reason ?? 'You are not eligible to create rooms.');
+      }
+
+      const name = roomData.name;
+      if (/^general$/i.test(name)) {
+        throw new RoomCreationError('The general room already exists and cannot be recreated.');
+      }
+
+      const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const existing = await this.roomModel
+        .findOne({ name: new RegExp(`^${escapedName}$`, 'i') })
+        .exec();
+      if (existing) {
+        throw new RoomCreationError('A room with this name already exists.');
+      }
+
+      try {
+        const room = new this.roomModel({
+          name,
+          description: roomData.description || '',
+          type: roomData.type,
+          createdBy: roomData.createdBy,
+          members: [roomData.createdBy],
+          moderators: [],
+          isActive: true,
+        });
+        return await room.save();
+      } catch (error: any) {
+        if (error?.code === 11000) {
+          throw new RoomCreationError('A room with this name already exists.');
+        }
+        throw error;
+      }
+    });
+  }
+
+  private async withRoomCreationLock<T>(create: () => Promise<T>): Promise<T> {
+    // Serialize the quota check and case-insensitive name check across app instances.
+    const lockKey = 'room-creation:lock';
+    const token = randomUUID();
+    const lockTtlMs = 120000;
+    const acquireTimeoutMs = 10000;
+    const acquireDeadline = Date.now() + acquireTimeoutMs;
+
+    while (Date.now() < acquireDeadline) {
+      const acquired = await this.redis.set(lockKey, token, { NX: true, PX: lockTtlMs });
+      if (acquired === 'OK') {
+        try {
+          return await create();
+        } finally {
+          try {
+            await this.redis.eval(
+              'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end',
+              { keys: [lockKey], arguments: [token] },
+            );
+          } catch (error) {
+            SecurityLogger.logError(error, { event: 'roomCreationLockRelease' });
+          }
+        }
+      }
+
+      await new Promise<void>(resolve => setTimeout(resolve, 100));
     }
+
+    throw new RoomCreationError('Room creation is busy. Please try again.');
   }
 
   async findOrCreatePublicRoom(name: string, username: string): Promise<RoomDocument> {
@@ -880,24 +925,108 @@ export class ChatService {
     return { deletedCount: result.deletedCount || 0 };
   }
 
-  // --- 🔇 MUTE MANAGEMENT ---
+  // --- Mute management ---
   async isUserMuted(roomName: string, username: string): Promise<boolean> {
     const room = await this.roomModel.findOne({ name: roomName });
-    return room?.mutedUsers?.includes(username) || false;
+    if (!room) return false;
+
+    const mutes = room.mutes || {};
+    if (Object.prototype.hasOwnProperty.call(mutes, username)) {
+      const mute = mutes[username];
+      if (!mute.expiresAt) return true;
+      const expiresAt = new Date(mute.expiresAt).getTime();
+      return !Number.isFinite(expiresAt) || expiresAt > Date.now();
+    }
+
+    return room.mutedUsers?.includes(username) || false;
   }
 
-  async muteUser(roomName: string, username: string): Promise<void> {
+  async muteUser(
+    roomName: string,
+    username: string,
+    mutedBy: string,
+    reason: string,
+    durationMinutes: number,
+  ): Promise<RoomMuteRecord> {
+    const mutedAt = new Date();
+    const mute: RoomMuteRecord = {
+      mutedBy,
+      reason,
+      mutedAt,
+      durationMinutes,
+      ...(durationMinutes > 0
+        ? { expiresAt: new Date(mutedAt.getTime() + durationMinutes * 60 * 1000) }
+        : {}),
+    };
+
     await this.roomModel.updateOne(
       { name: roomName },
-      { $addToSet: { mutedUsers: username } }
+      {
+        $set: { [`mutes.${username}`]: mute },
+        $pull: { mutedUsers: username },
+      },
     );
+    return mute;
   }
 
   async unmuteUser(roomName: string, username: string): Promise<void> {
     await this.roomModel.updateOne(
       { name: roomName },
-      { $pull: { mutedUsers: username } }
+      {
+        $unset: { [`mutes.${username}`]: 1 },
+        $pull: { mutedUsers: username },
+      },
     );
+  }
+
+  async getRoomMutes(roomName: string): Promise<Array<{
+    username: string;
+    mutedBy?: string;
+    reason?: string;
+    mutedAt?: Date;
+    durationMinutes: number;
+    expiresAt?: Date;
+  }>> {
+    const room = await this.roomModel.findOne({ name: roomName }).exec();
+    if (!room) return [];
+
+    const now = Date.now();
+    const mutes = room.mutes || {};
+    const activeMutes = Object.entries(mutes).flatMap(([username, mute]) => {
+      if (mute.expiresAt) {
+        const expiresAt = new Date(mute.expiresAt).getTime();
+        if (Number.isFinite(expiresAt) && expiresAt <= now) return [];
+      }
+      return [{ username, ...mute }];
+    });
+    const legacyMutes = (room.mutedUsers || [])
+      .filter(username => !Object.prototype.hasOwnProperty.call(mutes, username))
+      .map(username => ({ username, durationMinutes: 0 }));
+
+    return [...activeMutes, ...legacyMutes];
+  }
+
+  async expireRoomMutes(now = new Date()): Promise<Array<{ roomName: string; username: string }>> {
+    const rooms = await this.roomModel.find({}, { name: 1, mutes: 1 }).exec();
+    const expiredMutes: Array<{ roomName: string; username: string }> = [];
+
+    for (const room of rooms) {
+      for (const [username, mute] of Object.entries(room.mutes || {})) {
+        const expiresAt = mute.expiresAt ? new Date(mute.expiresAt).getTime() : Number.NaN;
+        if (!Number.isFinite(expiresAt) || expiresAt > now.getTime()) continue;
+
+        const result = await this.roomModel.updateOne(
+          { _id: room._id, [`mutes.${username}.expiresAt`]: { $lte: now } },
+          { $unset: { [`mutes.${username}`]: 1 } },
+        ).exec();
+
+        if (result.modifiedCount > 0) {
+          expiredMutes.push({ roomName: room.name, username });
+        }
+      }
+    }
+
+    return expiredMutes;
   }
 
   // --- 📜 MODERATION LOGGING ---

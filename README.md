@@ -1,5 +1,9 @@
 # Chat Application - Improvements & Fixes
 
+## Media feature configuration
+
+Room and direct-message uploads send the backend's relative `/uploads/...` URL and resolve it against `NEXT_PUBLIC_API_URL` (or `NEXT_PUBLIC_SOCKET_URL`) when displaying media. GIF search requires a Tenor API key configured as `NEXT_PUBLIC_TENOR_API_KEY` in the frontend environment before building/running the app. Do not commit API keys.
+
 ## 🎯 Issues Fixed
 
 ### 1. **Three Dots Vertical Positioning** ✅

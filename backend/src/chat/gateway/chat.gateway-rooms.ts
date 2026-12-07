@@ -1,8 +1,8 @@
-import { SubscribeMessage, MessageBody, ConnectedSocket } from '@nestjs/websockets';
+import { SubscribeMessage, MessageBody, ConnectedSocket, Ack } from '@nestjs/websockets';
 import { AuthenticatedSocket } from '../../../middleware/socket-auth.middleware';
 import { InputSanitizer } from '../../utils/input-sanitizer';
 import { SecurityLogger } from '../../utils/security-logger';
-import { ChatService } from '../chat.service';
+import { ChatService, RoomCreationError } from '../chat.service';
 import * as Dto from '../dto/chat.dto';
 
 
@@ -55,6 +55,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
         }
         username = authenticatedUser.username;
       }
+      const avatar = isGuest ? data.avatar : authenticatedUser?.avatar || undefined;
 
       // Resolve the room before checking membership or joining it.
       let roomDoc = await this.chatService.getRoomByName(room);
@@ -123,17 +124,21 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
         if (dbUser?.displayName) displayName = dbUser.displayName;
       }
 
-      // Before adding user to room, prune stale entries for ANY user whose socket is no longer connected
+      // Prune stale entries across all Socket.IO nodes before adding presence.
       const existingUsers = await this.chatService.getUsersInRoom(room);
+      const connectedRoomSockets = await this.server.in(room).fetchSockets();
+      const connectedSocketIds = new Set(connectedRoomSockets.map(socket => socket.id));
       for (const existing of existingUsers) {
-          if (!this.server.sockets.sockets.has(existing.socketId)) {
-              await this.chatService.removeStaleSocketEntry(room, existing.socketId);
-          }
+        if (!connectedSocketIds.has(existing.socketId)) {
+          await this.chatService.removeStaleSocketEntry(room, existing.socketId);
+        }
       }
+      const alreadyPresent = (await this.chatService.getUsersInRoom(room))
+        .some(existing => existing.name === username);
 
       // Add to active users in memory
       await this.chatService.addUserToRoom(room, {
-        name: username, displayName, gender, country, socketId: client.id, isActive: true, avatar: data.avatar, status: 'online',
+        name: username, displayName, gender, country, socketId: client.id, isActive: true, avatar, status: 'online',
       });
 
       // Update Database Status
@@ -152,7 +157,9 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       }
 
       // Broadcast to Room
-      this.server.to(room).emit('userEvent', { type: 'join', username, avatar: data.avatar });
+      if (!alreadyPresent) {
+        this.server.to(room).emit('userEvent', { type: 'join', username, avatar });
+      }
       this.server.to(room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room));
 
       // ✅ Tell the client exactly what their username resolved to!
@@ -257,27 +264,27 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
   async handleCreateRoom(
     @MessageBody() data: Dto.CreateRoomDto,
     @ConnectedSocket() client: AuthenticatedSocket,
+    @Ack() ack?: (response: { success: boolean; message?: string }) => void,
   ) {
+    const fail = (message: string, status?: number) => {
+      if (ack) {
+        ack({ success: false, message });
+      } else {
+        client.emit('error', { status, message });
+      }
+    };
+
     try {
       const identity = client.data.user;
       if (identity?.type !== 'access' || !identity.userId || !identity.username) {
-        return client.emit('error', { message: 'Guests cannot create rooms. Please register an account.' });
+        return fail('Guests cannot create rooms. Please register an account.');
       }
 
       const authenticatedUser = await this.chatService.getUserById(identity.userId);
       if (!authenticatedUser || authenticatedUser.username !== identity.username) {
-        return client.emit('error', { status: 401, message: 'Authentication required' });
+        return fail('Authentication required', 401);
       }
       const username = authenticatedUser.username;
-
-      if (await this.chatService.isPlatformBanned(username)) {
-        return client.emit('error', { message: 'Your account is banned from the platform.' });
-      }
-
-      const { allowed, reason } = await this.chatService.canUserCreateRoomWithReason(username);
-      if (!allowed) {
-        return client.emit('error', { message: reason ?? 'You are not eligible to create rooms.' });
-      }
 
       const roomName = InputSanitizer.sanitizeRoomName(data.name);
       const description = data.description
@@ -293,50 +300,39 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
         createdBy: username,
       });
 
-      // Auto-join the creator to the Socket.IO room and Redis presence
-      client.join(room.name);
-      const dbUser = await this.chatService.getUserWithRole(username);
-      await this.chatService.addUserToRoom(room.name, {
-        name: username,
-        displayName: dbUser?.displayName || username,
-        gender: 'other',
-        country: '',
-        socketId: client.id,
-        isActive: true,
-        avatar: dbUser?.avatar || undefined,
-        status: 'online',
-      });
+      const serializedRoom = this.serializeRoom(room);
+      ack?.({ success: true });
+      client.emit('roomCreated', serializedRoom);
 
-      client.emit('roomCreated', this.serializeRoom(room));
-      client.emit('roomInfo', {
-        name: room.name,
-        description: room.description,
-        type: room.type,
-      });
-      client.emit('roomJoined', { room: room.name, username, isGuest: false });
+      try {
+        const roomCount = await this.chatService.getUserRoomCount(username);
+        client.emit('roomCountInfo', roomCount);
 
-      const roomCount = await this.chatService.getUserRoomCount(username);
-      client.emit('roomCountInfo', roomCount);
-
-      if (room.type === 'public') {
-        this.server.emit(
-          'roomListUpdated',
-          (await this.chatService.getAllPublicRooms()).map(publicRoom => this.serializeRoom(publicRoom)),
-        );
-      } else {
-        client.emit(
-          'roomsList',
-          (await this.chatService.getRoomsVisibleToUser(username)).map(visibleRoom => this.serializeRoom(visibleRoom)),
-        );
+        if (room.type === 'public') {
+          this.server.emit(
+            'roomListUpdated',
+            (await this.chatService.getAllPublicRooms()).map(publicRoom => this.serializeRoom(publicRoom)),
+          );
+        } else {
+          client.emit(
+            'roomsList',
+            (await this.chatService.getRoomsVisibleToUser(username)).map(visibleRoom => this.serializeRoom(visibleRoom)),
+          );
+        }
+      } catch (error) {
+        SecurityLogger.logError(error, { event: 'refreshRoomListsAfterCreate', user: username });
+        client.emit('error', {
+          message: 'Room was created, but the room list could not be refreshed. Reopen the Rooms panel to refresh it.',
+        });
       }
     } catch (error) {
       SecurityLogger.logError(error, { event: 'createRoom', user: client.data.user?.username });
-      const message =
-        error instanceof Error &&
-        /already exists|cannot be recreated|Invalid room|Room name/i.test(error.message)
+      const message = error instanceof RoomCreationError
+        ? error.message
+        : error instanceof Error && /Invalid room|Room name/i.test(error.message)
           ? error.message
           : 'Failed to create room';
-      client.emit('error', { message });
+      fail(message);
     }
   }
 
@@ -402,7 +398,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
         country: data.country,
         socketId: client.id,
         isActive: true,
-        avatar: data.avatar,
+        avatar: dbUser?.avatar || undefined,
         status: 'online',
       });
 
@@ -483,12 +479,16 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       }
 
       client.leave(room);
-      await this.chatService.removeUserFromRoom(room, username);
+      const removedUsers = await this.chatService.removeUserFromRoom(room, client.id);
+      if (removedUsers.length === 0) return;
 
-      this.server.to(room).emit('userEvent', {
-        type: 'leave',
-        username: username,
-      });
+      const remainingUsers = await this.chatService.getUsersInRoom(room);
+      if (!remainingUsers.some(activeUser => activeUser.name === username)) {
+        this.server.to(room).emit('userEvent', {
+          type: 'leave',
+          username: username,
+        });
+      }
 
       this.server.to(room).emit(
         'updateUsers',

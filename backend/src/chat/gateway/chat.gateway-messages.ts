@@ -139,11 +139,13 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       if (mentions.length > 0) {
         for (const mentionedUser of mentions) {
           const roomUsers = await this.chatService.getUsersInRoom(access.name);
-          const mentionedUserData = roomUsers.find(u => u.name === mentionedUser);
+          const mentionedUserSockets = roomUsers
+            .filter(user => user.name === mentionedUser)
+            .map(user => user.socketId);
 
           // ðŸ”” 1. Real-time socket notification (existing behavior)
-          if (mentionedUserData) {
-            this.server.to(mentionedUserData.socketId).emit('mention', {
+          if (mentionedUserSockets.length > 0) {
+            this.server.to(mentionedUserSockets).emit('mention', {
               messageId: message._id,
               mentionedBy: username,
               message: sanitizedMessage,
@@ -415,6 +417,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
 
       this.server.to(access.name).emit('roomMarkedAsRead', {
         username: authUsername,
+        room: access.name,
       });
     } catch (error) {
       SecurityLogger.logError(error, { event: 'markRoomAsRead', user: client.data.user?.username });
@@ -624,7 +627,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
 
 
   @SubscribeMessage('typing')
-  handleTyping(
+  async handleTyping(
     @MessageBody() data: Dto.TypingDto,
     @ConnectedSocket() client: AuthenticatedSocket,
   ) {
@@ -634,13 +637,17 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       return;
     }
 
-    this.authorizeRoomAccess(client, data.room).then(access => {
+    try {
+      const access = await this.authorizeRoomAccess(client, data.room);
       if (!access) return;
       client.to(access.name).emit('userTyping', {
-      username,
-      isTyping: data.isTyping,
+        username,
+        isTyping: data.isTyping,
       });
-    });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'typing', user: username });
+      client.emit('error', { message: 'Failed to update typing status.' });
+    }
   }
 
 

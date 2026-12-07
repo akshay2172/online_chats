@@ -10,6 +10,8 @@ import {
 import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
 import { useDarkMode } from '../pages/_app';
 import socket from '../utils/socket';
+import { resolveMediaUrl } from '../utils/media-url';
+import { TENOR_API_KEY } from '../utils/tenor';
 
 interface DMConversation {
     _id: string;
@@ -98,8 +100,6 @@ const formatTime = (timeString?: string) => {
     if (diff < 7 * 24 * 60 * 60 * 1000) return date.toLocaleDateString([], { weekday: 'short' });
     return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
 };
-
-const TENOR_API_KEY = process.env.NEXT_PUBLIC_TENOR_API_KEY || '';
 
 export default function DMFloatingCard({
     isOpen, onClose, onMinimize, currentUser, conversations, activeDMConversation,
@@ -273,6 +273,7 @@ export default function DMFloatingCard({
                 ? `https://tenor.googleapis.com/v2/search?q=${encodeURIComponent(query)}&key=${TENOR_API_KEY}&limit=20`
                 : `https://tenor.googleapis.com/v2/featured?key=${TENOR_API_KEY}&limit=20`;
             const response = await fetch(endpoint);
+            if (!response.ok) throw new Error(`GIF search failed (${response.status})`);
             const data = await response.json();
             setGifs(data.results || []);
         } catch (e) {
@@ -285,7 +286,8 @@ export default function DMFloatingCard({
 
     const handleSendGif = (gif: any) => {
         if (!activeChat) return;
-        const gifUrl = gif.media_formats?.gif?.url || gif.media_formats?.mediumgif?.url;
+        const gifUrl = gif.media_formats?.gif?.url || gif.media_formats?.mediumgif?.url || gif.media_formats?.tinygif?.url;
+        if (!gifUrl) return;
         const gifData = {
             width: gif.media_formats?.gif?.dims?.[0] || 400,
             height: gif.media_formats?.gif?.dims?.[1] || 300,
@@ -311,7 +313,16 @@ export default function DMFloatingCard({
     const startVoiceRecording = async () => {
         try {
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            const mediaRecorder = new MediaRecorder(stream);
+            const supportedMimeType = [
+                'audio/webm;codecs=opus',
+                'audio/webm',
+                'audio/ogg;codecs=opus',
+                'audio/ogg',
+                'audio/mp4',
+            ].find(type => MediaRecorder.isTypeSupported(type));
+            const mediaRecorder = supportedMimeType
+                ? new MediaRecorder(stream, { mimeType: supportedMimeType })
+                : new MediaRecorder(stream);
             mediaRecorderRef.current = mediaRecorder;
             audioChunksRef.current = [];
             setRecordingDuration(0);
@@ -324,10 +335,12 @@ export default function DMFloatingCard({
             mediaRecorder.onstop = async () => {
                 if (recordingIntervalRef.current) clearInterval(recordingIntervalRef.current);
                 stream.getTracks().forEach(t => t.stop());
-                const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+                const mimeType = (mediaRecorder.mimeType || audioChunksRef.current.find(chunk => chunk.type)?.type || 'audio/webm')
+                    .split(';')[0];
+                const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
                 if (audioBlob.size > 0 && activeChat) {
-                    // Upload via the file upload handler (treat as file)
-                    const file = new File([audioBlob], 'voice.webm', { type: 'audio/webm' });
+                    const extension = mimeType === 'audio/mp4' ? 'mp4' : mimeType === 'audio/ogg' ? 'ogg' : 'webm';
+                    const file = new File([audioBlob], `voice.${extension}`, { type: mimeType });
                     onDMFileUpload(activeChat._id, activeChat.otherUser.username, file);
                 }
                 setIsRecording(false);
@@ -831,17 +844,17 @@ export default function DMFloatingCard({
                                                         {msg.messageType === 'gif' ? (
                                                             <img src={msg.message} alt="GIF" className="rounded-lg max-w-full h-auto" style={{ maxHeight: '200px' }} />
                                                         ) : msg.messageType === 'image' && msg.fileData?.url ? (
-                                                            <a href={msg.fileData.url} target="_blank" rel="noopener noreferrer">
-                                                                <img src={msg.fileData.url} alt="Uploaded Image" className="rounded-lg max-w-full h-auto my-1" style={{ maxHeight: '200px' }} />
+                                                            <a href={resolveMediaUrl(msg.fileData.url)} target="_blank" rel="noopener noreferrer">
+                                                                <img src={resolveMediaUrl(msg.fileData.url)} alt="Uploaded Image" className="rounded-lg max-w-full h-auto my-1" style={{ maxHeight: '200px' }} />
                                                             </a>
                                                         ) : (msg.messageType === 'voice' || (msg.messageType === 'file' && msg.fileData?.mimetype?.startsWith('audio/'))) && msg.fileData?.url ? (
                                                             <div className="flex items-center gap-2 p-1">
                                                                 <audio controls preload="metadata" className="max-w-[200px] h-8" style={{ filter: isMine ? 'invert(1)' : 'none' }}>
-                                                                    <source src={msg.fileData.url} type={msg.fileData.mimetype || 'audio/webm'} />
+                                                                    <source src={resolveMediaUrl(msg.fileData.url)} type={msg.fileData.mimetype || 'audio/webm'} />
                                                                 </audio>
                                                             </div>
                                                         ) : msg.messageType === 'file' && msg.fileData?.url ? (
-                                                            <a href={msg.fileData.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 underline">
+                                                            <a href={resolveMediaUrl(msg.fileData.url)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 underline">
                                                                 <FileIcon className="w-4 h-4" /> {msg.fileData.originalName}
                                                             </a>
                                                         ) : (
@@ -920,7 +933,13 @@ export default function DMFloatingCard({
                         <div className="absolute bottom-[60px] left-2 z-50 shadow-2xl rounded-xl p-2 w-[300px] h-[350px] flex flex-col border" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
                             <input type="text" placeholder="Search Tenor GIFs..." value={gifSearch} onChange={e => { setGifSearch(e.target.value); searchTenorGifs(e.target.value); }} className="w-full p-2 text-sm rounded mb-2 border outline-none" style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', borderColor: 'var(--border-color)' }} />
                             <div className="flex-1 overflow-y-auto grid grid-cols-2 gap-1 content-start">
-                                {isLoadingGifs ? <div className="col-span-2 flex justify-center py-4"><Loader2 className="animate-spin" /></div> : gifs.map((g, i) => (
+                                {!TENOR_API_KEY ? (
+                                    <p className="col-span-2 py-4 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+                                        Configure NEXT_PUBLIC_TENOR_API_KEY to enable GIF search.
+                                    </p>
+                                ) : isLoadingGifs ? (
+                                    <div className="col-span-2 flex justify-center py-4"><Loader2 className="animate-spin" /></div>
+                                ) : gifs.map((g, i) => (
                                     <img key={i} src={g.media_formats?.tinygif?.url} onClick={() => handleSendGif(g)} className="w-full h-24 object-cover rounded cursor-pointer hover:opacity-80" alt="gif" />
                                 ))}
                             </div>
