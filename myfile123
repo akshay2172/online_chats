@@ -1,0 +1,21 @@
+# 🔑 PLATFORM OWNER — Environment-based supreme authority. NEVER stored as a DB role.
+# Set this to your actual username. This user cannot be banned or overridden.
+OWNER_ID=chatroom345
+
+MONGODB_URI=mongodb://localhost:27017/db_user
+PORT=3001
+REDIS_URL=redis://localhost:6379
+JWT_SECRET=455229d3a0a2bdac7e56455673e1979a5b91408e1cb02d50b5bee4fd7c7abbc52853166699d8f0ee52bf4b46ef48936179787f33eea6a1652abb07d8a8289f5d
+MAX_FILE_SIZE=10485760
+UPLOAD_DIR=./uploads
+JWT_REFRESH_SECRET=5fc57d7350b89c77603a0558e3ce0307591c6456a8dd8f470cad9d4704e104fae9bccd8841985fd4dd8d9309228ef1c5931588da99b4575bdd97b1f1f1efa4e9 
+
+# SMTP / Email Config
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=www.akshaykumar04855@gmail.com
+SMTP_PASS="armm linx zgyj rrbx"
+SMTP_FROM="Global Chat <noreply@globalchat.com>"
+
+
+backend env
