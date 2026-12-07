@@ -218,6 +218,7 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
           process.env.API_URL,
           process.env.PUBLIC_API_URL,
           process.env.NEXT_PUBLIC_API_URL,
+          process.env.NEXT_PUBLIC_SOCKET_URL,
           'http://localhost:3001',
           'http://127.0.0.1:3001',
         ].filter(Boolean).map(origin => new URL(origin as string).origin);
@@ -230,10 +231,10 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     if (!isServerUpload) {
       throw new WsException('Invalid file URL');
     }
-    if (fileData.size > 10 * 1024 * 1024) {
+    if (fileData.size > 30 * 1024 * 1024) {
       throw new WsException('File size exceeds limit');
     }
-    const allowedTypes = /^(image\/(jpeg|png|gif|webp)|application\/(pdf|msword|zip)|audio\/|video\/)/;
+    const allowedTypes = /^(image\/(jpeg|png|gif|webp)|application\/(pdf|msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document|zip|x-zip-compressed)|audio\/|video\/)/;
     if (!allowedTypes.test(fileData.mimetype)) {
       throw new WsException('File type not allowed');
     }

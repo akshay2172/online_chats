@@ -9,7 +9,7 @@ export class FileDataDto {
   @IsString() @MaxLength(255) filename: string;
   @IsString() @MaxLength(255) originalName: string;
   @IsString() @MaxLength(100) mimetype: string;
-  @IsNumber() @Min(0) @Max(10 * 1024 * 1024) size: number;
+  @IsNumber() @Min(0) @Max(30 * 1024 * 1024) size: number;
   @IsString() @MaxLength(2048) url: string;
   @IsOptional() @IsString() @MaxLength(14 * 1024 * 1024) base64?: string;
   @IsOptional() @IsNumber() @Min(0) @Max(10000) width?: number;

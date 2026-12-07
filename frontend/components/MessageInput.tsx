@@ -187,15 +187,15 @@ const MessageInput: React.FC<Props> = ({
 
   // 👉 FIXED: Clearing typing indicator when message is sent
   const handleSend = async () => {
-    if ((input.trim() === '' && !selectedFile) || disabled) return;
+    if ((input.trim() === '' && !selectedFile) || disabled || isUploading) return;
 
     // Immediately stop the typing indicator and clear the timeout
     if (onTypingRef.current) onTypingRef.current(false);
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
 
     if (selectedFile && onFileUpload) {
-      await handleFileUpload(selectedFile);
-      setSelectedFile(null);
+      const uploaded = await handleFileUpload(selectedFile);
+      if (uploaded) setSelectedFile(null);
     } else if (input.trim()) {
       const mentions = extractMentions(input);
       onSend(input.trim(), replyTo ? String(replyTo._id || replyTo.id) : null, mentions, 'text');
@@ -268,8 +268,8 @@ const MessageInput: React.FC<Props> = ({
     }
   };
 
-  const handleFileUpload = async (file: File) => {
-    if (!onFileUpload) return;
+  const handleFileUpload = async (file: File): Promise<boolean> => {
+    if (!onFileUpload) return false;
 
     setIsUploading(true);
     setUploadProgress(0);
@@ -282,8 +282,10 @@ const MessageInput: React.FC<Props> = ({
     try {
       await onFileUpload(file);
       setUploadProgress(100);
+      return true;
     } catch (error) {
       console.error('Upload failed:', error);
+      return false;
     } finally {
       clearInterval(progressInterval);
       setTimeout(() => {
@@ -406,9 +408,14 @@ const MessageInput: React.FC<Props> = ({
   };
 
   const handleGifSelect = (gif: any) => {
+    const gifUrl = gif.media_formats?.gif?.url || gif.media_formats?.mediumgif?.url || gif.media_formats?.tinygif?.url;
+    if (!gifUrl) {
+      console.error('Selected GIF has no usable media URL');
+      return;
+    }
+
     if (onSendGif) {
       // Extract the actual GIF URL from Tenor's response
-      const gifUrl = gif.media_formats?.gif?.url || gif.media_formats?.mediumgif?.url;
       const gifData = {
         width: gif.media_formats?.gif?.dims?.[0] || 400,
         height: gif.media_formats?.gif?.dims?.[1] || 300,
@@ -417,7 +424,6 @@ const MessageInput: React.FC<Props> = ({
       onSendGif(gifUrl, gifData);
     } else {
       // Fallback: send as special message type
-      const gifUrl = gif.media_formats?.gif?.url || gif.media_formats?.mediumgif?.url;
       onSend(gifUrl, replyTo ? String(replyTo._id || replyTo.id) : null, [], 'gif');
     }
     setShowGifPicker(false);
