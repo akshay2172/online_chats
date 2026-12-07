@@ -14,6 +14,12 @@ import SidebarMenu from '../../components/SidebarMenu';
 import DMFloatingCard from '../../components/DMFloatingCard';
 import { SearchMessage, SearchFilters } from '../../components/SearchPanel';
 
+const API_BASE_URL = (
+    process.env.NEXT_PUBLIC_API_URL ||
+    process.env.NEXT_PUBLIC_SOCKET_URL ||
+    'http://localhost:3001'
+).replace(/\/+$/, '');
+
 interface User {
     name: string;
     displayName?: string;
@@ -699,19 +705,22 @@ export default function Room() {
         try {
             const formData = new FormData(); formData.append('file', file);
             const token = localStorage.getItem('accessToken');
-            const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/upload`, {
+            const response = await fetch(`${API_BASE_URL}/api/upload`, {
                 method: 'POST',
                 body: formData,
+                credentials: 'include',
                 headers: token ? { 'Authorization': `Bearer ${token}` } : {}
             });
-            if (!response.ok) throw new Error('Upload failed');
+            if (!response.ok) throw new Error(`Upload failed (${response.status})`);
             const { url, filename, originalName, mimetype, size } = await response.json();
-            const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-            const fullUrl = url.startsWith('http') ? url : `${baseUrl}${url}`;
+            const fullUrl = url.startsWith('http') ? url : `${API_BASE_URL}${url}`;
 
             socket.emit('uploadFile', { room: id, fileData: { filename, originalName, mimetype, size, url: fullUrl } });
             addToast('File uploaded');
-        } catch { addToast('Upload failed'); }
+        } catch (error) {
+            addToast('Upload failed');
+            throw error;
+        }
     }, [id]);
 
     const handleSendGif = useCallback((gifUrl: string, gifData: any) => {
@@ -728,15 +737,15 @@ export default function Room() {
         try {
             const formData = new FormData(); formData.append('file', audioBlob, 'voice.webm');
             const token = localStorage.getItem('accessToken');
-            const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/upload`, {
+            const response = await fetch(`${API_BASE_URL}/api/upload`, {
                 method: 'POST',
                 body: formData,
+                credentials: 'include',
                 headers: token ? { 'Authorization': `Bearer ${token}` } : {}
             });
-            if (!response.ok) throw new Error('Upload failed');
+            if (!response.ok) throw new Error(`Upload failed (${response.status})`);
             const { url, filename } = await response.json();
-            const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-            const fullUrl = url.startsWith('http') ? url : `${baseUrl}${url}`;
+            const fullUrl = url.startsWith('http') ? url : `${API_BASE_URL}${url}`;
 
             socket.emit('uploadFile', { room: id, fileData: { filename, originalName: 'voice.webm', mimetype: 'audio/webm', size: audioBlob.size, url: fullUrl } });
             addToast('Voice sent');
@@ -799,15 +808,15 @@ export default function Room() {
             const formData = new FormData();
             formData.append('file', file);
             const token = localStorage.getItem('accessToken');
-            const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/upload`, {
+            const response = await fetch(`${API_BASE_URL}/api/upload`, {
                 method: 'POST',
                 body: formData,
+                credentials: 'include',
                 headers: token ? { 'Authorization': `Bearer ${token}` } : {}
             });
-            if (!response.ok) throw new Error('Upload failed');
+            if (!response.ok) throw new Error(`Upload failed (${response.status})`);
             const { url, filename, originalName, mimetype, size } = await response.json();
-            const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-            const fullUrl = url.startsWith('http') ? url : `${baseUrl}${url}`;
+            const fullUrl = url.startsWith('http') ? url : `${API_BASE_URL}${url}`;
             socket.emit('uploadDMFile', { conversationId, receiver, fileData: { filename, originalName, mimetype, size, url: fullUrl } });
         } catch { addToast('Upload failed'); }
     }, []);

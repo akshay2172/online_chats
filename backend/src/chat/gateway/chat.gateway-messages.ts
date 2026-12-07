@@ -582,6 +582,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
     } catch (error) {
       SecurityLogger.logError(error, { event: 'uploadFile', user: client.data.user?.username });
       console.error('File upload error: - chat.gateway.ts:658', error);
+      client.emit('error', { message: 'Failed to send file.' });
     }
   }
 

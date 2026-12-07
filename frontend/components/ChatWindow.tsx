@@ -135,6 +135,7 @@ const ChatWindow: React.FC<Props> = ({
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
   const [activeEmojiPicker, setActiveEmojiPicker] = useState<string | null>(null);
   const [menuPosition, setMenuPosition] = useState<'top' | 'bottom'>('bottom');
+  const [menuMaxHeight, setMenuMaxHeight] = useState(400);
   const [editingMessage, setEditingMessage] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [showPinned, setShowPinned] = useState(false);
@@ -179,9 +180,14 @@ const ChatWindow: React.FC<Props> = ({
     if (messageEl && chatEl) {
       const messageRect = messageEl.getBoundingClientRect();
       const chatRect = chatEl.getBoundingClientRect();
-      const spaceBelow = chatRect.bottom - messageRect.bottom;
-
-      return spaceBelow < 400 ? 'top' : 'bottom';
+      const viewportTop = 8;
+      const viewportBottom = window.innerHeight - 8;
+      const anchorY = messageRect.top + messageRect.height / 2;
+      const spaceAbove = Math.max(0, Math.min(anchorY, viewportBottom) - Math.max(chatRect.top, viewportTop));
+      const spaceBelow = Math.max(0, Math.min(chatRect.bottom, viewportBottom) - Math.max(anchorY, viewportTop));
+      const position = spaceBelow >= spaceAbove ? 'bottom' : 'top';
+      setMenuMaxHeight(Math.min(400, Math.max(0, Math.max(spaceAbove, spaceBelow) - 16)));
+      return position;
     }
 
     return 'bottom';
@@ -801,9 +807,12 @@ const ChatWindow: React.FC<Props> = ({
                           {/* Message Menu */}
                           {activeMenu === msgId && (
                             <div
-                              className={`absolute ${isMe ? 'right-0' : 'left-0'} ${menuPosition === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'} rounded-xl shadow-xl py-1.5 min-w-[180px] z-[60] max-h-[400px] overflow-y-auto theme-menu border`}
+                              className={`absolute ${isMe ? 'right-0' : 'left-0'} ${menuPosition === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'} rounded-xl shadow-xl py-1.5 min-w-[180px] z-[60] overflow-y-auto theme-menu border`}
                               style={{
                                 backgroundColor: 'var(--menu-bg)',
+                                maxHeight: `${menuMaxHeight}px`,
+                                maxWidth: 'calc(100vw - 16px)',
+                                overscrollBehavior: 'contain',
                               }}
                               onClick={(e) => e.stopPropagation()}
                             >
