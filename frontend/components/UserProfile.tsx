@@ -16,7 +16,7 @@ import {
   UserCheck,
   Calendar
 } from 'lucide-react';
-import { useDarkMode } from '../pages/_app';
+import { useDarkMode, useLanguageRegion } from '../pages/_app';
 
 interface User {
   username: string;
@@ -121,6 +121,7 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
   const [previewAvatar, setPreviewAvatar] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { darkMode } = useDarkMode();
+  const { formatDate: formatLocalizedDate } = useLanguageRegion();
 
   const handleSave = () => {
     onUpdate?.({ bio, status, displayName, age: age !== '' ? Number(age) : undefined } as any);
@@ -173,11 +174,7 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
 
   const formatDate = (dateString?: string) => {
     if (!dateString) return 'Unknown';
-    return new Date(dateString).toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric'
-    });
+    return formatLocalizedDate(dateString);
   };
 
   return (

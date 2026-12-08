@@ -25,6 +25,7 @@ export abstract class ChatGatewaySocialHandlers extends ChatGatewayProfileHandle
       }
       await this.chatService.blockUser(blockerUsername, data.usernameToBlock);
       client.emit('userBlocked', { username: data.usernameToBlock });
+      client.emit('blockedUsersList', { blockedUsers: await this.chatService.getBlockedUsers(blockerUsername) });
     } catch (error) {
       SecurityLogger.logError(error, { event: 'blockUser', user: client.data.user?.username });
       client.emit('error', { message: 'Failed to block user' });
@@ -45,9 +46,26 @@ export abstract class ChatGatewaySocialHandlers extends ChatGatewayProfileHandle
       }
       await this.chatService.unblockUser(blockerUsername, data.usernameToUnblock);
       client.emit('userUnblocked', { username: data.usernameToUnblock });
+      client.emit('blockedUsersList', { blockedUsers: await this.chatService.getBlockedUsers(blockerUsername) });
     } catch (error) {
       SecurityLogger.logError(error, { event: 'unblockUser', user: client.data.user?.username });
       client.emit('error', { message: 'Failed to unblock user' });
+    }
+  }
+
+  @SubscribeMessage('getBlockedUsers')
+  async handleGetBlockedUsers(@ConnectedSocket() client: AuthenticatedSocket) {
+    const username = client.data.user?.username;
+    if (!username) {
+      client.emit('error', { message: 'Must be logged in to view blocked users.' });
+      return;
+    }
+
+    try {
+      client.emit('blockedUsersList', { blockedUsers: await this.chatService.getBlockedUsers(username) });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'getBlockedUsers', user: username });
+      client.emit('error', { message: 'Failed to load blocked users.' });
     }
   }
 
@@ -84,48 +102,94 @@ export abstract class ChatGatewaySocialHandlers extends ChatGatewayProfileHandle
         client.emit('error', { message: 'Must be logged in to invite users.' });
         return;
       }
+      if (data.targetUsername === inviterUsername) {
+        client.emit('error', { message: 'You cannot invite yourself.' });
+        return;
+      }
       const room = await this.chatService.getRoomById(data.roomId);
       if (!room) {
         client.emit('error', { message: 'Room not found.' });
         return;
       }
-      const access = await this.authorizeRoomAccess(client, room.name);
-      if (!access) {
+      const isRoomMember = room.members?.includes(inviterUsername) ||
+        room.createdBy === inviterUsername ||
+        !!room.moderators?.includes(inviterUsername);
+      if (
+        !isRoomMember ||
+        await this.chatService.isPlatformBanned(inviterUsername) ||
+        await this.chatService.isUserBanned(room.name, inviterUsername)
+      ) {
         client.emit('error', { status: 403, message: 'You must be an active room member to invite users.' });
         return;
       }
-      const canInvite = room.createdBy === inviterUsername ||
-        room.moderators?.includes(inviterUsername) ||
+      const hasRoomInvitePermission = room.createdBy === inviterUsername ||
+        !!room.moderators?.includes(inviterUsername);
+      const canInvite = hasRoomInvitePermission ||
         await this.chatService.isGlobalModOrAdmin(inviterUsername) ||
         this.chatService.isOwner(inviterUsername);
       if (!canInvite) {
         client.emit('error', { status: 403, message: 'You do not have permission to invite users.' });
         return;
       }
-
-      // We need to create an actual invite link
-      // For now, let's just trigger a notification if we have the service
-      // But we need the inviteService to generate a code, which isn't injected directly in gateway yet
-      // As a fallback, emit an event that directly alerts the user or creates a simple notification
-
-      const targetSockets = await this.chatService.getUserSocketIds(data.targetUsername);
-      for (const socketId of targetSockets) {
-        this.server.to(socketId).emit('roomInviteReceived', {
-          targetUsername: data.targetUsername,
-          inviterUsername,
-          roomName: room.name,
-          roomId: room._id.toString()
-        });
+      const targetUser = await this.chatService.getUserByUsername(data.targetUsername);
+      if (!targetUser) {
+        client.emit('error', { message: 'User not found.' });
+        return;
+      }
+      if (room.members?.includes(data.targetUsername)) {
+        client.emit('error', { message: 'This user is already a member of the room.' });
+        return;
+      }
+      if (room.bannedUsers?.includes(data.targetUsername)) {
+        client.emit('error', { message: 'This user is banned from the room.' });
+        return;
+      }
+      if (!(await this.chatService.canReceiveRoomInvite(inviterUsername, data.targetUsername))) {
+        client.emit('error', { message: 'This user only accepts room invitations from friends.' });
+        return;
       }
 
-      await this.notificationService.createRoomInviteNotification(
+      const invite = room.type === 'private'
+        ? await this.inviteService.createInvite(
+          room.name,
+          inviterUsername,
+          '7d',
+          1,
+          `Invitation to ${room.name}`,
+          !hasRoomInvitePermission,
+          data.targetUsername,
+        )
+        : null;
+
+      const notification = await this.notificationService.createRoomInviteNotification(
         data.targetUsername,
         inviterUsername,
         room.name,
-        room._id.toString()
+        invite?.code || null,
+        room._id.toString(),
       );
 
-      client.emit('userInvited', { username: data.targetUsername, room: room.name });
+      try {
+        const targetSockets = await this.chatService.getUserSocketIds(data.targetUsername);
+        for (const socketId of targetSockets) {
+          this.server.to(socketId).emit('notificationCreated', {
+            notificationId: notification._id.toString(),
+            type: 'room_invite',
+          });
+        }
+      } catch (error) {
+        SecurityLogger.logError(error, {
+          event: 'deliverRoomInviteNotification',
+          user: data.targetUsername,
+          room: room.name,
+        });
+      }
+
+      client.emit('userInvited', {
+        username: data.targetUsername,
+        room: room.name,
+        inviteCode: invite?.code,
+      });
     } catch (error) {
       SecurityLogger.logError(error, { event: 'inviteUserToRoom', user: client.data.user?.username });
       client.emit('error', { message: 'Failed to invite user.' });
@@ -182,6 +246,9 @@ export abstract class ChatGatewaySocialHandlers extends ChatGatewayProfileHandle
 
         // Notify target about the request
         const targetSocketIds = await this.chatService.getUserSocketIds(data.targetUsername);
+        for (const sid of targetSocketIds) {
+          this.server.to(sid).emit('notificationCreated', { type: 'friend_request' });
+        }
         if (targetSocketIds.length > 0) {
           const requests = await this.chatService.getFriendRequests(data.targetUsername);
           for (const sid of targetSocketIds) {

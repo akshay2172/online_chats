@@ -113,8 +113,11 @@ export class ChatService {
   async isPlatformBanned(username: string): Promise<boolean> {
     // Owner is NEVER banned — env var overrides any DB flag
     if (this.isOwner(username)) return false;
-    const user = await this.userModel.findOne({ username });
-    return user?.isPlatformBanned || false;
+    const user = await this.userModel.findOne({ username }).select('isPlatformBanned platformSuspendedUntil');
+    return !!user && (
+      user.isPlatformBanned ||
+      (!!user.platformSuspendedUntil && user.platformSuspendedUntil.getTime() > Date.now())
+    );
   }
 
   async banUserPlatform(username: string, isBanned: boolean): Promise<UserDocument> {
@@ -285,16 +288,21 @@ export class ChatService {
         // Check if this user is the platform owner (OWNER_ID env var)
         const isPlatformOwner = this.isOwner(u.name);
 
-        const dbUser = await this.userModel.findOne({ username: u.name }).select('globalRole displayName avatar').lean();
+        const dbUser = await this.userModel.findOne({ username: u.name }).select('globalRole displayName avatar preferences').lean();
         const globalRole = isPlatformOwner ? 'owner' : (dbUser?.globalRole || 'user');
         const displayName = dbUser?.displayName || u.displayName || u.name;
         const avatar = dbUser?.avatar || null;
+        const status = dbUser?.preferences?.showOnlineStatus === false ? 'offline' : u.status;
 
-        return { ...u, role, globalRole, displayName, avatar };
+        return { ...u, role, globalRole, displayName, avatar, status };
       })
     );
 
     return usersWithRoles;
+  }
+
+  getVisibleStatus(user: { status?: string; preferences?: User['preferences'] }): string {
+    return user.preferences?.showOnlineStatus === false ? 'offline' : user.status || 'offline';
   }
 
   // Ban Management (uses RoomBan schema for audit trail & temp bans)
@@ -517,7 +525,8 @@ export class ChatService {
       before?: string;
       after?: string;
       mentions?: string;
-    }
+    },
+    skip: number = 0,
   ): Promise<MessageDocument[]> {
     const conditions: any[] = [{ room }, { isDeleted: false }];
 
@@ -574,7 +583,12 @@ export class ChatService {
       }
       if (filters.mentions) {
         const escapedMention = filters.mentions.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        conditions.push({ mentions: { $regex: `^${escapedMention}$`, $options: 'i' } });
+        conditions.push({
+          $or: [
+            { mentions: { $regex: `^${escapedMention}$`, $options: 'i' } },
+            { 'replyToMessage.sender': { $regex: `^${escapedMention}$`, $options: 'i' } },
+          ],
+        });
       }
     }
 
@@ -582,6 +596,7 @@ export class ChatService {
       .find({ $and: conditions })
       .sort({ createdAt: -1 })
       .limit(limit)
+      .skip(skip)
       .exec();
   }
 
@@ -862,6 +877,37 @@ export class ChatService {
   async isUserBlocked(blockerUsername: string, blockedUsername: string): Promise<boolean> {
     const user = await this.userModel.findOne({ username: blockerUsername });
     return user?.blockedUsers?.includes(blockedUsername) || false;
+  }
+
+  async getBlockedUsers(username: string): Promise<string[]> {
+    const user = await this.userModel.findOne({ username }).select('blockedUsers').exec();
+    if (!user) throw new Error('Authenticated user was not found.');
+    return user.blockedUsers || [];
+  }
+
+  async canReceiveDirectMessage(senderUsername: string, receiverUsername: string): Promise<boolean> {
+    const receiver = await this.userModel
+      .findOne({ username: receiverUsername })
+      .select('preferences blockedUsers')
+      .lean();
+    if (!receiver || receiver.blockedUsers?.includes(senderUsername)) return false;
+    if (await this.isUserBlocked(senderUsername, receiverUsername)) return false;
+    const privacy = receiver?.preferences?.dmPrivacy || 'everyone';
+    if (privacy === 'nobody') return false;
+    if (privacy === 'friends') return this.areFriends(senderUsername, receiverUsername);
+    return true;
+  }
+
+  async canReceiveRoomInvite(inviterUsername: string, receiverUsername: string): Promise<boolean> {
+    const receiver = await this.userModel
+      .findOne({ username: receiverUsername })
+      .select('preferences')
+      .lean();
+    const privacy = receiver?.preferences?.roomInvitePrivacy || 'everyone';
+    if (await this.isUserBlocked(receiverUsername, inviterUsername)) return false;
+    if (await this.isUserBlocked(inviterUsername, receiverUsername)) return false;
+    if (privacy === 'friends') return this.areFriends(inviterUsername, receiverUsername);
+    return true;
   }
 
   // Infinite scroll - load older messages
@@ -1205,12 +1251,18 @@ export class ChatService {
         const otherUsername = conv.participants.find((p: string) => p !== username);
         const otherUser = await this.userModel
           .findOne({ username: otherUsername })
-          .select('username avatar status bio displayName')
+          .select('username avatar status bio displayName preferences')
           .lean();
 
+        const { preferences: otherPreferences, ...publicOtherUser } = otherUser || {};
         return {
           ...conv,
-          otherUser: otherUser || { username: otherUsername, avatar: null, status: 'offline' },
+          otherUser: otherUser
+            ? {
+                ...publicOtherUser,
+                status: otherPreferences?.showOnlineStatus === false ? 'offline' : otherUser.status,
+              }
+            : { username: otherUsername, avatar: null, status: 'offline' },
           unreadCount: conv.unreadCount instanceof Map
             ? (conv.unreadCount.get(username) || 0)
             : (conv.unreadCount?.[username] || 0),
@@ -1366,13 +1418,14 @@ export class ChatService {
     return msg;
   }
 
-  async getUserFullProfile(username: string): Promise<any> {
+  async getUserFullProfile(username: string, viewerUsername?: string): Promise<any> {
     const user = await this.userModel
       .findOne({ username })
-      .select('username displayName email avatar coverPhoto bio age country gender status lastSeen globalRole createdAt blockedUsers')
+      .select('username displayName email avatar coverPhoto bio age country gender status lastSeen globalRole createdAt blockedUsers preferences following')
       .lean();
 
     if (!user) return null;
+    const followersCount = await this.userModel.countDocuments({ following: username });
 
     return {
       username: user.username,
@@ -1383,10 +1436,14 @@ export class ChatService {
       age: (user as any).age,
       country: user.country,
       gender: user.gender,
-      status: user.status || 'offline',
-      lastSeen: user.lastSeen,
+      status: user.preferences?.showOnlineStatus === false ? 'offline' : user.status || 'offline',
+      lastSeen: user.preferences?.lastSeenVisibility === 'nobody' ? undefined : user.lastSeen,
+      canViewLastSeen: user.preferences?.lastSeenVisibility !== 'nobody',
       globalRole: user.globalRole || 'user',
       createdAt: (user as any).createdAt,
+      isFollowing: !!viewerUsername && (user.following || []).includes(viewerUsername),
+      followersCount,
+      followingCount: (user.following || []).length,
     };
   }
 
@@ -1446,9 +1503,18 @@ export class ChatService {
       requests.map(async (req) => {
         const user = await this.userModel
           .findOne({ username: req.from })
-          .select('username avatar displayName status')
+          .select('username avatar displayName status preferences')
           .lean();
-        return { ...req, fromUser: user || { username: req.from } };
+        const { preferences, ...publicUser } = user || {};
+        return {
+          ...req,
+          fromUser: user
+            ? {
+                ...publicUser,
+                status: preferences?.showOnlineStatus === false ? 'offline' : user.status,
+              }
+            : { username: req.from },
+        };
       }),
     );
   }
@@ -1470,9 +1536,14 @@ export class ChatService {
       friendUsernames.map(async (friendName) => {
         const user = await this.userModel
           .findOne({ username: friendName })
-          .select('username avatar displayName status bio')
+          .select('username avatar displayName status bio preferences')
           .lean();
-        return user || { username: friendName, avatar: null, status: 'offline' };
+        if (!user) return { username: friendName, avatar: null, status: 'offline' };
+        const { preferences, ...publicUser } = user;
+        return {
+          ...publicUser,
+          status: preferences?.showOnlineStatus === false ? 'offline' : user.status,
+        };
       }),
     );
 
@@ -1499,10 +1570,14 @@ export class ChatService {
     return !!friendship;
   }
 
-  async getAllRegisteredUsers(): Promise<any[]> {  
-    return this.userModel.find(  
-      { isPlatformBanned: { $ne: true } },  
-      { username: 1, displayName: 1, avatar: 1, gender: 1, country: 1, status: 1, globalRole: 1, bio: 1 }  
-    ).lean();  
+  async getAllRegisteredUsers(): Promise<any[]> {
+    const users = await this.userModel.find(
+      { isPlatformBanned: { $ne: true } },
+      { username: 1, displayName: 1, avatar: 1, gender: 1, country: 1, status: 1, globalRole: 1, bio: 1, preferences: 1 },
+    ).lean();
+    return users.map(({ preferences, ...user }) => ({
+      ...user,
+      status: preferences?.showOnlineStatus === false ? 'offline' : user.status,
+    }));
   }
 }

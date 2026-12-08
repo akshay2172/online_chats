@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Search, X, Filter, Calendar, User, FileText, Link, Image as ImageIcon, Music, Film, ArrowRight } from 'lucide-react';
+import { useLanguageRegion } from '../pages/_app';
 
 export interface SearchMessage {
     _id: string;
@@ -22,16 +23,13 @@ interface SearchPanelProps {
     isOpen: boolean;
     onClose: () => void;
     results: SearchMessage[];
-    onSearch: (query: string, filters: SearchFilters) => void;
+    onSearch: (query: string, filters: SearchFilters, skip?: number) => void;
     onJumpToMessage: (messageId: string) => void;
     users: Array<{ name: string; displayName?: string; avatar?: string }>;
+    currentUsername: string;
     isLoading: boolean;
+    hasMore: boolean;
 }
-
-const formatDate = (dateString: string) => {
-    const date = new Date(dateString);
-    return date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-};
 
 const highlightMatch = (text: string, query: string) => {
     if (!query) return text;
@@ -54,8 +52,18 @@ export default function SearchPanel({
     onSearch,
     onJumpToMessage,
     users,
-    isLoading
+    currentUsername,
+    isLoading,
+    hasMore,
 }: SearchPanelProps) {
+    const { formatDateTime, t } = useLanguageRegion();
+    const filterLabels: Record<keyof SearchFilters, string> = {
+        from: 'From',
+        has: 'Has',
+        before: 'Before',
+        after: 'After',
+        mentions: 'Mentions',
+    };
     const [query, setQuery] = useState('');
     const [filters, setFilters] = useState<SearchFilters>({});
     const [activeFilterType, setActiveFilterType] = useState<keyof SearchFilters | null>(null);
@@ -74,7 +82,8 @@ export default function SearchPanel({
     }, []);
 
     const handleSearch = useCallback(() => {
-        onSearch(query, filters);
+        if (!query.trim() && !Object.values(filters).some(value => Boolean(value?.trim()))) return;
+        onSearch(query, filters, 0);
     }, [onSearch, query, filters]);
 
     const toggleFilter = (type: keyof SearchFilters) => {
@@ -82,7 +91,14 @@ export default function SearchPanel({
             setActiveFilterType(null);
         } else {
             setActiveFilterType(type);
-            setFilterInput(filters[type] || '');
+            if (type === 'mentions' && !filters.mentions && currentUsername) {
+                const newFilters = { ...filters, mentions: currentUsername };
+                setFilters(newFilters);
+                onSearch(query, newFilters, 0);
+                setFilterInput(currentUsername);
+            } else {
+                setFilterInput(filters[type] || '');
+            }
         }
     };
 
@@ -92,6 +108,9 @@ export default function SearchPanel({
         setFilters(newFilters);
         setActiveFilterType(null);
         setFilterInput('');
+        if (query.trim() || Object.values(newFilters).some(filter => Boolean(filter?.trim()))) {
+            onSearch(query, newFilters, 0);
+        }
     };
 
     const removeFilter = (type: keyof SearchFilters) => {
@@ -115,7 +134,7 @@ export default function SearchPanel({
                                 className="w-full text-left px-4 py-2 text-sm transition-colors hover-bg-secondary capitalize"
                                 style={{ color: 'var(--text-primary)' }}
                             >
-                                {opt}
+                                {t(opt)}
                             </button>
                         ))}
                     </div>
@@ -136,15 +155,17 @@ export default function SearchPanel({
             case 'from':
             case 'mentions':
                 const suggestions = users.filter(u =>
-                    u.name.toLowerCase().includes(filterInput.toLowerCase())
-                ).slice(0, 5);
+                    activeFilterType === 'mentions' && filterInput === currentUsername
+                        ? true
+                        : u.name.toLowerCase().includes(filterInput.toLowerCase())
+                );
 
                 return (
                     <div className="absolute top-full right-0 mt-2 w-64 rounded-lg shadow-xl z-50 overflow-hidden"
                         style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }}>
                         <input
                             type="text"
-                            placeholder="Search users..."
+                            placeholder={t('Search users...')}
                             autoFocus
                             className="w-full p-3 text-sm border-b outline-none"
                             style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
@@ -191,7 +212,7 @@ export default function SearchPanel({
             <div className="p-4 border-b flex items-center justify-between" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)' }}>
                 <h3 className="font-bold text-lg flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
                     <Filter className="w-5 h-5 text-blue-500" />
-                    Advanced Filters
+                    {t('Advanced Filters')}
                 </h3>
                 <button
                     onClick={onClose}
@@ -208,7 +229,7 @@ export default function SearchPanel({
                 <div className="relative">
                     <input
                         type="text"
-                        placeholder="Filter messages..."
+                        placeholder={t('Filter messages...')}
                         className="w-full pl-10 pr-4 py-2.5 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 transition-all border font-medium"
                         style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
                         value={query}
@@ -244,7 +265,7 @@ export default function SearchPanel({
                                 }}
 
                             >
-                                {type}:
+                                {t(filterLabels[type])}:
                                 {filters[type] && <span className="opacity-80 font-normal">{filters[type]}</span>}
                                 {filters[type] && (
                                     <X
@@ -264,7 +285,7 @@ export default function SearchPanel({
                 {isLoading ? (
                     <div className="flex flex-col items-center justify-center h-48 space-y-3 opacity-50">
                         <div className="w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full animate-spin"></div>
-                        <p className="text-sm dark:text-gray-400">Searching history...</p>
+                        <p className="text-sm dark:text-gray-400">{t('Searching history...')}</p>
                     </div>
                 ) : results.length > 0 ? (
                     <div>
@@ -280,7 +301,7 @@ export default function SearchPanel({
                             >
                                 <div className="flex items-center justify-between mb-1.5">
                                     <span className="font-bold text-sm text-blue-600 dark:text-blue-400">{msg.sender}</span>
-                                    <span className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>{formatDate(msg.createdAt || msg.timestamp || '')}</span>
+                                    <span className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>{formatDateTime(msg.createdAt || msg.timestamp || '')}</span>
                                 </div>
                                 <p className="text-sm line-clamp-3 leading-relaxed" style={{ color: 'var(--text-primary)' }}>
                                     {highlightMatch(msg.message, query)}
@@ -293,18 +314,28 @@ export default function SearchPanel({
                                 </div>
                             </div>
                         ))}
+                        {hasMore && (
+                            <button
+                                type="button"
+                                disabled={isLoading}
+                                onClick={() => onSearch(query, filters, results.length)}
+                                className="w-full p-3 text-sm font-semibold text-blue-600 hover:bg-blue-50 disabled:opacity-50 dark:hover:bg-blue-900/20"
+                            >
+                                {isLoading ? 'Loading...' : 'Load more results'}
+                            </button>
+                        )}
                     </div>
                 ) : query || Object.keys(filters).length > 0 ? (
                     <div className="flex flex-col items-center justify-center h-64 text-center p-8">
                         <div className="w-16 h-16 bg-gray-100 dark:bg-gray-800 rounded-full flex items-center justify-center mb-4">
                             <Search className="w-8 h-8 text-gray-400" />
                         </div>
-                        <h4 className="font-bold dark:text-white mb-1">No results found</h4>
-                        <p className="text-sm text-gray-500 dark:text-gray-400">Try adjusting your filters or search terms</p>
+                        <h4 className="font-bold dark:text-white mb-1">{t('No results found')}</h4>
+                        <p className="text-sm text-gray-500 dark:text-gray-400">{t('Try adjusting your filters or search terms')}</p>
                     </div>
                 ) : (
                     <div className="flex flex-col items-center justify-center h-64 text-center p-8 text-gray-400">
-                        <p className="text-sm">Search for messages from current room history</p>
+                        <p className="text-sm">{t('Search for messages from current room history')}</p>
                     </div>
                 )}
             </div>

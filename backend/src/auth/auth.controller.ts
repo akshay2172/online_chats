@@ -1,4 +1,4 @@
-import { Controller, Post, Body, Res, Req, UseGuards } from '@nestjs/common';
+import { Controller, Post, Body, Res, Req, UseGuards, Get, Patch, Delete } from '@nestjs/common';
 import { Response, Request } from 'express';
 import { AuthService } from './auth.service';
 import { SignupDto } from './dto/signup.dto';
@@ -94,6 +94,100 @@ export class AuthController {
     return result;
   }
 
+  @Get('account')
+  @UseGuards(JwtAuthGuard)
+  async getAccount(@Req() req: any) {
+    return await this.authService.getAccountDetails(req.user.userId);
+  }
+
+  @Patch('account')
+  @UseGuards(JwtAuthGuard)
+  async updateAccount(
+    @Req() req: any,
+    @Body() body: { displayName?: string; username?: string; email?: string; currentPassword?: string },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const account = await this.authService.updateAccount(req.user.userId, body);
+    if (account.username !== req.user.username) {
+      const accessToken = this.authService.generateAccessToken(
+        req.user.userId,
+        account.username,
+        req.user.isOwner,
+      );
+      res.cookie('accessToken', accessToken, ACCESS_TOKEN_COOKIE_OPTIONS);
+    }
+    return account;
+  }
+
+  @Get('privacy')
+  @UseGuards(JwtAuthGuard)
+  async getPrivacySettings(@Req() req: any) {
+    return await this.authService.getPrivacySettings(req.user.userId);
+  }
+
+  @Patch('privacy')
+  @UseGuards(JwtAuthGuard)
+  async updatePrivacySettings(
+    @Req() req: any,
+    @Body() body: {
+      lastSeenVisibility?: 'everyone' | 'nobody';
+      showOnlineStatus?: boolean;
+      dmPrivacy?: 'everyone' | 'friends' | 'nobody';
+      roomInvitePrivacy?: 'everyone' | 'friends';
+    },
+  ) {
+    return await this.authService.updatePrivacySettings(req.user.userId, body);
+  }
+
+  @Get('notification-settings')
+  @UseGuards(JwtAuthGuard)
+  async getNotificationSettings(@Req() req: any) {
+    return await this.authService.getNotificationSettings(req.user.userId);
+  }
+
+  @Patch('notification-settings')
+  @UseGuards(JwtAuthGuard)
+  async updateNotificationSettings(
+    @Req() req: any,
+    @Body() body: { notificationMode?: 'all' | 'mentions_and_dms' | 'nothing' },
+  ) {
+    return await this.authService.updateNotificationSettings(req.user.userId, body);
+  }
+
+  @Get('language-region')
+  @UseGuards(JwtAuthGuard)
+  async getLanguageRegionSettings(@Req() req: any) {
+    return await this.authService.getLanguageRegionSettings(req.user.userId);
+  }
+
+  @Patch('language-region')
+  @UseGuards(JwtAuthGuard)
+  async updateLanguageRegionSettings(
+    @Req() req: any,
+    @Body() body: {
+      language?: 'en' | 'es' | 'fr' | 'de' | 'hi' | 'ar' | 'zh' | 'ja';
+      dateFormat?: 'DD/MM/YYYY' | 'MM/DD/YYYY';
+      timeFormat?: '12h' | '24h';
+      timeZoneMode?: 'automatic' | 'manual';
+      manualTimeZone?: string;
+    },
+  ) {
+    return await this.authService.updateLanguageRegionSettings(req.user.userId, body);
+  }
+
+  @Delete('account')
+  @UseGuards(JwtAuthGuard)
+  async deleteAccount(
+    @Req() req: any,
+    @Body() body: { password?: string },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.authService.deleteAccount(req.user.userId, body.password || '');
+    res.clearCookie('accessToken', COOKIE_OPTIONS);
+    res.clearCookie('refreshToken', COOKIE_OPTIONS);
+    return result;
+  }
+
   // --- 📧 EMAIL OTP ENDPOINTS ---
   
   @Post('send-otp')
@@ -109,5 +203,32 @@ export class AuthController {
   @Post('resend-otp')
   async resendOtp(@Body() body: { userId: string }) {
     return await this.authService.resendOtp(body.userId);
+  }
+
+  @Get('email-verification/status')
+  @UseGuards(JwtAuthGuard)
+  async getEmailVerificationStatus(@Req() req: any) {
+    return await this.authService.getEmailVerificationStatus(req.user.userId);
+  }
+
+  @Post('email-verification/send-otp')
+  @UseGuards(JwtAuthGuard)
+  async sendAuthenticatedOtp(@Req() req: any) {
+    return await this.authService.generateAndSendOtp(req.user.userId);
+  }
+
+  @Post('email-verification/resend-otp')
+  @UseGuards(JwtAuthGuard)
+  async resendAuthenticatedOtp(@Req() req: any) {
+    return await this.authService.resendOtp(req.user.userId);
+  }
+
+  @Post('email-verification/verify-otp')
+  @UseGuards(JwtAuthGuard)
+  async verifyAuthenticatedOtp(
+    @Req() req: any,
+    @Body() body: { otp: string },
+  ) {
+    return await this.authService.verifyOtp(req.user.userId, body.otp);
   }
 }

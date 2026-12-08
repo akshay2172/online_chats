@@ -11,6 +11,8 @@ import SearchPanel from '../../components/SearchPanel';
 import { Search, X, Users, Menu, MessageCircle, Filter } from 'lucide-react';
 
 import SidebarMenu from '../../components/SidebarMenu';
+import type { MessageNotificationMode } from '../../components/NotificationSettings';
+import { useLanguageRegion } from '../_app';
 import DMFloatingCard from '../../components/DMFloatingCard';
 import { SearchMessage, SearchFilters } from '../../components/SearchPanel';
 
@@ -19,6 +21,18 @@ const API_BASE_URL = (
     process.env.NEXT_PUBLIC_SOCKET_URL ||
     'http://localhost:3001'
 ).replace(/\/+$/, '');
+
+const showBrowserNotification = (title: string, body: string, path: string) => {
+    if (typeof window === 'undefined' || !document.hidden || !('Notification' in window)) return;
+    if (window.Notification.permission !== 'granted') return;
+
+    const notification = new window.Notification(title, { body: body.slice(0, 180) });
+    notification.onclick = () => {
+        window.focus();
+        window.location.assign(path);
+        notification.close();
+    };
+};
 
 interface User {
     name: string;
@@ -54,10 +68,12 @@ interface Message {
 
 export default function Room() {
     const router = useRouter();
+    const { formatDate, t } = useLanguageRegion();
     const rawRoomId = router.query.id;
     const id = typeof rawRoomId === 'string' ? rawRoomId.trim() : '';
     const [activeUsername, setActiveUsername] = useState<string>('');
     const activeUsernameRef = useRef(activeUsername);
+    const notificationModeRef = useRef<MessageNotificationMode>('all');
 
     const [messages, setMessages] = useState<Message[]>([]);
     const [users, setUsers] = useState<User[]>([]);
@@ -72,6 +88,7 @@ export default function Room() {
     const [unreadCount, setUnreadCount] = useState(0);
     const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
     const [searchResults, setSearchResults] = useState<SearchMessage[]>([]);
+    const [searchHasMore, setSearchHasMore] = useState(false);
     const [showSearch, setShowSearch] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [isSearching, setIsSearching] = useState(false);
@@ -96,6 +113,7 @@ export default function Room() {
     // DM State
     const [dmConversations, setDmConversations] = useState<any[]>([]);
     const [activeDMConversation, setActiveDMConversation] = useState<any>(null);
+    const activeDMConversationRef = useRef<any>(null);
     const [dmMessages, setDmMessages] = useState<any[]>([]);
 
     const [inviteModalTargetUsername, setInviteModalTargetUsername] = useState<string | null>(null);
@@ -121,6 +139,43 @@ export default function Room() {
     useEffect(() => {
         activeUsernameRef.current = activeUsername;
     }, [activeUsername]);
+
+    useEffect(() => {
+        activeDMConversationRef.current = activeDMConversation;
+    }, [activeDMConversation]);
+
+    useEffect(() => {
+        if (!activeUsername || isGuest) return;
+
+        let active = true;
+        const token = localStorage.getItem('accessToken');
+        fetch(`${API_BASE_URL}/api/auth/notification-settings`, {
+            credentials: 'include',
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+            cache: 'no-store',
+        })
+            .then(async response => {
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.message || 'Could not load notification settings.');
+                if (
+                    active &&
+                    (data.notificationMode === 'all' || data.notificationMode === 'mentions_and_dms' || data.notificationMode === 'nothing')
+                ) {
+                    notificationModeRef.current = data.notificationMode;
+                }
+            })
+            .catch(error => {
+                console.error('Could not load notification settings:', error);
+            });
+
+        return () => {
+            active = false;
+        };
+    }, [activeUsername, isGuest]);
+
+    const handleNotificationModeChange = useCallback((mode: MessageNotificationMode) => {
+        notificationModeRef.current = mode;
+    }, []);
 
     useEffect(() => {
         if (!router.isReady) return;
@@ -400,6 +455,11 @@ export default function Room() {
                 query: { ...router.query, username: data.username }
             }, undefined, { shallow: true });
             socket.emit('getRoomModerationState', { room: data.room });
+            socket.emit('getSiteUsers');
+            if (!data.isGuest) {
+                socket.emit('getDMConversations');
+                socket.emit('getBlockedUsers');
+            }
         };
 
         const onRoomInfo = (data: any) => {
@@ -427,6 +487,14 @@ export default function Room() {
 
         const onReceiveMessage = (msg: Message) => {
             const currentU = activeUsernameRef.current;
+            if (
+                currentU &&
+                msg.sender !== currentU &&
+                notificationModeRef.current === 'all' &&
+                !msg.mentions?.some(mentioned => mentioned.toLowerCase() === currentU.toLowerCase())
+            ) {
+                showBrowserNotification(`${msg.sender} in ${id}`, msg.message, `/room/${encodeURIComponent(id)}?message=${encodeURIComponent(String(msg._id || msg.id || ''))}`);
+            }
             setMessages(prev => {
                 const msgId = msg._id || msg.id;
                 if (prev.some(m => (m._id || m.id) === msgId)) return prev;
@@ -473,18 +541,29 @@ export default function Room() {
                 },
             });
         });
-        socket.on('searchResults', (results: any[]) => {
+        socket.on('searchResults', (response: { results: any[]; hasMore: boolean; append: boolean }) => {
             // Map to the format expected by SearchPanel if necessary
             // The SearchPanel expects { _id, sender, message, createdAt }
-            const mappedResults = results.map(msg => ({
+            const mappedResults = response.results.map(msg => ({
                 _id: msg._id || msg.id,
                 sender: msg.sender,
                 message: msg.message,
                 createdAt: msg.createdAt || msg.timestamp || new Date().toISOString()
             }));
-            setSearchResults(mappedResults as any);
+            setSearchResults(prev => response.append ? [...prev, ...mappedResults] : mappedResults);
+            setSearchHasMore(response.hasMore);
             setIsSearching(false);
         });
+        const onNotificationCreated = () => {
+            notificationCountRequestVersionRef.current += 1;
+            setNotificationUnreadCount(count => count + 1);
+            window.dispatchEvent(new Event('notificationCreated'));
+        };
+        socket.on('notificationCreated', onNotificationCreated);
+        const onUserInvited = ({ username: invitedUsername, room }: { username: string; room: string }) => {
+            addToast(`Invite sent to ${invitedUsername} for ${room}.`);
+        };
+        socket.on('userInvited', onUserInvited);
 
         // ... (standard UI handlers) ...
         socket.on('messageEdited', (updated) => setMessages(prev => prev.map(m => m._id === updated._id ? { ...m, message: updated.message, isEdited: true, editedAt: updated.editedAt } : m)));
@@ -518,7 +597,15 @@ export default function Room() {
             }));
         });
         socket.on('messageUnpinned', (data: any) => { const mId = data.messageId || data._id; setMessages(prev => prev.map(m => (m._id === mId || m.id === mId) ? { ...m, isPinned: false } : m)); setPinnedMessages(prev => prev.filter(m => m._id !== mId && m.id !== mId)); });
-        socket.on('mention', (data) => addToast(`${data.mentionedBy} mentioned you`));
+        socket.on('mention', (data: { mentionedBy: string; message: string; messageId: string }) => {
+            if (notificationModeRef.current === 'nothing') return;
+            const target = `/room/${encodeURIComponent(id)}?message=${encodeURIComponent(data.messageId)}`;
+            if (document.hidden) {
+                showBrowserNotification(`${data.mentionedBy} mentioned you`, data.message, target);
+            } else {
+                addToast(`${data.mentionedBy} mentioned you`);
+            }
+        });
         const onUserTyping = ({ username: typingUsername, isTyping }: { username: string; isTyping: boolean }) => {
             if (typingUsername === activeUsernameRef.current) return;
 
@@ -637,6 +724,15 @@ export default function Room() {
             setShowDMCard(true);
         });
         socket.on('receiveDMMessage', (msg: any) => {
+            const currentUsername = activeUsernameRef.current;
+            if (msg.sender !== currentUsername && notificationModeRef.current !== 'nothing') {
+                const target = `/room/${encodeURIComponent(id)}`;
+                if (document.hidden) {
+                    showBrowserNotification(`Message from ${msg.sender}`, msg.message || 'You received a direct message.', target);
+                } else if (activeDMConversationRef.current?._id !== msg.conversationId) {
+                    addToast(`Message from ${msg.sender}`);
+                }
+            }
             setDmMessages(prev => {
                 if (prev.some(m => m._id === msg._id)) return prev;
                 return [...prev, msg];
@@ -768,6 +864,8 @@ export default function Room() {
             socket.off('roomListUpdated');
             socket.off('roomCreated');
             socket.off('searchResults');
+            socket.off('notificationCreated', onNotificationCreated);
+            socket.off('userInvited', onUserInvited);
             socket.off('messageEdited');
             socket.off('messagePinned');
             socket.off('messageReported');
@@ -831,7 +929,10 @@ export default function Room() {
         window.addEventListener('beforeunload', handleBeforeUnload);
         window.addEventListener('openDMPanel', forceOpenSidebar);
         window.addEventListener('viewProfileInSidebar', forceOpenSidebar);
-        const openDMCard = () => setShowDMCard(true);
+        const openDMCard = () => {
+            setShowDMCard(true);
+            if (localStorage.getItem('accessToken')) socket.emit('getDMConversations');
+        };
         const onShowToast = (event: Event) => addToast((event as CustomEvent<string>).detail);
         window.addEventListener('openDMCard', openDMCard);
         window.addEventListener('showToast', onShowToast);
@@ -931,9 +1032,13 @@ export default function Room() {
         socket.emit('reactMessage', { room: id, messageId: String(messageId), emoji, action });
     }, [id]);
 
-    const handleSearchMessages = useCallback((query: string, filters: SearchFilters) => {
+    const handleSearchMessages = useCallback((query: string, filters: SearchFilters, skip = 0) => {
+        if (skip === 0) {
+            setSearchResults([]);
+            setSearchHasMore(false);
+        }
         setIsSearching(true);
-        socket.emit('searchMessages', { room: id, query, filters });
+        socket.emit('searchMessages', { room: id, query, filters, skip });
     }, [id]);
 
     // DM Handlers
@@ -1006,10 +1111,18 @@ export default function Room() {
 
     const handleCreateInvite = useCallback(async (roomName: string): Promise<string | null> => {
         try {
-            const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+            const apiUrl = (
+                process.env.NEXT_PUBLIC_API_URL ||
+                process.env.NEXT_PUBLIC_SOCKET_URL ||
+                'http://localhost:3001'
+            ).replace(/\/+$/, '');
+            const token = localStorage.getItem('accessToken');
             const response = await fetch(`${apiUrl}/api/invites/create`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
                 credentials: 'include',
                 body: JSON.stringify({
                     roomName,
@@ -1049,10 +1162,29 @@ export default function Room() {
         addToast(`Unblocked ${username}.`);
     }, []);
 
-    const handleReportUser = useCallback((username: string) => {
-        socket.emit('reportUser', { usernameToReport: username, reason: 'Inappropriate behavior' });
+    const handleReportUser = useCallback(async (username: string, reason: string, details?: string) => {
+        const apiUrl = (
+            process.env.NEXT_PUBLIC_API_URL ||
+            process.env.NEXT_PUBLIC_SOCKET_URL ||
+            'http://localhost:3001'
+        ).replace(/\/+$/, '');
+        const token = localStorage.getItem('accessToken');
+        const response = await fetch(`${apiUrl}/api/reports`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({ username, reason, details }),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;
+            throw new Error(errorMessage || 'Could not submit the profile report.');
+        }
         addToast(`Reported ${username} to moderators.`);
-    }, []);
+    }, [addToast]);
 
     const handleInviteToRoom = useCallback((targetUsername: string) => {
         setInviteModalTargetUsername(targetUsername);
@@ -1061,7 +1193,6 @@ export default function Room() {
     const confirmInviteToRoom = useCallback((roomId: string) => {
         if (inviteModalTargetUsername) {
             socket.emit('inviteUserToRoom', { targetUsername: inviteModalTargetUsername, roomId });
-            addToast(`Invite sent to ${inviteModalTargetUsername}`);
             setInviteModalTargetUsername(null);
         }
     }, [inviteModalTargetUsername]);
@@ -1140,7 +1271,7 @@ export default function Room() {
         });
     }, []);
 
-    if (!id || !activeUsername) return <div className="flex items-center justify-center h-screen bg-gray-100 dark:bg-gray-900"><p className="text-gray-600 dark:text-gray-400">Loading...</p></div>;
+    if (!id || !activeUsername) return <div className="flex items-center justify-center h-screen bg-gray-100 dark:bg-gray-900"><p className="text-gray-600 dark:text-gray-400">{t('Loading...')}</p></div>;
 
     return (
         <>
@@ -1171,6 +1302,7 @@ export default function Room() {
                 currentUserGlobalRole={currentUserData?.globalRole}
                 notificationUnreadCount={notificationUnreadCount}
                 onNotificationUnreadCountChange={handleNotificationUnreadCountChange}
+                onNotificationModeChange={handleNotificationModeChange}
                 dmConversations={dmConversations}
                 activeDMConversation={activeDMConversation}
                 dmMessages={dmMessages}
@@ -1226,6 +1358,16 @@ export default function Room() {
                 onUnbanUser={(room, username) => socket.emit('unbanUser', { room, username })}
                 onGetRoomBans={(room) => socket.emit('getRoomBans', { room })}
                 onUpdateProfile={(updates) => socket.emit('updateProfile', { updates })}
+                onAccountUsernameChanged={async (username) => {
+                    await router.replace({
+                        pathname: router.pathname,
+                        query: { ...router.query, username },
+                    }, undefined, { shallow: true });
+                    window.location.reload();
+                }}
+                onAccountDisplayNameChanged={(displayName) => {
+                    setLocalQuery(prev => prev ? { ...prev, displayName } : prev);
+                }}
                 onAvatarUpload={handleAvatarUpload}
                 onCoverUpload={handleCoverUpload}
                 pinnedMessages={pinnedMessages}
@@ -1276,11 +1418,15 @@ export default function Room() {
                                     onClick={() => setIsSidebarOpen(true)} 
                                     className="p-2 rounded-lg relative transition-colors mr-2 group shrink-0" 
                                     style={{ backgroundColor: 'var(--bg-secondary)' }} 
-                                    aria-label="Open menu"
+                                    aria-label={t('Open menu')}
                                     aria-expanded={isSidebarOpen}
                                 >
                                     <Menu className="w-6 h-6" style={{ color: 'var(--text-primary)' }} />
-                                    {notificationUnreadCount > 0 && <span className="absolute top-0 right-0 min-w-5 h-5 px-1 bg-red-500 text-white text-xs font-bold rounded-full flex items-center justify-center transform scale-90 translate-x-1 -translate-y-1">{notificationUnreadCount > 99 ? '99+' : notificationUnreadCount}</span>}
+                                    {(notificationUnreadCount + dmUnreadTotal) > 0 && (
+                                        <span className="absolute top-0 right-0 min-w-5 h-5 px-1 bg-red-500 text-white text-xs font-bold rounded-full flex items-center justify-center transform scale-90 translate-x-1 -translate-y-1">
+                                            {notificationUnreadCount + dmUnreadTotal > 99 ? '99+' : notificationUnreadCount + dmUnreadTotal}
+                                        </span>
+                                    )}
                                 </button>
                                 <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-blue-600 rounded-full flex items-center justify-center text-white font-semibold shrink-0 shadow-sm">
                                     {typeof id === 'string' && id.length > 0 ? id.charAt(0).toUpperCase() : '?'}
@@ -1288,10 +1434,10 @@ export default function Room() {
                                 <div className="min-w-0">
                                     <h2 className="text-lg font-bold truncate capitalize" style={{ color: 'var(--text-primary)' }}>
                                         {/* FIX: Handle undefined id */}
-                                        {currentRoomInfo?.name || (id && typeof id === 'string' ? id : 'Loading...')}
+                                        {currentRoomInfo?.name || (id && typeof id === 'string' ? id : t('Loading...'))}
                                     </h2>
                                     <span className="text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
-                                        {messages.length} messages • {users.length} users
+                                        {messages.length} {t('messages')} • {users.length} {t('users')}
                                     </span>
                                     {currentRoomInfo?.description && (
                                         <p className="text-xs opacity-70 truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
@@ -1307,7 +1453,7 @@ export default function Room() {
                                     <div className="relative flex items-center">
                                         <input
                                             type="text"
-                                            placeholder="Search messages..."
+                                            placeholder={t('Search messages...')}
                                             className="w-48 md:w-64 pl-9 pr-4 py-2 rounded-xl text-sm border outline-none focus:ring-2 focus:ring-blue-500/50 transition-all font-medium"
                                             style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
                                             value={searchQuery}
@@ -1339,11 +1485,11 @@ export default function Room() {
                                                 {isSearching ? (
                                                     <div className="p-8 text-center flex flex-col items-center gap-3">
                                                         <div className="w-6 h-6 border-2 border-blue-500 border-t-transparent rounded-full animate-spin"></div>
-                                                        <span className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>Searching Archive...</span>
+                                                        <span className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>{t('Searching Archive...')}</span>
                                                     </div>
                                                 ) : searchResults.length > 0 ? (
                                                     <div className="max-h-[400px] overflow-y-auto py-2 custom-scrollbar">
-                                                        <div className="px-4 py-2 text-[10px] font-bold uppercase tracking-widest" style={{ color: 'var(--text-muted)' }}>{searchResults.length} Results</div>
+                                                        <div className="px-4 py-2 text-[10px] font-bold uppercase tracking-widest" style={{ color: 'var(--text-muted)' }}>{searchResults.length} {t('Results')}</div>
                                                         {searchResults.map((msg: any) => (
                                                             <div
                                                                 key={msg._id}
@@ -1358,7 +1504,7 @@ export default function Room() {
                                                                 <div className="flex justify-between items-center mb-1">
                                                                     <span className="text-xs font-bold text-blue-500 truncate">{msg.sender}</span>
                                                                     <span className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                                                                        {new Date(msg.createdAt).toLocaleDateString()}
+                                                                        {formatDate(msg.createdAt)}
                                                                     </span>
                                                                 </div>
                                                                 <p className="text-sm line-clamp-2 leading-relaxed" style={{ color: 'var(--text-primary)' }}>{msg.message}</p>
@@ -1371,8 +1517,8 @@ export default function Room() {
                                                             <Search className="w-6 h-6" style={{ color: 'var(--text-muted)' }} />
                                                         </div>
                                                         <div>
-                                                            <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>No messages found</p>
-                                                            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Try a different keyword</p>
+                                                            <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{t('No messages found')}</p>
+                                                            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('Try a different keyword')}</p>
                                                         </div>
                                                     </div>
                                                 )}
@@ -1380,6 +1526,25 @@ export default function Room() {
                                         )}
                                     </div>
                                 </div>
+
+                                {!isGuest && (
+                                    <button
+                                        onClick={() => {
+                                            setShowDMCard(true);
+                                            socket.emit('getDMConversations');
+                                        }}
+                                        className="relative shrink-0 p-2.5 rounded-full shadow-lg transition-all hover:scale-110 bg-gradient-to-r from-blue-500 to-purple-500 text-white"
+                                        title={t('Direct Messages')}
+                                        aria-label={t('Open direct messages')}
+                                    >
+                                        <MessageCircle className="w-5 h-5" />
+                                        {dmUnreadTotal > 0 && (
+                                            <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 bg-red-500 text-white text-xs font-bold rounded-full flex items-center justify-center">
+                                                {dmUnreadTotal > 99 ? '99+' : dmUnreadTotal}
+                                            </span>
+                                        )}
+                                    </button>
+                                )}
 
                                 <button
                                     onClick={() => setShowSearch(!showSearch)}
@@ -1393,7 +1558,7 @@ export default function Room() {
                                     <span className="font-medium" style={{ color: 'var(--text-muted)' }}>{localQuery?.displayName || activeUsername}</span>
                                 </div>
 
-                                <button onClick={() => setShowUserList(!showUserList)} className={`p-2 rounded-xl transition-all relative shadow-sm ${showUserList ? 'bg-blue-500 text-white shadow-blue-500/20 hover:bg-blue-600' : 'hover:opacity-80'}`} style={{ backgroundColor: !showUserList ? 'var(--bg-secondary)' : undefined, color: !showUserList ? 'var(--text-secondary)' : undefined }} aria-label="Toggle user list">
+                                <button onClick={() => setShowUserList(!showUserList)} className={`p-2 rounded-xl transition-all relative shadow-sm ${showUserList ? 'bg-blue-500 text-white shadow-blue-500/20 hover:bg-blue-600' : 'hover:opacity-80'}`} style={{ backgroundColor: !showUserList ? 'var(--bg-secondary)' : undefined, color: !showUserList ? 'var(--text-secondary)' : undefined }} aria-label={t('Toggle user list')}>
                                     <Users className="w-5 h-5" />
                                     {users.length > 0 && <span className={`absolute -top-1.5 -right-1.5 text-[10px] font-bold rounded-lg px-1.5 py-0.5 border-2 ${showUserList ? 'bg-white text-blue-500 border-blue-500' : 'bg-blue-500 text-white border-white dark:border-gray-800'}`}>{users.length}</span>}
                                 </button>
@@ -1428,11 +1593,12 @@ export default function Room() {
                             results={searchResults}
                             onSearch={handleSearchMessages}
                             onJumpToMessage={(msgId) => {
-                                setShowSearch(false);
                                 window.dispatchEvent(new CustomEvent('jumpToMessage', { detail: msgId }));
                             }}
-                            users={users.map(u => ({ name: u.name, displayName: u.displayName, avatar: u.avatar }))}
+                            users={siteUsers.map(u => ({ name: u.name || u.username, displayName: u.displayName, avatar: u.avatar }))}
+                            currentUsername={activeUsername}
                             isLoading={isSearching}
+                            hasMore={searchHasMore}
                         />
                     )}
 
@@ -1477,14 +1643,48 @@ export default function Room() {
             {inviteModalTargetUsername && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm animate-in fade-in">
                     <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl p-6 w-[90%] max-w-sm border border-gray-200 dark:border-gray-700">
-                        <h3 className="text-xl font-bold mb-4 dark:text-white pb-3 border-b dark:border-gray-700 border-gray-200">
-                            Invite {inviteModalTargetUsername}
-                        </h3>
+                        {(() => {
+                            const targetUser = siteUsers.find(user =>
+                                (user.username || user.name) === inviteModalTargetUsername
+                            );
+                            const globalInvitePermission = ['owner', 'admin', 'global_mod'].includes(
+                                currentUserData?.globalRole || currentUserRole
+                            );
+                            const inviteableRooms = rooms.filter(room => {
+                                const isMember = room.members?.includes(activeUsername as string);
+                                const isRoomOwner = (room.owner || room.createdBy) === activeUsername;
+                                const isRoomModerator = room.moderators?.includes(activeUsername as string);
+                                const hasRoomAccess = isMember || isRoomOwner || isRoomModerator;
+                                const hasInvitePermission =
+                                    isRoomOwner || isRoomModerator || globalInvitePermission;
+                                return hasRoomAccess && hasInvitePermission &&
+                                    !room.members?.includes(inviteModalTargetUsername);
+                            });
+
+                            return (
+                                <>
+                                    <div className="mb-4 flex items-center gap-3 border-b border-gray-200 pb-4 dark:border-gray-700">
+                                        {targetUser?.avatar ? (
+                                            <img src={targetUser.avatar} alt="" className="h-11 w-11 rounded-full object-cover" />
+                                        ) : (
+                                            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-indigo-600 font-semibold text-white">
+                                                {inviteModalTargetUsername.charAt(0).toUpperCase()}
+                                            </span>
+                                        )}
+                                        <div className="min-w-0">
+                                            <h3 className="truncate text-lg font-bold dark:text-white">
+                                                Invite {targetUser?.displayName || inviteModalTargetUsername}
+                                            </h3>
+                                            <p className="truncate text-xs text-gray-500 dark:text-gray-400">
+                                                @{inviteModalTargetUsername}
+                                            </p>
+                                        </div>
+                                    </div>
                         <div className="flex flex-col gap-2 max-h-[50vh] overflow-y-auto mb-4">
-                            {rooms.filter(r => r.type === 'public' || r.members?.includes(activeUsername as string) || r.createdBy === activeUsername).length === 0 ? (
-                                <div className="text-gray-500 dark:text-gray-400 py-4 text-center">No available rooms to invite.</div>
+                            {inviteableRooms.length === 0 ? (
+                                <div className="py-4 text-center text-gray-500 dark:text-gray-400">No rooms are available for you to invite users to.</div>
                             ) : (
-                                rooms.filter(r => r.type === 'public' || r.members?.includes(activeUsername as string) || r.createdBy === activeUsername).map(room => (
+                                inviteableRooms.map(room => (
                                     <button
                                         key={room._id}
                                         onClick={() => confirmInviteToRoom(room._id)}
@@ -1505,6 +1705,9 @@ export default function Room() {
                                 Cancel
                             </button>
                         </div>
+                                </>
+                            );
+                        })()}
                     </div>
                 </div>
             )}
@@ -1536,22 +1739,6 @@ export default function Room() {
                 onReportDMMessage={(convId, msgId) => socket.emit('reportDMMessage', { conversationId: convId, messageId: msgId })}
             />
 
-            {/* Floating DM Button - bottom right */}
-            {!isGuest && (
-                <button
-                    onClick={() => setShowDMCard(true)}
-                    className="fixed bottom-5 right-5 z-40 p-3.5 rounded-full shadow-lg transition-all hover:scale-110 bg-gradient-to-r from-blue-500 to-purple-500 text-white"
-                    title="Direct Messages"
-                    aria-label="Open direct messages"
-                >
-                    <MessageCircle className="w-6 h-6" />
-                    {dmUnreadTotal > 0 && (
-                        <span className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white text-xs font-bold rounded-full flex items-center justify-center">
-                            {dmUnreadTotal > 99 ? '99+' : dmUnreadTotal}
-                        </span>
-                    )}
-                </button>
-            )}
         </>
     );
 }

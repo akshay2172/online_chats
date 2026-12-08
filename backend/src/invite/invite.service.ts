@@ -57,7 +57,9 @@ export class InviteService {
     createdBy: string,
     duration: InviteDuration,
     maxUses?: number,
-    description?: string
+    description?: string,
+    hasElevatedPermission = false,
+    invitedUsername?: string,
   ): Promise<InviteDocument> {
     if (!['24h', '7d', '30d'].includes(duration)) {
       throw new Error('Invalid invite duration');
@@ -76,7 +78,7 @@ export class InviteService {
 
     // Verify user has permission
     const canCreate = await this.canCreateInvite(roomName, createdBy);
-    if (!canCreate) {
+    if (!canCreate && !hasElevatedPermission) {
       throw new Error('Only room owner and moderators can create invites');
     }
 
@@ -99,6 +101,7 @@ export class InviteService {
       expiresAt: this.calculateExpiryDate(duration),
       maxUses,
       description,
+      invitedUsername,
       isActive: true,
       currentUses: 0,
       usedBy: [],
@@ -144,6 +147,10 @@ export class InviteService {
     // Check if valid using the schema method
     if (!(invite as any).isValid()) {
       return { success: false, error: 'This invite has expired or is no longer valid' };
+    }
+
+    if (invite.invitedUsername && invite.invitedUsername !== username) {
+      return { success: false, error: 'This invite was issued to another user' };
     }
 
     // Check if user already used this invite
@@ -222,7 +229,7 @@ export class InviteService {
     }
     return await this.inviteModel
       .find({ roomName, isActive: true })
-      .select('-usedBy')
+      .select('-usedBy -invitedUsername')
       .sort({ createdAt: -1 })
       .exec();
   }

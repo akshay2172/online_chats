@@ -1,7 +1,7 @@
 // frontend/components/UserList.tsx - ENHANCED WITH THEME & RESPONSIVENESS
 import React, { useState } from 'react';
 import { Users, X, ChevronLeft, MessageCircle, Shield, Crown, UserCheck } from 'lucide-react';
-import { useDarkMode } from '../pages/_app';
+import { useDarkMode, useLanguageRegion } from '../pages/_app';
 
 interface User {
   name: string;
@@ -142,6 +142,7 @@ const UserList: React.FC<Props> = ({
   const [internalIsOpen, setInternalIsOpen] = useState(true);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const { darkMode } = useDarkMode();
+  const { t } = useLanguageRegion();
 
   // Use controlled or uncontrolled state
   const isOpen = controlledIsOpen !== undefined ? controlledIsOpen : internalIsOpen;
@@ -227,7 +228,7 @@ const UserList: React.FC<Props> = ({
                   className="text-xs"
                   style={{ color: user.name === currentUser ? 'rgba(255,255,255,0.8)' : 'var(--text-secondary)' }}
                 >
-                  {user.country || 'Unknown'}
+                  {user.country || t('Unknown')}
                 </span>
               </div>
               <div
@@ -454,7 +455,7 @@ const UserList: React.FC<Props> = ({
                       className="text-sm capitalize"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      {selectedUser.status || 'offline'}
+                      t(selectedUser.status || 'offline')
                     </span>
                     {selectedUser.role && selectedUser.role !== 'member' && (
                       <span
@@ -482,7 +483,7 @@ const UserList: React.FC<Props> = ({
               <div className="flex items-center space-x-2">
                 <span className="text-lg">{getCountryFlag(selectedUser.country)}</span>
                 <span style={{ color: 'var(--text-secondary)' }}>
-                  {selectedUser.country || 'Unknown location'}
+                  {selectedUser.country || t('Unknown location')}
                 </span>
               </div>
 
@@ -505,7 +506,7 @@ const UserList: React.FC<Props> = ({
                   }}
                 >
                   <MessageCircle className="w-4 h-4" />
-                  <span>Send Message</span>
+                  <span>{t('Send Message')}</span>
                 </button>
               )}
             </div>

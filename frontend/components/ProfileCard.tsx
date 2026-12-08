@@ -5,6 +5,26 @@ import {
     Camera, Loader2, UserPlus, MoreVertical, UserX, Ban, Bell, BellOff
 } from 'lucide-react';
 import socket from '../utils/socket';
+import { useLanguageRegion } from '../pages/_app';
+
+type ProfileReportReason =
+    | 'impersonation'
+    | 'offensive_content'
+    | 'harassment'
+    | 'scam'
+    | 'spam'
+    | 'inappropriate_profile'
+    | 'other';
+
+const PROFILE_REPORT_REASONS: Array<{ value: ProfileReportReason; label: string }> = [
+    { value: 'impersonation', label: 'Fake account or impersonation' },
+    { value: 'offensive_content', label: 'Offensive profile content' },
+    { value: 'harassment', label: 'Harassment' },
+    { value: 'scam', label: 'Scam or fraud' },
+    { value: 'spam', label: 'Spam' },
+    { value: 'inappropriate_profile', label: 'Inappropriate profile' },
+    { value: 'other', label: 'Other' },
+];
 
 export interface RoomModerationContext {
     roomName: string;
@@ -26,6 +46,7 @@ export interface RoomModerationContext {
 interface ProfileCardProps {
     username: string;
     isOwnProfile?: boolean;
+    isGuest?: boolean;
     onStartDM?: (username: string) => void;
     onSendFriendRequest?: (username: string) => void;
     onUpdateProfile?: (updates: any) => void;
@@ -35,7 +56,7 @@ interface ProfileCardProps {
     onBlockUser?: (username: string) => void;
     onUnblockUser?: (username: string) => void;
     onInviteToRoom?: (username: string) => void;
-    onReportProfile?: (username: string) => void;
+    onReportProfile?: (username: string, reason: ProfileReportReason, details?: string) => Promise<void>;
     roomModeration?: RoomModerationContext;
     fallbackData?: Partial<ProfileData>;
 }
@@ -51,17 +72,22 @@ interface ProfileData {
     gender?: string;
     status: string;
     lastSeen?: string;
+    canViewLastSeen?: boolean;
     globalRole?: string; // note optional
     role?: string; // room role (e.g., 'moderator' | 'owner' | 'member')
     createdAt: string;
     isFriend?: boolean;
     isBlocked?: boolean;
+    isFollowing?: boolean;
+    followersCount?: number;
+    followingCount?: number;
 }
 
 
 export default function ProfileCard({
-    username, isOwnProfile, onStartDM, onSendFriendRequest, onUpdateProfile, onAvatarUpload, onCoverUpload, onClose, onBlockUser, onUnblockUser, onInviteToRoom, onReportProfile, roomModeration, fallbackData
+    username, isOwnProfile, isGuest, onStartDM, onSendFriendRequest, onUpdateProfile, onAvatarUpload, onCoverUpload, onClose, onBlockUser, onUnblockUser, onInviteToRoom, onReportProfile, roomModeration, fallbackData
 }: ProfileCardProps) {
+    const { formatDate: formatLocalizedDate, t } = useLanguageRegion();
     const [profile, setProfile] = useState<ProfileData | null>(null);
     const [loading, setLoading] = useState(true);
 
@@ -77,13 +103,110 @@ export default function ProfileCard({
     const [previewCover, setPreviewCover] = useState<string | null>(null);
     const [showOptionsPopup, setShowOptionsPopup] = useState(false);
     const [profileBlocked, setProfileBlocked] = useState(false);
+    const [isFollowing, setIsFollowing] = useState(false);
+    const [followersCount, setFollowersCount] = useState(0);
+    const [followingCount, setFollowingCount] = useState(0);
+    const [followBusy, setFollowBusy] = useState(false);
+    const [followError, setFollowError] = useState('');
+    const [showReportModal, setShowReportModal] = useState(false);
+    const [reportReason, setReportReason] = useState<ProfileReportReason>('impersonation');
+    const [reportDetails, setReportDetails] = useState('');
+    const [reportBusy, setReportBusy] = useState(false);
+    const [reportError, setReportError] = useState('');
     const [isSaving, setIsSaving] = useState(false);
     const [showMuteDialog, setShowMuteDialog] = useState(false);
     const [muteDuration, setMuteDuration] = useState(5);
     const [muteReason, setMuteReason] = useState('');
+    const [emailVerified, setEmailVerified] = useState<boolean | null>(null);
+    const [verificationRequested, setVerificationRequested] = useState(false);
+    const [verificationCode, setVerificationCode] = useState('');
+    const [verificationBusy, setVerificationBusy] = useState(false);
+    const [verificationError, setVerificationError] = useState('');
+    const [verificationMessage, setVerificationMessage] = useState('');
+    const [verificationStatusError, setVerificationStatusError] = useState('');
+    const [verificationStatusAttempt, setVerificationStatusAttempt] = useState(0);
 
     const fileInputRef = useRef<HTMLInputElement>(null);
     const coverInputRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+        let isActive = true;
+        setVerificationStatusError('');
+        if (!isOwnProfile) {
+            setEmailVerified(null);
+            return;
+        }
+
+        const apiUrl = (
+            process.env.NEXT_PUBLIC_API_URL ||
+            process.env.NEXT_PUBLIC_SOCKET_URL ||
+            'http://localhost:3001'
+        ).replace(/\/+$/, '');
+        const token = localStorage.getItem('accessToken');
+
+        fetch(`${apiUrl}/api/auth/email-verification/status`, {
+            credentials: 'include',
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+            cache: 'no-store',
+        })
+            .then(async response => {
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.message || 'Could not check email verification status.');
+                if (!isActive) return;
+                setEmailVerified(Boolean(data.isVerified));
+                if (data.isVerified) localStorage.setItem('isVerified', 'true');
+            })
+            .catch(error => {
+                if (isActive) {
+                    setVerificationStatusError(error instanceof Error ? error.message : 'Could not check email verification status.');
+                }
+            });
+
+        return () => {
+            isActive = false;
+        };
+    }, [isOwnProfile, username, verificationStatusAttempt]);
+
+    const submitEmailVerification = async (action: 'send-otp' | 'resend-otp' | 'verify-otp') => {
+        setVerificationBusy(true);
+        setVerificationError('');
+        setVerificationMessage('');
+
+        try {
+            const apiUrl = (
+                process.env.NEXT_PUBLIC_API_URL ||
+                process.env.NEXT_PUBLIC_SOCKET_URL ||
+                'http://localhost:3001'
+            ).replace(/\/+$/, '');
+            const token = localStorage.getItem('accessToken');
+            const response = await fetch(`${apiUrl}/api/auth/email-verification/${action}`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                ...(action === 'verify-otp' ? { body: JSON.stringify({ otp: verificationCode }) } : {}),
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || 'Email verification request failed.');
+
+            if (action === 'verify-otp') {
+                setEmailVerified(true);
+                setVerificationRequested(false);
+                setVerificationCode('');
+                localStorage.setItem('isVerified', 'true');
+                setVerificationMessage('Your email has been verified.');
+            } else {
+                setVerificationRequested(true);
+                setVerificationMessage(data.message || 'A verification code has been sent to your email.');
+            }
+        } catch (error) {
+            setVerificationError(error instanceof Error ? error.message : 'Email verification request failed.');
+        } finally {
+            setVerificationBusy(false);
+        }
+    };
 
     // Fetch profile from backend
     useEffect(() => {
@@ -144,6 +267,30 @@ export default function ProfileCard({
         if (displayProfile) setProfileBlocked(!!displayProfile.isBlocked);
     }, [displayProfile?.isBlocked]);
 
+    useEffect(() => {
+        setIsFollowing(!!displayProfile?.isFollowing);
+        setFollowersCount(displayProfile?.followersCount || 0);
+        setFollowingCount(displayProfile?.followingCount || 0);
+    }, [displayProfile?.username, displayProfile?.isFollowing, displayProfile?.followersCount, displayProfile?.followingCount]);
+
+    useEffect(() => {
+        const handleFollowChange = (event: Event) => {
+            const detail = (event as CustomEvent<{
+                username: string;
+                isFollowing: boolean;
+                followersCount: number;
+                followingCount: number;
+            }>).detail;
+            if (!detail || detail.username !== username) return;
+            setIsFollowing(detail.isFollowing);
+            setFollowersCount(detail.followersCount);
+            setFollowingCount(detail.followingCount);
+            setProfile(current => current ? { ...current, ...detail } : current);
+        };
+        window.addEventListener('followListChanged', handleFollowChange);
+        return () => window.removeEventListener('followListChanged', handleFollowChange);
+    }, [username]);
+
     // Loading state
     if (loading) {
         return (
@@ -157,27 +304,27 @@ export default function ProfileCard({
         return (
             <div className="text-center py-12">
                 <User className="w-16 h-16 mx-auto mb-3 opacity-30" style={{ color: 'var(--text-muted)' }} />
-                <p className="text-base" style={{ color: 'var(--text-muted)' }}>User not found</p>
+                <p className="text-base" style={{ color: 'var(--text-muted)' }}>{t('User not found')}</p>
             </div>
         );
     }
 
     // ─── Helpers ──────────────────────────────────────────────
     const formatDate = (dateStr: string) => {
-        if (!dateStr) return 'Unknown';
-        return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+        if (!dateStr) return t('Unknown');
+        return formatLocalizedDate(dateStr);
     };
 
     const formatLastSeen = (dateStr?: string) => {
-        if (!dateStr) return 'Unknown';
+        if (!dateStr) return t('Unknown');
         const diffMs = Date.now() - new Date(dateStr).getTime();
         const diffMins = Math.floor(diffMs / 60000);
-        if (diffMins < 1) return 'Just now';
-        if (diffMins < 60) return `${diffMins}m ago`;
+        if (diffMins < 1) return t('Just now');
+        if (diffMins < 60) return `${diffMins} ${t('minutes ago')}`;
         const diffHrs = Math.floor(diffMins / 60);
-        if (diffHrs < 24) return `${diffHrs}h ago`;
+        if (diffHrs < 24) return `${diffHrs} ${t('hours ago')}`;
         const diffDays = Math.floor(diffHrs / 24);
-        if (diffDays < 7) return `${diffDays}d ago`;
+        if (diffDays < 7) return `${diffDays} ${t('days ago')}`;
         return formatDate(dateStr);
     };
 
@@ -219,14 +366,14 @@ export default function ProfileCard({
     );
 
     const roleBadge: Record<string, { label: string; color: string }> = {
-        admin: { label: 'Admin', color: '#ef4444' },
-        global_mod: { label: 'Moderator', color: '#a855f7' },
-        user: { label: 'Member', color: '#3b82f6' },
+        admin: { label: t('Admin'), color: '#ef4444' },
+        global_mod: { label: t('Moderator'), color: '#a855f7' },
+        user: { label: t('Member'), color: '#3b82f6' },
     };
     const badge = roleBadge[displayProfile.globalRole] || { label: displayProfile.globalRole, color: '#6b7280' };
 
-    const genderLabel: Record<string, string> = { male: '♂ Male', female: '♀ Female', other: '⚧ Other' };
-    const gDisplay = genderLabel[displayProfile.gender || 'other'] || displayProfile.gender || 'Not specified';
+    const genderLabel: Record<string, string> = { male: `♂ ${t('Male')}`, female: `♀ ${t('Female')}`, other: `⚧ ${t('Other')}` };
+    const gDisplay = genderLabel[displayProfile.gender || 'other'] || displayProfile.gender || t('Not specified');
 
     // ─── Actions ──────────────────────────────────────────────
     const handleSave = () => {
@@ -277,6 +424,56 @@ export default function ProfileCard({
         }, 8000);
     };
 
+    const handleToggleFollow = async () => {
+        if (isGuest || followBusy) return;
+        setFollowBusy(true);
+        setFollowError('');
+        try {
+            const apiUrl = (
+                process.env.NEXT_PUBLIC_API_URL ||
+                process.env.NEXT_PUBLIC_SOCKET_URL ||
+                'http://localhost:3001'
+            ).replace(/\/+$/, '');
+            const token = localStorage.getItem('accessToken');
+            const response = await fetch(`${apiUrl}/api/follow/${encodeURIComponent(displayProfile.username)}`, {
+                method: isFollowing ? 'DELETE' : 'POST',
+                credentials: 'include',
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || 'Could not update follow status.');
+            const updated = {
+                username: displayProfile.username,
+                isFollowing: data.isFollowing,
+                followersCount: data.followersCount,
+                followingCount: data.followingCount,
+            };
+            setIsFollowing(updated.isFollowing);
+            setFollowersCount(updated.followersCount);
+            setFollowingCount(updated.followingCount);
+            setProfile(current => current ? { ...current, ...updated } : current);
+            window.dispatchEvent(new CustomEvent('followListChanged', { detail: updated }));
+        } catch (error) {
+            setFollowError(error instanceof Error ? error.message : 'Could not update follow status.');
+        } finally {
+            setFollowBusy(false);
+        }
+    };
+
+    const submitProfileReport = async () => {
+        if (!onReportProfile || reportBusy) return;
+        setReportBusy(true);
+        setReportError('');
+        try {
+            await onReportProfile(displayProfile.username, reportReason, reportDetails.trim() || undefined);
+            setShowReportModal(false);
+            setReportDetails('');
+        } catch (error) {
+            setReportError(error instanceof Error ? error.message : 'Could not submit the report.');
+        } finally {
+            setReportBusy(false);
+        }
+    };
 
     const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -357,7 +554,7 @@ export default function ProfileCard({
                             style={{ backgroundColor: 'rgba(0,0,0,0.4)', backdropFilter: 'blur(8px)' }}
                         >
                             <Edit className="w-3.5 h-3.5" />
-                            Edit Profile
+                            {t('Edit Profile')}
                         </button>
                         <div
                             className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer z-10"
@@ -452,22 +649,45 @@ export default function ProfileCard({
                                         backgroundColor: 'transparent'
                                     }}
                                 >
-                                    {profileBlocked ? '✓ Unblock User' : '⛔ Block User'}
+                                    {profileBlocked ? `✓ ${t('Unblock User')}` : `⛔ ${t('Block User')}`}
                                 </button>
+                                {!isGuest && (
                                 <button
                                     onClick={() => { setShowOptionsPopup(false); if (onInviteToRoom) onInviteToRoom(displayProfile.username); }}
-                                    className="w-full text-left px-4 py-2.5 text-sm transition-colors hover-bg-secondary"
+                                    className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm transition-colors hover-bg-secondary"
                                     style={{ color: 'var(--text-primary)', backgroundColor: 'transparent' }}
                                 >
-                                    Invite to Room
+                                    {displayProfile.avatar ? (
+                                        <img src={displayProfile.avatar} alt="" className="h-6 w-6 rounded-full object-cover" />
+                                    ) : (
+                                        <span className="flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-semibold text-white" style={{ backgroundColor: 'var(--accent-color)' }}>
+                                            {displayProfile.displayName.charAt(0).toUpperCase()}
+                                        </span>
+                                    )}
+                                    {t('Invite to Room')}
                                 </button>
-                                <button
-                                    onClick={() => { setShowOptionsPopup(false); if (onReportProfile) onReportProfile(displayProfile.username); }}
-                                    className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary"
-                                    style={{ color: '#ef4444', backgroundColor: 'transparent' }}
-                                >
-                                    Report Profile
-                                </button>
+                                )}
+                                {!isGuest && onReportProfile && (
+                                    <button
+                                        onClick={() => {
+                                            setShowOptionsPopup(false);
+                                            setReportReason('impersonation');
+                                            setReportError('');
+                                            setShowReportModal(true);
+                                        }}
+                                        className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm font-medium transition-colors hover-bg-secondary"
+                                        style={{ color: '#ef4444', backgroundColor: 'transparent' }}
+                                    >
+                                        {displayProfile.avatar ? (
+                                            <img src={displayProfile.avatar} alt="" className="h-6 w-6 rounded-full object-cover" />
+                                        ) : (
+                                            <span className="flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-semibold text-white" style={{ backgroundColor: 'var(--accent-color)' }}>
+                                                {displayProfile.displayName.charAt(0).toUpperCase()}
+                                            </span>
+                                        )}
+                                        {t('Report Profile')}
+                                    </button>
+                                )}
                                 {roomModeration && canModerateTarget && (
                                     <>
                                         <div className="my-1 border-t" style={{ borderColor: 'var(--border-color)' }} />
@@ -480,7 +700,7 @@ export default function ProfileCard({
                                                 className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-orange-600"
                                             >
                                                 <UserX className="w-4 h-4" />
-                                                Kick from room
+                                                {t('Kick from room')}
                                             </button>
                                         )}
                                         {(roomModeration.onBanUser || roomModeration.onUnbanUser) && (
@@ -496,7 +716,7 @@ export default function ProfileCard({
                                                 className={`w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 ${isRoomBanned ? 'text-green-600' : 'text-red-600'}`}
                                             >
                                                 <Ban className="w-4 h-4" />
-                                                {isRoomBanned ? 'Unban from room' : 'Ban from room'}
+                                                {isRoomBanned ? t('Unban from room') : t('Ban from room')}
                                             </button>
                                         )}
                                         {(roomModeration.currentUserGlobalRole === 'admin'
@@ -510,7 +730,7 @@ export default function ProfileCard({
                                                 className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-red-800"
                                             >
                                                 <Ban className="w-4 h-4" />
-                                                Platform ban
+                                                {t('Platform ban')}
                                             </button>
                                         )}
                                         {canPromoteTarget && roomModeration.onPromoteUser && (
@@ -524,7 +744,7 @@ export default function ProfileCard({
                                                         className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-red-700"
                                                     >
                                                         <Shield className="w-4 h-4" />
-                                                        Remove Admin
+                                                        {t('Remove Admin')}
                                                     </button>
                                                 )}
                                                 {moderationTarget?.globalRole !== 'admin' && roomModeration.currentUserGlobalRole === 'owner' && (
@@ -536,7 +756,7 @@ export default function ProfileCard({
                                                         className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-purple-600"
                                                     >
                                                         <Shield className="w-4 h-4" />
-                                                        Promote to Admin
+                                                        {t('Promote to Admin')}
                                                     </button>
                                                 )}
                                                 {moderationTarget?.role !== 'moderator' && moderationTarget?.role !== 'owner' && (
@@ -548,7 +768,7 @@ export default function ProfileCard({
                                                         className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-blue-600"
                                                     >
                                                         <UserCheck className="w-4 h-4" />
-                                                        Promote to Mod
+                                                        {t('Promote to Mod')}
                                                     </button>
                                                 )}
                                                 {moderationTarget?.role === 'moderator' && (
@@ -561,7 +781,7 @@ export default function ProfileCard({
                                                         style={{ color: 'var(--text-secondary)' }}
                                                     >
                                                         <UserX className="w-4 h-4" />
-                                                        Remove Mod Status
+                                                        {t('Remove Mod Status')}
                                                     </button>
                                                 )}
                                             </>
@@ -576,7 +796,7 @@ export default function ProfileCard({
                                                     className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-green-600"
                                                 >
                                                     <Bell className="w-4 h-4" />
-                                                    Unmute from room
+                                                    {t('Unmute from room')}
                                                 </button>
                                             ) : (
                                                 <button
@@ -589,7 +809,7 @@ export default function ProfileCard({
                                                     className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-orange-600"
                                                 >
                                                     <BellOff className="w-4 h-4" />
-                                                    Mute in room
+                                                    {t('Mute in room')}
                                                 </button>
                                             )
                                         )}
@@ -611,7 +831,7 @@ export default function ProfileCard({
                             style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }}
                         >
                             <Edit className="w-4 h-4" />
-                            Edit Profile
+                            {t('Edit Profile')}
                         </button>
                     )
                 ) : (
@@ -623,7 +843,7 @@ export default function ProfileCard({
                                 style={{ background: 'linear-gradient(135deg, #667eea, #764ba2)' }}
                             >
                                 <MessageCircle className="w-4 h-4" />
-                                Message
+                                {t('Message')}
                             </button>
                         )}
                         {!displayProfile.isFriend && onSendFriendRequest && (
@@ -633,23 +853,110 @@ export default function ProfileCard({
                                 style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }}
                             >
                                 <UserPlus className="w-4 h-4" />
-                                Add Friend
+                                {t('Add Friend')}
+                            </button>
+                        )}
+                        {!isGuest && displayProfile.username !== roomModeration?.currentUser && (
+                            <button
+                                type="button"
+                                disabled={followBusy}
+                                onClick={() => void handleToggleFollow()}
+                                className="flex flex-1 items-center justify-center gap-2 rounded-lg border py-2.5 text-sm font-semibold transition-all hover:opacity-90 disabled:opacity-50"
+                                style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', borderColor: 'var(--border-color)' }}
+                            >
+                                {followBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
+                                {t(isFollowing ? 'Unfollow' : 'Follow')}
                             </button>
                         )}
                     </div>
                 )}
+                {followError && <p role="alert" className="mt-2 text-xs text-red-500">{followError}</p>}
             </div>
 
             {/* ── Divider ────────────────────────────────────────── */}
             <div className="mx-5 my-4" style={{ borderTop: '1px solid var(--border-color)' }} />
 
+            {isOwnProfile && emailVerified === false && (
+                <div className="mx-5 mb-4 rounded-lg border p-4" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}>
+                    <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Verify your email')}</p>
+                    <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                        {t('Verify your email to unlock all account features.')}
+                    </p>
+                    {verificationRequested && (
+                        <input
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            maxLength={6}
+                            value={verificationCode}
+                            onChange={event => setVerificationCode(event.target.value.replace(/\D/g, ''))}
+                            placeholder={t('6-digit code')}
+                            aria-label={t('Email verification code')}
+                            className="mt-3 w-full rounded-lg border p-2 text-sm"
+                            style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+                        />
+                    )}
+                    {verificationError && <p role="alert" className="mt-2 text-xs text-red-500">{verificationError}</p>}
+                    {verificationMessage && <p role="status" className="mt-2 text-xs text-green-600">{verificationMessage}</p>}
+                    <div className="mt-3 flex gap-2">
+                        {!verificationRequested ? (
+                            <button
+                                type="button"
+                                disabled={verificationBusy}
+                                onClick={() => void submitEmailVerification('send-otp')}
+                                className="rounded-lg px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                                style={{ backgroundColor: 'var(--accent-color)' }}
+                            >
+                                {verificationBusy ? t('Sending...') : t('Send verification code')}
+                            </button>
+                        ) : (
+                            <>
+                                <button
+                                    type="button"
+                                    disabled={verificationBusy || verificationCode.length !== 6}
+                                    onClick={() => void submitEmailVerification('verify-otp')}
+                                    className="rounded-lg px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                                    style={{ backgroundColor: 'var(--accent-color)' }}
+                                >
+                                    {verificationBusy ? t('Verifying...') : t('Verify email')}
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={verificationBusy}
+                                    onClick={() => void submitEmailVerification('resend-otp')}
+                                    className="rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-50"
+                                    style={{ backgroundColor: 'var(--bg-primary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }}
+                                >
+                                    {t('Resend code')}
+                                </button>
+                            </>
+                        )}
+                    </div>
+                </div>
+            )}
+            {isOwnProfile && emailVerified === true && (
+                <p className="mx-5 mb-4 text-xs font-medium text-green-600">{t('Email verified')}</p>
+            )}
+            {isOwnProfile && emailVerified === null && verificationStatusError && (
+                <div role="alert" className="mx-5 mb-4 text-xs text-red-500">
+                    <p>{verificationStatusError}</p>
+                    <button
+                        type="button"
+                        onClick={() => setVerificationStatusAttempt(attempt => attempt + 1)}
+                        className="mt-1 underline"
+                    >
+                        {t('Retry')}
+                    </button>
+                </div>
+            )}
+
             {/* ── Edit Form / Bio ─────────────────────────────────── */}
             <div className="px-5">
                 {isEditing ? (
                     <div className="space-y-3 pb-4">
-                        <p className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>Edit Your Profile</p>
+                        <p className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>{t('Edit Your Profile')}</p>
 
-                        <EditField label="Display Name">
+                        <EditField label={t('Display Name')}>
                             <input
                                 type="text" value={editDisplayName}
                                 onChange={e => setEditDisplayName(e.target.value)}
@@ -658,33 +965,33 @@ export default function ProfileCard({
                             />
                         </EditField>
 
-                        <EditField label="Bio">
+                        <EditField label={t('Bio')}>
                             <textarea
                                 value={editBio} onChange={e => setEditBio(e.target.value)}
-                                rows={3} placeholder="Tell us about yourself..."
+                                rows={3} placeholder={t('Tell us about yourself...')}
                                 className="w-full p-2.5 rounded-lg border outline-none focus:ring-2 focus:ring-indigo-500 text-sm resize-none transition-all"
                                 style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
                             />
                         </EditField>
 
-                        <EditField label="Status">
+                        <EditField label={t('Status')}>
                             <select
                                 value={editStatus} onChange={e => setEditStatus(e.target.value)}
                                 className="w-full p-2.5 rounded-lg border outline-none focus:ring-2 focus:ring-indigo-500 text-sm transition-all"
                                 style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
                             >
-                                <option value="online">🟢 Online</option>
-                                <option value="away">🟡 Away</option>
-                                <option value="busy">🔴 Busy</option>
-                                <option value="offline">⚫ Offline</option>
+                                <option value="online">🟢 {t('Online')}</option>
+                                <option value="away">🟡 {t('Away')}</option>
+                                <option value="busy">🔴 {t('Busy')}</option>
+                                <option value="offline">⚫ {t('Offline')}</option>
                             </select>
                         </EditField>
 
-                        <EditField label="Age">
+                        <EditField label={t('Age')}>
                             <input
                                 type="number" value={editAge}
                                 onChange={e => setEditAge(e.target.value === '' ? '' : Number(e.target.value))}
-                                min={13} max={120} placeholder="Your age"
+                                min={13} max={120} placeholder={t('Your age')}
                                 className="w-full p-2.5 rounded-lg border outline-none focus:ring-2 focus:ring-indigo-500 text-sm transition-all"
                                 style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
                             />
@@ -698,7 +1005,7 @@ export default function ProfileCard({
                                 style={{ background: 'linear-gradient(135deg, #667eea, #764ba2)' }}
                             >
                                 {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                                {isSaving ? 'Saving...' : 'Save Changes'}
+                                {isSaving ? t('Saving...') : t('Save Changes')}
                             </button>
                             <button
                                 onClick={() => setIsEditing(false)}
@@ -706,7 +1013,7 @@ export default function ProfileCard({
                                 className="flex-1 py-2.5 rounded-lg flex items-center justify-center gap-1.5 text-sm font-semibold transition-all hover:opacity-90 disabled:opacity-50"
                                 style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }}
                             >
-                                <X className="w-4 h-4" /> Cancel
+                                <X className="w-4 h-4" /> {t('Cancel')}
                             </button>
                         </div>
 
@@ -714,7 +1021,7 @@ export default function ProfileCard({
                 ) : (
                     displayProfile.bio ? (
                         <div className="pb-2">
-                            <p className="text-xs font-bold uppercase tracking-wider mb-2" style={{ color: 'var(--text-muted)' }}>Bio</p>
+                            <p className="text-xs font-bold uppercase tracking-wider mb-2" style={{ color: 'var(--text-muted)' }}>{t('Bio')}</p>
                             <p className="text-sm leading-relaxed" style={{ color: 'var(--text-primary)' }}>
                                 {displayProfile.bio}
                             </p>
@@ -726,20 +1033,24 @@ export default function ProfileCard({
             {/* ── Info Fields ──────────────────────────────────────── */}
             {!isEditing && (
                 <div className="px-5 pb-5">
-                    <p className="text-xs font-bold uppercase tracking-wider mb-2" style={{ color: 'var(--text-muted)' }}>Details</p>
+                    <p className="text-xs font-bold uppercase tracking-wider mb-2" style={{ color: 'var(--text-muted)' }}>{t('Details')}</p>
                     <div className="space-y-0.5">
-                        <InfoRow icon={<User className="w-4 h-4" />} label="Username" value={`@${displayProfile.username}`} />
-                        <InfoRow icon={<UserCheck className="w-4 h-4" />} label="Display Name" value={displayProfile.displayName} />
+                        <InfoRow icon={<User className="w-4 h-4" />} label={t('Username')} value={`@${displayProfile.username}`} />
+                        <InfoRow icon={<UserCheck className="w-4 h-4" />} label={t('Display Name')} value={displayProfile.displayName} />
                         {/* Show both global role and room role (if present) */}
-                        <InfoRow icon={<Shield className="w-4 h-4" />} label="Role" value={
+                        <InfoRow icon={<Shield className="w-4 h-4" />} label={t('Role')} value={
                           displayProfile.role ? `${displayProfile.role}${displayProfile.globalRole ? ` • ${displayProfile.globalRole}` : ''}` : (displayProfile.globalRole || 'user')
                         } />
-                        <InfoRow icon={<Cake className="w-4 h-4" />} label="Age" value={displayProfile.age ? `${displayProfile.age} years` : 'Not set'} />
-                        <InfoRow icon={<Globe className="w-4 h-4" />} label="Gender" value={gDisplay} />
-                        <InfoRow icon={<MapPin className="w-4 h-4" />} label="Country" value={displayProfile.country || 'Not set'} />
-                        <InfoRow icon={<Calendar className="w-4 h-4" />} label="Joined" value={formatDate(displayProfile.createdAt)} />
-                        <InfoRow icon={<Clock className="w-4 h-4" />} label="Last Seen" value={displayProfile.status === 'online' ? 'Now' : formatLastSeen(displayProfile.lastSeen)} />
-                        <InfoRow icon={<UsersIcon className="w-4 h-4" />} label="Friends" value="Coming soon" muted />
+                        <InfoRow icon={<Cake className="w-4 h-4" />} label={t('Age')} value={displayProfile.age ? `${displayProfile.age} ${t('years')}` : t('Not set')} />
+                        <InfoRow icon={<Globe className="w-4 h-4" />} label={t('Gender')} value={gDisplay} />
+                        <InfoRow icon={<MapPin className="w-4 h-4" />} label={t('Country')} value={displayProfile.country || t('Not set')} />
+                        <InfoRow icon={<Calendar className="w-4 h-4" />} label={t('Joined')} value={formatDate(displayProfile.createdAt)} />
+                        <InfoRow icon={<UsersIcon className="w-4 h-4" />} label={t('Followers')} value={String(followersCount)} />
+                        <InfoRow icon={<UserPlus className="w-4 h-4" />} label={t('Following')} value={String(followingCount)} />
+                        {displayProfile.canViewLastSeen !== false && (
+                            <InfoRow icon={<Clock className="w-4 h-4" />} label={t('Last Seen')} value={displayProfile.status === 'online' ? t('Now') : formatLastSeen(displayProfile.lastSeen)} />
+                        )}
+                        <InfoRow icon={<UsersIcon className="w-4 h-4" />} label={t('Friends')} value={t('Coming soon')} muted />
                     </div>
                 </div>
             )}
@@ -758,13 +1069,13 @@ export default function ProfileCard({
                         onClick={event => event.stopPropagation()}
                     >
                         <h3 id="profile-mute-user-title" className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
-                            Mute {displayProfile.username}
+                            {t('Mute')} {displayProfile.username}
                         </h3>
                         <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-                            They can continue viewing the room but cannot send messages while muted.
+                            {t('They can continue viewing the room but cannot send messages while muted.')}
                         </p>
                         <label className="mt-4 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-                            Duration
+                            {t('Duration')}
                             <select
                                 value={muteDuration}
                                 onChange={event => setMuteDuration(Number(event.target.value))}
@@ -775,17 +1086,17 @@ export default function ProfileCard({
                                     color: 'var(--text-primary)',
                                 }}
                             >
-                                <option value={1}>1 minute</option>
-                                <option value={5}>5 minutes</option>
-                                <option value={10}>10 minutes</option>
-                                <option value={60}>1 hour</option>
-                                <option value={1440}>24 hours</option>
-                                <option value={10080}>7 days</option>
-                                <option value={0}>Until manually unmuted</option>
+                                <option value={1}>1 {t('minute')}</option>
+                                <option value={5}>5 {t('minutes')}</option>
+                                <option value={10}>10 {t('minutes')}</option>
+                                <option value={60}>1 {t('hour')}</option>
+                                <option value={1440}>24 {t('hours')}</option>
+                                <option value={10080}>7 {t('days')}</option>
+                                <option value={0}>{t('Until manually unmuted')}</option>
                             </select>
                         </label>
                         <label className="mt-3 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-                            Reason
+                            {t('Reason')}
                             <textarea
                                 value={muteReason}
                                 onChange={event => setMuteReason(event.target.value)}
@@ -797,7 +1108,7 @@ export default function ProfileCard({
                                     borderColor: 'var(--border-color)',
                                     color: 'var(--text-primary)',
                                 }}
-                                placeholder="Reason for the mute"
+                                placeholder={t('Reason for the mute')}
                             />
                         </label>
                         <div className="mt-4 flex gap-2">
@@ -810,14 +1121,92 @@ export default function ProfileCard({
                                 disabled={!muteReason.trim()}
                                 className="flex-1 rounded-lg bg-orange-600 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
                             >
-                                Mute user
+                                {t('Mute user')}
                             </button>
                             <button
                                 onClick={() => setShowMuteDialog(false)}
                                 className="flex-1 rounded-lg py-2 text-sm"
                                 style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}
                             >
-                                Cancel
+                                {t('Cancel')}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {showReportModal && (
+                <div
+                    className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4"
+                    onClick={() => { if (!reportBusy) setShowReportModal(false); }}
+                >
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="profile-report-title"
+                        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border p-5 shadow-2xl"
+                        style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}
+                        onClick={event => event.stopPropagation()}
+                    >
+                        <div className="flex items-center gap-3">
+                            {displayProfile.avatar ? (
+                                <img src={displayProfile.avatar} alt="" className="h-12 w-12 rounded-full object-cover" />
+                            ) : (
+                                <span className="flex h-12 w-12 items-center justify-center rounded-full bg-indigo-600 text-lg font-bold text-white">
+                                    {displayProfile.displayName.charAt(0).toUpperCase()}
+                                </span>
+                            )}
+                            <div>
+                                <h3 id="profile-report-title" className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Report Profile')}</h3>
+                                <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
+                                    {displayProfile.displayName} · @{displayProfile.username}
+                                </p>
+                            </div>
+                        </div>
+                        <p className="mt-4 text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{t('Why are you reporting this profile?')}</p>
+                        <div className="mt-2 space-y-2">
+                            {PROFILE_REPORT_REASONS.map(reason => (
+                                <label key={reason.value} className="flex cursor-pointer items-center gap-2 rounded-lg border p-2.5 text-sm" style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
+                                    <input
+                                        type="radio"
+                                        name="profile-report-reason"
+                                        value={reason.value}
+                                        checked={reportReason === reason.value}
+                                        onChange={() => setReportReason(reason.value)}
+                                    />
+                                    {t(reason.label)}
+                                </label>
+                            ))}
+                        </div>
+                        <label className="mt-4 block text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+                            {t('Additional details (optional)')}
+                            <textarea
+                                value={reportDetails}
+                                onChange={event => setReportDetails(event.target.value)}
+                                maxLength={2000}
+                                rows={4}
+                                className="mt-1 w-full resize-y rounded-lg border p-3 text-sm"
+                                style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+                                placeholder={t('Tell moderators what happened.')}
+                            />
+                        </label>
+                        {reportError && <p role="alert" className="mt-3 text-sm text-red-500">{reportError}</p>}
+                        <div className="mt-4 flex gap-2">
+                            <button
+                                type="button"
+                                disabled={reportBusy}
+                                onClick={() => void submitProfileReport()}
+                                className="flex-1 rounded-lg bg-red-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+                            >
+                                {reportBusy ? t('Submitting...') : t('Submit report')}
+                            </button>
+                            <button
+                                type="button"
+                                disabled={reportBusy}
+                                onClick={() => setShowReportModal(false)}
+                                className="flex-1 rounded-lg border py-2.5 text-sm font-semibold disabled:opacity-50"
+                                style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+                            >
+                                {t('Cancel')}
                             </button>
                         </div>
                     </div>

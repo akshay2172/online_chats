@@ -1,0 +1,88 @@
+import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
+import { Document, Schema as MongooseSchema, Types } from 'mongoose';
+import { User } from './user.schema';
+
+export type ProfileReportDocument = ProfileReport & Document;
+
+export type ProfileReportReason =
+  | 'impersonation'
+  | 'offensive_content'
+  | 'harassment'
+  | 'scam'
+  | 'spam'
+  | 'inappropriate_profile'
+  | 'other';
+
+export type ProfileReportStatus =
+  | 'pending'
+  | 'under_review'
+  | 'resolved'
+  | 'dismissed';
+
+export type ProfileReportAction = 'warn' | 'suspend' | 'ban' | 'dismiss';
+
+@Schema({ timestamps: true })
+export class ProfileReport {
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: User.name, required: true, index: true })
+  reportedUserId: Types.ObjectId;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: User.name, required: true })
+  reporterUserId: Types.ObjectId;
+
+  @Prop({ required: true, maxlength: 30 })
+  reportedUsername: string;
+
+  @Prop({ required: true, maxlength: 30 })
+  reporterUsername: string;
+
+  @Prop({
+    required: true,
+    enum: [
+      'impersonation',
+      'offensive_content',
+      'harassment',
+      'scam',
+      'spam',
+      'inappropriate_profile',
+      'other',
+    ],
+  })
+  reason: ProfileReportReason;
+
+  @Prop({ type: String, maxlength: 2000 })
+  details?: string;
+
+  @Prop({
+    type: String,
+    enum: ['pending', 'under_review', 'resolved', 'dismissed'],
+    default: 'pending',
+    index: true,
+  })
+  status: ProfileReportStatus;
+
+  @Prop({ type: String, maxlength: 30 })
+  assignedModerator?: string;
+
+  @Prop({ type: String, enum: ['warn', 'suspend', 'ban', 'dismiss'] })
+  resolutionAction?: ProfileReportAction;
+
+  @Prop({ type: String, maxlength: 1000 })
+  resolutionNote?: string;
+
+  @Prop({ type: String, maxlength: 30 })
+  resolvedBy?: string;
+
+  @Prop({ type: Date })
+  resolvedAt?: Date;
+
+  @Prop({ type: Date })
+  suspensionExpiresAt?: Date;
+
+  @Prop({ type: Boolean, default: true })
+  notifyReporter: boolean;
+}
+
+export const ProfileReportSchema = SchemaFactory.createForClass(ProfileReport);
+
+ProfileReportSchema.index({ status: 1, createdAt: -1 });
+ProfileReportSchema.index({ reportedUserId: 1, createdAt: -1 });

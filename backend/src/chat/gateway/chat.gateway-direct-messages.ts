@@ -18,6 +18,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
   ) {
     const username = client.data.user?.username;
     if (!username) return;
+    if (!(await this.chatService.canReceiveDirectMessage(username, data.receiverUsername))) return;
 
     const receiverSockets = await this.chatService.getUserSocketIds(data.receiverUsername);
     for (const socketId of receiverSockets) {
@@ -66,7 +67,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
             username: targetUser.username,
             avatar: targetUser.avatar,
             displayName: targetUser.displayName,
-            status: targetUser.status || 'offline',
+            status: this.chatService.getVisibleStatus(targetUser),
           }
         });
         return;
@@ -82,8 +83,23 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
             username: targetUser.username,
             avatar: targetUser.avatar,
             displayName: targetUser.displayName,
-            status: targetUser.status || 'offline',
+            status: this.chatService.getVisibleStatus(targetUser),
           }
+        });
+        return;
+      }
+
+      if (!(await this.chatService.canReceiveDirectMessage(username, data.targetUsername))) {
+        client.emit('dmBlocked', {
+          targetUsername: data.targetUsername,
+          direction: 'privacy',
+          message: 'This user is not accepting direct messages based on their privacy settings.',
+          targetUser: {
+            username: targetUser.username,
+            avatar: targetUser.avatar,
+            displayName: targetUser.displayName,
+            status: this.chatService.getVisibleStatus(targetUser),
+          },
         });
         return;
       }
@@ -99,7 +115,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         otherUser: {
           username: targetUser.username,
           avatar: targetUser.avatar,
-          status: targetUser.status || 'offline',
+          status: this.chatService.getVisibleStatus(targetUser),
           displayName: targetUser.displayName,
           bio: targetUser.bio,
         },
@@ -147,6 +163,14 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
           message: 'This user has blocked you.',
         });
         client.emit('error', { message: 'You cannot message this user.' });
+        return;
+      }
+      if (!(await this.chatService.canReceiveDirectMessage(username, data.receiver))) {
+        client.emit('dmBlocked', {
+          targetUsername: data.receiver,
+          direction: 'privacy',
+          message: 'This user is not accepting direct messages based on their privacy settings.',
+        });
         return;
       }
 
@@ -215,12 +239,6 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         });
       }
 
-      // Add DM notification
-      await this.notificationService.createDMReceivedNotification(
-        data.receiver,
-        username,
-        data.conversationId
-      );
     } catch (error) {
       SecurityLogger.logError(error, { event: 'sendDMMessage', user: client.data.user?.username });
       client.emit('error', { message: 'Failed to send DM.' });
@@ -498,6 +516,14 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         client.emit('error', { message: 'Authentication required.' });
         return;
       }
+      if (!(await this.chatService.canReceiveDirectMessage(username, data.receiver))) {
+        client.emit('dmBlocked', {
+          targetUsername: data.receiver,
+          direction: 'privacy',
+          message: 'This user is not accepting direct messages based on their privacy settings.',
+        });
+        return;
+      }
 
       const dmMessage = await this.chatService.sendDMMessage(
         data.conversationId, username, data.receiver, data.gifUrl, 'gif', data.gifData
@@ -544,6 +570,14 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       const username = client.data.user?.username;
       if (!username) {
         client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+      if (!(await this.chatService.canReceiveDirectMessage(username, data.receiver))) {
+        client.emit('dmBlocked', {
+          targetUsername: data.receiver,
+          direction: 'privacy',
+          message: 'This user is not accepting direct messages based on their privacy settings.',
+        });
         return;
       }
 

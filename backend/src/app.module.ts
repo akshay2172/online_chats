@@ -10,6 +10,7 @@ import { InviteModule } from './invite/invite.module';
 import { AppealModule } from './appeal/appeal.module';
 import { LinkPreviewModule } from './link-preview/link-preview.module';
 import { RedisModule } from './redis/redis.module'; 
+import { ReportModule } from './report/report.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { RedisModule } from './redis/redis.module';
     NotificationModule,
     UploadModule,
     AppealModule,
+    ReportModule,
     LinkPreviewModule,
     MongooseModule.forRoot(
       process.env.MONGODB_URI || 'mongodb://localhost:27017/db_user'

@@ -4,7 +4,7 @@ import {
   MessageCircle, Search, X, User as UserIcon, MoreVertical, Trash2,
   ArrowLeft, Send, Paperclip, Image as ImageIcon, Loader2, Check, CheckCheck
 } from 'lucide-react';
-import { useDarkMode } from '../pages/_app';
+import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import { resolveMediaUrl } from '../utils/media-url';
 
 interface DMConversation {
@@ -63,22 +63,6 @@ const getStatusColor = (status?: string) => {
   }
 };
 
-const formatTime = (timeString?: string) => {
-  if (!timeString) return '';
-  const date = new Date(timeString);
-  const now = new Date();
-  const diff = now.getTime() - date.getTime();
-  if (diff < 60 * 1000) return 'now';
-  if (diff < 24 * 60 * 60 * 1000) return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (diff < 7 * 24 * 60 * 60 * 1000) return date.toLocaleDateString([], { weekday: 'short' });
-  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-};
-
-const formatMessageTime = (timeString: string) => {
-  const date = new Date(timeString);
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-};
-
 export default function DirectMessages({
   currentUser, conversations, onStartDM, onSendDMMessage, onDeleteDM,
   onMarkDMAsRead, onLoadDMMessages, activeDMConversation, dmMessages,
@@ -90,6 +74,7 @@ export default function DirectMessages({
   const [messageText, setMessageText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const { darkMode } = useDarkMode();
+  const { formatTime, formatRelativeTimestamp, t } = useLanguageRegion();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -202,8 +187,8 @@ export default function DirectMessages({
           {dmMessages.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full" style={{ color: 'var(--text-muted)' }}>
               <MessageCircle className="w-12 h-12 mb-3 opacity-30" />
-              <p className="text-sm">No messages yet</p>
-              <p className="text-xs mt-1">Say hello! 👋</p>
+              <p className="text-sm">{t('No messages yet')}</p>
+              <p className="text-xs mt-1">{t('Say hello! 👋')}</p>
             </div>
           ) : (
             dmMessages.map((msg) => {
@@ -234,7 +219,7 @@ export default function DirectMessages({
                     ) : null}
                     <p className="text-sm whitespace-pre-wrap break-words">{msg.message}</p>
                     <div className={`flex items-center gap-1 mt-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
-                      <span className="text-[10px] opacity-60">{formatMessageTime(msg.createdAt)}</span>
+                      <span className="text-[10px] opacity-60">{formatTime(msg.createdAt)}</span>
                       {isMine && (
                         msg.readAt ? (
                           <CheckCheck className="w-3.5 h-3.5" style={{ color: '#4ADE80' }} />
@@ -260,7 +245,7 @@ export default function DirectMessages({
         >
           <textarea
             ref={inputRef}
-            placeholder="Type a message..."
+            placeholder={t('Type a message...')}
             value={messageText}
             onChange={(e) => {
               setMessageText(e.target.value);
@@ -318,7 +303,7 @@ export default function DirectMessages({
       >
         <div className="flex items-center space-x-2">
           <MessageCircle className="w-5 h-5" style={{ color: 'var(--accent-color)' }} />
-          <h3 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>Messages</h3>
+          <h3 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>{t('Messages')}</h3>
         </div>
         {totalUnread > 0 && (
           <span
@@ -340,7 +325,7 @@ export default function DirectMessages({
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search messages..."
+            placeholder={t('Search messages...')}
             className="flex-1 bg-transparent outline-none text-sm"
             style={{ color: 'var(--text-primary)' }}
           />
@@ -357,8 +342,8 @@ export default function DirectMessages({
         {filteredConversations.length === 0 ? (
           <div className="text-center py-10 px-4" style={{ color: 'var(--text-muted)' }}>
             <div className="text-4xl mb-3">💬</div>
-            <p className="text-sm font-medium">No conversations yet</p>
-            <p className="text-xs mt-1">Click on a user to start messaging</p>
+            <p className="text-sm font-medium">{t('No conversations yet')}</p>
+            <p className="text-xs mt-1">{t('Click on a user to start messaging')}</p>
           </div>
         ) : (
           <div className="p-2 space-y-0.5">
@@ -391,7 +376,7 @@ export default function DirectMessages({
                         {conv.otherUser.displayName || conv.otherUser.username}
                       </span>
                       <span className="text-[11px] shrink-0 ml-2" style={{ color: 'var(--text-muted)' }}>
-                        {formatTime(conv.lastMessageAt)}
+                        {formatRelativeTimestamp(conv.lastMessageAt)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between mt-0.5">
@@ -436,7 +421,7 @@ export default function DirectMessages({
                         className="w-full px-3 py-2 text-sm flex items-center gap-2 transition-colors text-red-500 hover-bg-secondary"
                       >
                         <Trash2 className="w-4 h-4" />
-                        <span>Delete Chat</span>
+                        <span>{t('Delete Chat')}</span>
                       </button>
                     </div>
                   </>

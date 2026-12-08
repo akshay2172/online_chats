@@ -1,7 +1,7 @@
 import { Type } from 'class-transformer';
 import { IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 
-const USER = /^[A-Za-z0-9_]{1,50}$/;
+const USER = /^[A-Za-z0-9_-]{1,50}$/;
 const ROOM = /^[a-zA-Z0-9\s\-_]{3,50}$/;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -41,7 +41,7 @@ export class RoomMessageDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLeng
 export class ReactMessageDto extends RoomMessageDto { @IsString() @MaxLength(10) emoji: string; @IsEnum(['add','remove']) action: 'add'|'remove'; }
 export class MarkAsReadDto extends RoomMessageDto {}
 export class MarkRoomAsReadDto extends RoomDto {}
-export class SearchMessagesDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLength(500) query: string; @IsOptional() @ValidateNested() @Type(() => SearchFiltersDto) filters?: SearchFiltersDto; }
+export class SearchMessagesDto extends RoomDto { @IsOptional() @IsString() @MaxLength(500) query?: string; @IsOptional() @ValidateNested() @Type(() => SearchFiltersDto) filters?: SearchFiltersDto; @IsOptional() @IsInt() @Min(0) @Max(100000) skip?: number; }
 export class UploadFileDto extends RoomDto { @ValidateNested() @Type(() => FileDataDto) fileData: FileDataDto; }
 export class ReportMessageDto extends RoomMessageDto { @IsOptional() @IsString() @MaxLength(1000) reason?: string; }
 export class TypingDto extends RoomDto { @IsBoolean() isTyping: boolean; }

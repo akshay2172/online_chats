@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react';
 import { Link, Copy, Trash2 } from 'lucide-react';
+import { useLanguageRegion } from '../pages/_app';
 
 export default function InviteManager({ roomName, username, userRole }) {
+  const { formatDate } = useLanguageRegion();
   const [invites, setInvites] = useState([]);
   const [duration, setDuration] = useState('7d');
   const [maxUses, setMaxUses] = useState('');
@@ -109,7 +111,7 @@ export default function InviteManager({ roomName, username, userRole }) {
               <p className="font-mono">{invite.code}</p>
               <p className="text-xs text-gray-500">
                 {invite.currentUses}/{invite.maxUses || '∞'} uses • 
-                Expires {new Date(invite.expiresAt).toLocaleDateString()}
+                Expires {formatDate(invite.expiresAt)}
               </p>
             </div>
             

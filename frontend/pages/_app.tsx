@@ -1,6 +1,46 @@
 import '../styles/globals.css';
 import type { AppProps } from 'next/app';
 import { useState, useEffect, createContext, useContext, useCallback } from 'react';
+import { useRouter } from 'next/router';
+import {
+  DEFAULT_LANGUAGE_REGION_PREFERENCES,
+  LANGUAGE_REGION_STORAGE_KEY,
+  formatDate,
+  formatDateSeparator,
+  formatDateTime,
+  formatRelativeTimestamp,
+  formatTimeAgo,
+  formatTime,
+  normalizeLanguageRegionPreferences,
+  translate,
+  type LanguageRegionPreferences,
+} from '../utils/language-region';
+
+interface LanguageRegionContextType {
+  preferences: LanguageRegionPreferences;
+  updatePreferences: (preferences: LanguageRegionPreferences) => void;
+  t: (text: string) => string;
+  formatDate: (date: Date | string | number) => string;
+  formatTime: (date: Date | string | number) => string;
+  formatDateTime: (date: Date | string | number) => string;
+  formatDateSeparator: (date: Date | string | number) => string;
+  formatRelativeTimestamp: (date: Date | string | number) => string;
+  formatTimeAgo: (date: Date | string | number) => string;
+}
+
+export const LanguageRegionContext = createContext<LanguageRegionContextType>({
+  preferences: DEFAULT_LANGUAGE_REGION_PREFERENCES,
+  updatePreferences: () => { },
+  t: text => text,
+  formatDate: date => new Date(date).toLocaleDateString(),
+  formatTime: date => new Date(date).toLocaleTimeString(),
+  formatDateTime: date => new Date(date).toLocaleString(),
+  formatDateSeparator: date => new Date(date).toLocaleDateString(),
+  formatRelativeTimestamp: date => new Date(date).toLocaleString(),
+  formatTimeAgo: date => new Date(date).toLocaleString(),
+});
+
+export const useLanguageRegion = () => useContext(LanguageRegionContext);
 
 // Create a context for dark mode to share across components
 interface DarkModeContextType {
@@ -18,8 +58,53 @@ export const DarkModeContext = createContext<DarkModeContextType>({
 export const useDarkMode = () => useContext(DarkModeContext);
 
 export default function App({ Component, pageProps }: AppProps) {
+  const router = useRouter();
   const [darkMode, setDarkModeState] = useState(false);
   const [mounted, setMounted] = useState(false);
+  const [languageRegion, setLanguageRegion] = useState<LanguageRegionPreferences>(DEFAULT_LANGUAGE_REGION_PREFERENCES);
+
+  const updateLanguageRegion = useCallback((preferences: LanguageRegionPreferences) => {
+    const normalized = normalizeLanguageRegionPreferences(preferences);
+    setLanguageRegion(normalized);
+    localStorage.setItem(LANGUAGE_REGION_STORAGE_KEY, JSON.stringify(normalized));
+    window.dispatchEvent(new CustomEvent('languageRegionChanged', { detail: normalized }));
+  }, []);
+
+  const t = useCallback((text: string) => translate(languageRegion.language, text), [languageRegion.language]);
+  const loadSavedLanguageRegion = useCallback(async () => {
+    const token = localStorage.getItem('accessToken');
+    if (!token) return;
+    const apiBase = (
+      process.env.NEXT_PUBLIC_API_URL ||
+      process.env.NEXT_PUBLIC_SOCKET_URL ||
+      'http://localhost:3001'
+    ).replace(/\/+$/, '');
+    try {
+      const response = await fetch(`${apiBase}/api/auth/language-region`, {
+        credentials: 'include',
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || 'Could not load language and region preferences.');
+      const normalized = normalizeLanguageRegionPreferences(data);
+      setLanguageRegion(normalized);
+      localStorage.setItem(LANGUAGE_REGION_STORAGE_KEY, JSON.stringify(normalized));
+    } catch (error) {
+      console.error('Could not load language and region preferences:', error);
+    }
+  }, []);
+  const localeContextValue: LanguageRegionContextType = {
+    preferences: languageRegion,
+    updatePreferences: updateLanguageRegion,
+    t,
+    formatDate: date => formatDate(date, languageRegion),
+    formatTime: date => formatTime(date, languageRegion),
+    formatDateTime: date => formatDateTime(date, languageRegion),
+    formatDateSeparator: date => formatDateSeparator(date, languageRegion, t),
+    formatRelativeTimestamp: date => formatRelativeTimestamp(date, languageRegion, t),
+    formatTimeAgo: date => formatTimeAgo(date, languageRegion, t),
+  };
 
   // Apply dark mode to document
   const applyDarkMode = useCallback((isDark: boolean) => {
@@ -32,6 +117,15 @@ export default function App({ Component, pageProps }: AppProps) {
 
   useEffect(() => {
     setMounted(true);
+    const storedLanguageRegion = localStorage.getItem(LANGUAGE_REGION_STORAGE_KEY);
+    if (storedLanguageRegion) {
+      try {
+        setLanguageRegion(normalizeLanguageRegionPreferences(JSON.parse(storedLanguageRegion)));
+      } catch {
+        console.error('Could not read saved language and region preferences.');
+      }
+    }
+
     // Check system preference and saved preference
     const savedMode = localStorage.getItem('darkMode');
     const systemPrefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -40,6 +134,41 @@ export default function App({ Component, pageProps }: AppProps) {
     setDarkModeState(isDark);
     applyDarkMode(isDark);
   }, [applyDarkMode]);
+
+  useEffect(() => {
+    void loadSavedLanguageRegion();
+    router.events.on('routeChangeComplete', loadSavedLanguageRegion);
+    return () => router.events.off('routeChangeComplete', loadSavedLanguageRegion);
+  }, [router.events, loadSavedLanguageRegion]);
+
+  useEffect(() => {
+    const applyLanguageRegion = (preferences: unknown) => {
+      const normalized = normalizeLanguageRegionPreferences(preferences);
+      setLanguageRegion(normalized);
+      document.documentElement.lang = normalized.language;
+      document.documentElement.dir = normalized.language === 'ar' ? 'rtl' : 'ltr';
+    };
+    const handlePreferenceChange = (event: Event) => {
+      applyLanguageRegion((event as CustomEvent).detail);
+    };
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key !== LANGUAGE_REGION_STORAGE_KEY || !event.newValue) return;
+      try {
+        applyLanguageRegion(JSON.parse(event.newValue));
+      } catch {
+        console.error('Could not read updated language and region preferences.');
+      }
+    };
+
+    document.documentElement.lang = languageRegion.language;
+    document.documentElement.dir = languageRegion.language === 'ar' ? 'rtl' : 'ltr';
+    window.addEventListener('languageRegionChanged', handlePreferenceChange);
+    window.addEventListener('storage', handleStorageChange);
+    return () => {
+      window.removeEventListener('languageRegionChanged', handlePreferenceChange);
+      window.removeEventListener('storage', handleStorageChange);
+    };
+  }, [languageRegion.language]);
 
   // Listen for system theme changes
   useEffect(() => {
@@ -99,16 +228,19 @@ export default function App({ Component, pageProps }: AppProps) {
   // Prevent hydration mismatch by not rendering until mounted
   if (!mounted) {
     return (
-      <div style={{ visibility: 'hidden' }}>
-        <Component {...pageProps} />
-      </div>
+      <LanguageRegionContext.Provider value={localeContextValue}>
+        <div style={{ visibility: 'hidden' }}>
+          <Component {...pageProps} />
+        </div>
+      </LanguageRegionContext.Provider>
     );
   }
 
-
   return (
-    <DarkModeContext.Provider value={{ darkMode, toggleDarkMode, setDarkMode }}>
-      <Component {...pageProps} />
-    </DarkModeContext.Provider>
+    <LanguageRegionContext.Provider value={localeContextValue}>
+      <DarkModeContext.Provider value={{ darkMode, toggleDarkMode, setDarkMode }}>
+        <Component {...pageProps} />
+      </DarkModeContext.Provider>
+    </LanguageRegionContext.Provider>
   );
 }

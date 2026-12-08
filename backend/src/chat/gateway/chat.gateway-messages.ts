@@ -444,7 +444,15 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       }
 
       // Sanitize search query
-      const query = InputSanitizer.sanitizeSearchQuery(data.query || '');
+      const rawQuery = data.query?.trim() || '';
+      const query = rawQuery ? InputSanitizer.sanitizeSearchQuery(rawQuery) : '';
+      const hasFilters = Object.values(data.filters || {}).some(
+        value => typeof value === 'string' && value.trim().length > 0,
+      );
+      if (!query && !hasFilters) {
+        client.emit('error', { message: 'Enter a search term or select a filter.' });
+        return;
+      }
 
       // Detect injection in query
       if (query && InputSanitizer.detectInjection(query)) {
@@ -458,8 +466,13 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         return;
       }
 
-      const results = await this.chatService.searchMessages(access.name, query, 50, data.filters);
-      client.emit('searchResults', results);
+      const skip = data.skip || 0;
+      const results = await this.chatService.searchMessages(access.name, query, 50, data.filters, skip);
+      client.emit('searchResults', {
+        results,
+        hasMore: results.length === 50,
+        append: skip > 0,
+      });
     } catch (error) {
       SecurityLogger.logError(error, { event: 'searchMessages', user: client.data.user?.username });
       client.emit('error', { message: 'Search failed' });

@@ -10,6 +10,7 @@ import { socketAuthMiddleware, socketRateLimitMiddleware, IPBanList, Authenticat
 import { InputSanitizer } from '../../utils/input-sanitizer';
 import { SecurityLogger } from '../../utils/security-logger';
 import { NotificationService } from '../../notification/notification.service';
+import { InviteService } from '../../invite/invite.service';
 import { UploadService } from '../../upload/upload.service';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { createClient } from 'redis';
@@ -59,6 +60,7 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
   constructor(
     protected chatService: ChatService,
     protected notificationService: NotificationService,
+    protected inviteService: InviteService,
     protected uploadService: UploadService,
     protected redisService: RedisService,
   ) { }
@@ -73,6 +75,14 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     const username = client.data.user?.username || 'guest';
     const ip = client.handshake.address;
     if (client.data.user?.type === 'access' && username !== 'guest') {
+      if (await this.chatService.isPlatformBanned(username)) {
+        client.emit('authDowngraded', {
+          reason: 'platform_restricted',
+          message: 'Your account is currently restricted from using chat.',
+        });
+        client.disconnect(true);
+        return;
+      }
       SecurityLogger.logAuthSuccess(username, ip, client.id);
       // Register socket for DM delivery
       this.chatService.registerUserSocket(username, client.id);

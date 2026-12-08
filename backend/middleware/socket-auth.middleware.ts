@@ -31,7 +31,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }, {} as Record<string, string>);
 }
 
-export const socketAuthMiddleware = (socket: AuthenticatedSocket, next: Function) => {
+export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Function) => {
     try {
         // Get token from cookie header first, then fallback to auth/headers/query
         const cookies = parseCookies(socket.handshake.headers.cookie);
@@ -60,6 +60,15 @@ export const socketAuthMiddleware = (socket: AuthenticatedSocket, next: Function
             socket.data.user = { userId: '', username: null, type: 'guest' };
             socket.data.authError = 'Invalid token type';
             return next(); // ✅ Downgrade and allow connection
+        }
+
+        if (redisRateClient && redisRateClient.isOpen && decoded.userId) {
+            const deletedAccount = await redisRateClient.get(`account_deleted:${decoded.userId}`);
+            if (deletedAccount) {
+                socket.data.user = { userId: '', username: null, type: 'guest' };
+                socket.data.authError = 'Account has been deleted';
+                return next();
+            }
         }
 
         // Attach user info to socket

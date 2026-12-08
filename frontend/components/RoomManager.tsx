@@ -25,7 +25,7 @@ import {
   Clock,
   AlertTriangle
 } from 'lucide-react';
-import { useDarkMode } from '../pages/_app';
+import { useDarkMode, useLanguageRegion } from '../pages/_app';
 
 interface Room {
   id: string;
@@ -104,13 +104,14 @@ export default function RoomManager({
   const [createError, setCreateError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const { darkMode } = useDarkMode();
+  const { formatDate, t } = useLanguageRegion();
 
   const isLimitReached = roomCountInfo && roomCountInfo.created >= roomCountInfo.limit;
   const isRoomNameValid = /^[a-zA-Z0-9\s_-]{3,50}$/.test(roomName.trim());
 
   const handleCreate = async () => {
     if (!isRoomNameValid) {
-      setCreateError('Room names must be 3-50 characters and use only letters, numbers, spaces, hyphens, or underscores.');
+      setCreateError(t('Room names must be 3-50 characters and use only letters, numbers, spaces, hyphens, or underscores.'));
       return;
     }
     if (isLimitReached || isCreating) return;
@@ -128,7 +129,7 @@ export default function RoomManager({
       setRoomDescription('');
       setRoomType('public');
     } catch (error) {
-      setCreateError(error instanceof Error ? error.message : 'Failed to create room. Please try again.');
+      setCreateError(error instanceof Error ? error.message : t('Failed to create room. Please try again.'));
     } finally {
       setIsCreating(false);
     }
@@ -199,7 +200,7 @@ export default function RoomManager({
               className="px-3 py-1 text-sm rounded-lg transition-colors"
               style={{ backgroundColor: 'var(--accent-color)', color: 'white' }}
             >
-              Join
+              {t('Join')}
             </button>
           ) : (
             <>
@@ -222,7 +223,7 @@ export default function RoomManager({
                       }
                     }}
                     className="p-1 rounded hover:opacity-80 transition-opacity"
-                    title="Manage bans"
+                    title={t('Manage bans')}
                   >
                     <Shield className="w-3 h-3 opacity-70" />
                   </button>
@@ -233,11 +234,11 @@ export default function RoomManager({
                         const link = await onCreateInvite(room.name);
                         if (link) {
                           await navigator.clipboard?.writeText(link);
-                          alert('Invite link copied to clipboard.');
+                          alert(t('Invite link copied to clipboard.'));
                         }
                       }}
                       className="p-1 rounded hover:opacity-80 transition-opacity"
-                      title="Copy private room invite link"
+                      title={t('Copy private room invite link')}
                     >
                       <Link2 className="w-3 h-3 opacity-70" />
                     </button>
@@ -261,7 +262,7 @@ export default function RoomManager({
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold flex items-center gap-1">
-              <Ban className="w-3 h-3" /> Banned Users
+              <Ban className="w-3 h-3" /> {t('Banned Users')}
             </span>
             <button
               onClick={() => setShowBanManager(null)}
@@ -271,7 +272,7 @@ export default function RoomManager({
             </button>
           </div>
           {roomBans.length === 0 ? (
-            <p className="text-xs opacity-60">No active bans</p>
+            <p className="text-xs opacity-60">{t('No active bans')}</p>
           ) : (
             <div className="space-y-1 max-h-32 overflow-y-auto">
               {roomBans.map((ban) => (
@@ -286,7 +287,7 @@ export default function RoomManager({
                     {ban.banType === 'temporary' && ban.expiresAt && (
                       <span className="ml-1 flex items-center gap-0.5 opacity-60 inline-flex">
                         <Clock className="w-2.5 h-2.5" />
-                        {new Date(ban.expiresAt).toLocaleDateString()}
+                        {formatDate(ban.expiresAt)}
                       </span>
                     )}
                   </div>
@@ -295,7 +296,7 @@ export default function RoomManager({
                     className="px-2 py-0.5 rounded text-xs transition-colors"
                     style={{ backgroundColor: 'var(--accent-color)', color: 'white' }}
                   >
-                    Unban
+                    {t('Unban')}
                   </button>
                 </div>
               ))}
@@ -319,7 +320,7 @@ export default function RoomManager({
           className="text-xs font-semibold uppercase tracking-wider mb-2"
           style={{ color: 'var(--text-muted)' }}
         >
-          {title} — {displayRooms.length}
+          {t(title)} — {displayRooms.length}
         </h4>
         <div className="space-y-2">
           {displayRooms.map(room => renderRoomCard(room, showJoin))}
@@ -344,7 +345,7 @@ export default function RoomManager({
             className="text-lg font-bold"
             style={{ color: 'var(--text-primary)' }}
           >
-            Rooms
+            {t('Rooms')}
           </h3>
         </div>
         {!isGuest && (
@@ -359,10 +360,10 @@ export default function RoomManager({
               backgroundColor: isLimitReached ? 'var(--bg-tertiary)' : 'var(--accent-color)',
               color: 'white'
             }}
-            title={isLimitReached ? `Room limit reached (${roomCountInfo?.created}/${roomCountInfo?.limit})` : 'Create a new room'}
+            title={isLimitReached ? `${t('Room limit reached')} (${roomCountInfo?.created}/${roomCountInfo?.limit})` : t('Create a new room')}
           >
             <Plus className="w-4 h-4" />
-            <span className="text-sm hidden sm:inline">Create</span>
+            <span className="text-sm hidden sm:inline">{t('Create')}</span>
           </button>
         )}
       </div>
@@ -379,7 +380,7 @@ export default function RoomManager({
           <Search className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
           <input
             type="text"
-            placeholder="Search rooms..."
+            placeholder={t('Search rooms...')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="flex-1 bg-transparent outline-none text-sm"
@@ -396,7 +397,7 @@ export default function RoomManager({
 
         {filteredRooms.length === 0 && (
           <div className="text-center text-gray-500 dark:text-gray-400 py-8">
-            No rooms found matching "{searchQuery}"
+            {t('No rooms found matching')} "{searchQuery}"
           </div>
         )}
       </div>
@@ -422,7 +423,7 @@ export default function RoomManager({
                 className="text-xl font-bold"
                 style={{ color: 'var(--text-primary)' }}
               >
-                Create New Room
+                {t('Create New Room')}
               </h3>
               <button
                 onClick={() => setShowCreate(false)}
@@ -463,7 +464,7 @@ export default function RoomManager({
                   className="block text-sm font-medium mb-1"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  Room Name *
+                  {t('Room Name')} *
                 </label>
                 <input
                   value={roomName}
@@ -473,7 +474,7 @@ export default function RoomManager({
                     setCreateError('');
                   }}
                   disabled={isCreating}
-                  placeholder="e.g., General Chat"
+                  placeholder={t('e.g., General Chat')}
                   className="w-full p-3 rounded-lg border outline-none focus:ring-2 focus:ring-blue-500 transition-all"
                   style={{
                     backgroundColor: 'var(--bg-secondary)',
@@ -482,7 +483,7 @@ export default function RoomManager({
                   }}
                 />
                 <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                  3-50 characters; letters, numbers, spaces, hyphens, and underscores.
+                  {t('3-50 characters; letters, numbers, spaces, hyphens, and underscores.')}
                 </p>
               </div>
 
@@ -491,14 +492,14 @@ export default function RoomManager({
                   className="block text-sm font-medium mb-1"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  Description
+                  {t('Description')}
                 </label>
                 <textarea
                   value={roomDescription}
                   maxLength={500}
                   onChange={(e) => setRoomDescription(e.target.value)}
                   disabled={isCreating}
-                  placeholder="What's this room about?"
+                  placeholder={t("What's this room about?")}
                   rows={2}
                   className="w-full p-3 rounded-lg border outline-none focus:ring-2 focus:ring-blue-500 transition-all resize-none"
                   style={{
@@ -514,15 +515,15 @@ export default function RoomManager({
                   className="block text-sm font-medium mb-2"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  Room Type
+                  {t('Room Type')}
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   {(['public', 'private'] as const).map((type) => {
                     const icons = { public: Globe, private: Lock };
-                    const labels = { public: 'Public', private: 'Private' };
+                    const labels = { public: t('Public'), private: t('Private') };
                     const descriptions = {
-                      public: 'Anyone can find & join',
-                      private: 'Join via link only'
+                      public: t('Anyone can find & join'),
+                      private: t('Join via link only')
                     };
                     const Icon = icons[type];
                     return (
@@ -565,7 +566,7 @@ export default function RoomManager({
                     color: 'white'
                   }}
                 >
-                  {isCreating ? 'Creating...' : 'Create Room'}
+                  {isCreating ? t('Creating...') : t('Create Room')}
                 </button>
                 <button
                   onClick={() => setShowCreate(false)}
@@ -576,7 +577,7 @@ export default function RoomManager({
                     color: 'var(--text-primary)'
                   }}
                 >
-                  Cancel
+                  {t('Cancel')}
                 </button>
               </div>
             </div>

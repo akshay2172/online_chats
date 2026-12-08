@@ -21,11 +21,11 @@ import {
   UserCheck,
   Ban
 } from 'lucide-react';
-import { useDarkMode } from '../pages/_app';
+import { useDarkMode, useLanguageRegion } from '../pages/_app';
 
 interface Notification {
   _id: string;
-  type: 'mention' | 'room_invite' | 'kicked' | 'banned' | 'unbanned' | 'muted' | 'unmuted' | 'promoted' | 'system_error' | 'friend_request' | 'friend_accepted' | 'dm_received' | 'platform_banned';
+  type: 'mention' | 'room_invite' | 'kicked' | 'banned' | 'unbanned' | 'muted' | 'unmuted' | 'promoted' | 'system_error' | 'friend_request' | 'friend_accepted' | 'dm_received' | 'platform_banned' | 'platform_suspended' | 'platform_warning' | 'report_resolved';
   title: string;
   message: string;
   data?: any;
@@ -52,6 +52,12 @@ const getNotificationIcon = (type: Notification['type']) => {
     case 'banned':
     case 'platform_banned':
       return <Ban className="w-5 h-5 text-red-500" />;
+    case 'platform_suspended':
+      return <Shield className="w-5 h-5 text-orange-500" />;
+    case 'platform_warning':
+      return <AlertCircle className="w-5 h-5 text-orange-400" />;
+    case 'report_resolved':
+      return <UserCheck className="w-5 h-5 text-green-500" />;
     case 'unbanned':
     case 'unmuted':
       return <Shield className="w-5 h-5 text-green-500" />;
@@ -72,25 +78,13 @@ const getNotificationIcon = (type: Notification['type']) => {
   }
 };
 
-const formatTimeAgo = (dateString: string): string => {
-  const now = new Date();
-  const date = new Date(dateString);
-  const seconds = Math.floor((now.getTime() - date.getTime()) / 1000);
-
-  if (seconds < 60) return 'Just now';
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  if (seconds < 604800) return `${Math.floor(seconds / 86400)}d ago`;
-
-  return date.toLocaleDateString();
-};
-
 export default function NotificationCenter({
   username,
   onNotificationClick,
   onUnreadCountChange,
   inline = false,
 }: Props) {
+  const { formatTimeAgo, t } = useLanguageRegion();
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -144,7 +138,14 @@ export default function NotificationCenter({
 
       // Poll for new notifications every 30 seconds
       const interval = setInterval(fetchNotifications, 30000);
-      return () => clearInterval(interval);
+      const onNotificationCreated = () => {
+        void fetchNotifications();
+      };
+      window.addEventListener('notificationCreated', onNotificationCreated);
+      return () => {
+        clearInterval(interval);
+        window.removeEventListener('notificationCreated', onNotificationCreated);
+      };
     }
     setNotifications([]);
     updateUnreadCount(0);
@@ -244,7 +245,7 @@ export default function NotificationCenter({
         <div className="flex items-center gap-2">
           <Bell className="w-5 h-5" style={{ color: 'var(--accent-color)' }} />
           <h3 className="font-bold" style={{ color: 'var(--text-primary)' }}>
-            Notifications
+            {t('Notifications')}
           </h3>
           {unreadCount > 0 && (
             <span
@@ -264,7 +265,7 @@ export default function NotificationCenter({
             <button
               onClick={markAllAsRead}
               className="p-1.5 rounded-lg transition-colors hover-bg-secondary"
-              title="Mark all as read"
+              title={t('Mark all as read')}
             >
               <CheckCheck className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
             </button>
@@ -299,18 +300,18 @@ export default function NotificationCenter({
         )}
         {isLoading ? (
           <div className="p-8 text-center" style={{ color: 'var(--text-muted)' }}>
-            Loading...
+            {t('Loading...')}
           </div>
         ) : errorMessage && notifications.length === 0 ? (
           <div className="p-8 text-center" style={{ color: 'var(--text-muted)' }}>
-            Notifications are temporarily unavailable.
+            {t('Notifications are temporarily unavailable.')}
           </div>
         ) : notifications.length === 0 ? (
           <div className="p-8 text-center">
             <Bell className="w-12 h-12 mx-auto mb-3 opacity-30" style={{ color: 'var(--text-muted)' }} />
-            <p style={{ color: 'var(--text-muted)' }}>No notifications</p>
+            <p style={{ color: 'var(--text-muted)' }}>{t('No notifications')}</p>
             <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-              You're all caught up!
+              {t("You're all caught up!")}
             </p>
           </div>
         ) : (

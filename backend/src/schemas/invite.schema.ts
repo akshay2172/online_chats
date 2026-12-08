@@ -42,6 +42,9 @@ export class Invite {
 
   @Prop({ type: String })
   description?: string; // Optional: "Event invite" or "Friends only"
+
+  @Prop({ type: String })
+  invitedUsername?: string;
 }
 
 export const InviteSchema = SchemaFactory.createForClass(Invite);

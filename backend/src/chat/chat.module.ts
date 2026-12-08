@@ -13,6 +13,7 @@ import { DMConversation, DMConversationSchema } from '../schemas/dm-conversation
 import { DMMessage, DMMessageSchema } from '../schemas/dm-message.schema';
 import { FriendRequest, FriendRequestSchema } from '../schemas/friend-request.schema';
 import { NotificationModule } from '../notification/notification.module';
+import { InviteModule } from '../invite/invite.module';
 import { UploadModule } from '../upload/upload.module';
 import { RedisModule } from '../redis/redis.module';
 import { diskStorage } from 'multer';
@@ -31,6 +32,7 @@ import { extname } from 'path';
       { name: FriendRequest.name, schema: FriendRequestSchema },
     ]),
     NotificationModule,
+    InviteModule,
     UploadModule,
     RedisModule,
     MulterModule.register({
@@ -72,6 +74,6 @@ import { extname } from 'path';
     }),
   ],
   providers: [ChatGateway, ChatService],
-  exports: [ChatService],
+  exports: [ChatService, ChatGateway],
 })
 export class ChatModule { }

@@ -23,7 +23,7 @@ import {
   Forward,
   AtSign,
 } from 'lucide-react';
-import { useDarkMode } from '../pages/_app';
+import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import LinkPreview from './LinkPreview';
 import { resolveMediaUrl } from '../utils/media-url';
 
@@ -124,6 +124,7 @@ const ChatWindow: React.FC<Props> = ({
   const [tempHighlight, setTempHighlight] = useState<string | null>(null);
   const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const { darkMode } = useDarkMode();
+  const { formatTime: formatLocalizedTime, formatDateSeparator: formatLocalizedDateSeparator, t } = useLanguageRegion();
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -269,8 +270,7 @@ const ChatWindow: React.FC<Props> = ({
 
   const formatTime = (timestamp?: string) => {
     if (!timestamp) return '';
-    const date = new Date(timestamp);
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return formatLocalizedTime(timestamp);
   };
 
   const formatFileSize = (bytes: number) => {
@@ -281,19 +281,7 @@ const ChatWindow: React.FC<Props> = ({
 
   const formatDateSeparator = (dateStr?: string): string => {
     if (!dateStr) return '';
-    const date = new Date(dateStr);
-    const today = new Date();
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-
-    const isSameDay = (d1: Date, d2: Date) =>
-      d1.getFullYear() === d2.getFullYear() &&
-      d1.getMonth() === d2.getMonth() &&
-      d1.getDate() === d2.getDate();
-
-    if (isSameDay(date, today)) return 'Today';
-    if (isSameDay(date, yesterday)) return 'Yesterday';
-    return date.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+    return formatLocalizedDateSeparator(dateStr);
   };
 
   const shouldShowDateSeparator = (currentMsg: Message, prevMsg?: Message): boolean => {
@@ -565,7 +553,7 @@ const ChatWindow: React.FC<Props> = ({
             className="flex items-center gap-2 text-sm hover:opacity-80 transition-opacity"
           >
             <Pin className="w-4 h-4" />
-            <span>{pinnedMessages.length} pinned message{pinnedMessages.length > 1 ? 's' : ''}</span>
+            <span>{pinnedMessages.length} {t('pinned messages')}</span>
           </button>
           {showPinned && (
             <div className="mt-2 space-y-1 max-h-32 overflow-y-auto">
@@ -606,7 +594,7 @@ const ChatWindow: React.FC<Props> = ({
             >
               <MessageSquare className="w-8 h-8" style={{ color: 'var(--text-muted)' }} />
             </div>
-            <p className="text-sm">No messages yet</p>
+            <p className="text-sm">{t('No messages yet')}</p>
           </div>
         ) : (
           messages.map((msg, index) => {
@@ -736,7 +724,7 @@ const ChatWindow: React.FC<Props> = ({
                             style={{
                               color: 'var(--text-muted)',
                             }}
-                            aria-label="Message options"
+                            aria-label={t('Message options')}
                           >
                             <MoreVertical className="w-4 h-4" />
                           </button>
@@ -804,7 +792,7 @@ const ChatWindow: React.FC<Props> = ({
                                 style={{ color: 'var(--text-primary)' }}
                               >
                                 <Smile className="w-4 h-4" />
-                                More reactions
+                                {t('More reactions')}
                               </button>
 
                               <button
@@ -816,7 +804,7 @@ const ChatWindow: React.FC<Props> = ({
                                 style={{ color: 'var(--text-primary)' }}
                               >
                                 <Reply className="w-4 h-4" />
-                                Reply
+                                {t('Reply')}
                               </button>
 
                               <button
@@ -825,7 +813,7 @@ const ChatWindow: React.FC<Props> = ({
                                 style={{ color: 'var(--text-primary)' }}
                               >
                                 <Copy className="w-4 h-4" />
-                                Copy text
+                                {t('Copy text')}
                               </button>
 
                               <button
@@ -834,7 +822,7 @@ const ChatWindow: React.FC<Props> = ({
                                 style={{ color: 'var(--text-primary)' }}
                               >
                                 <Forward className="w-4 h-4" />
-                                Forward
+                                {t('Forward')}
                               </button>
 
                               {!isMe && (
@@ -844,7 +832,7 @@ const ChatWindow: React.FC<Props> = ({
                                   style={{ color: 'var(--text-primary)' }}
                                 >
                                   <AtSign className="w-4 h-4" />
-                                  Mention {msg.sender}
+                                  {t('Mention')} {msg.sender}
                                 </button>
                               )}
 
@@ -856,7 +844,7 @@ const ChatWindow: React.FC<Props> = ({
                                   style={{ color: 'var(--text-primary)' }}
                                 >
                                   <Edit className="w-4 h-4" />
-                                  Edit
+                                  {t('Edit')}
                                 </button>
                               )}
 
@@ -871,7 +859,7 @@ const ChatWindow: React.FC<Props> = ({
                                   style={{ color: 'var(--text-primary)' }}
                                 >
                                   <PinOff className="w-4 h-4" />
-                                  Unpin
+                                  {t('Unpin')}
                                 </button>
                               ) : (
                                 <button
@@ -883,7 +871,7 @@ const ChatWindow: React.FC<Props> = ({
                                   style={{ color: 'var(--text-primary)' }}
                                 >
                                   <Pin className="w-4 h-4" />
-                                  Pin
+                                  {t('Pin')}
                                 </button>
                               )}
 
@@ -896,7 +884,7 @@ const ChatWindow: React.FC<Props> = ({
                                 className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-orange-600 hover:bg-orange-50 dark:hover:bg-orange-900/20"
                               >
                                 <Flag className="w-4 h-4" />
-                                Report
+                                {t('Report')}
                               </button>
 
                               {/* Delete */}
@@ -909,7 +897,7 @@ const ChatWindow: React.FC<Props> = ({
                                   className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
                                 >
                                   <Trash2 className="w-4 h-4" />
-                                  Delete
+                                  {t('Delete')}
                                 </button>
                               )}
 

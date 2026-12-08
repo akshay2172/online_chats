@@ -59,6 +59,9 @@ export class User {
   @Prop({ default: false })
   isPlatformBanned: boolean;
 
+  @Prop({ type: Date })
+  platformSuspendedUntil?: Date;
+
   @Prop({ default: 3 })
   roomCreationLimit: number; // Max rooms a normal user can create
   // ----------------------------------------------
@@ -66,12 +69,27 @@ export class User {
   @Prop({ type: [String], default: [] })
   blockedUsers: string[];
 
+  @Prop({ type: [String], default: [] })
+  following: string[];
+
   @Prop({ type: Object, default: {} })
   preferences: {
-    notifications: boolean;
-    soundEnabled: boolean;
-    theme: 'light' | 'dark' | 'auto';
-    fontSize: 'small' | 'medium' | 'large';
+    notifications?: boolean;
+    soundEnabled?: boolean;
+    theme?: 'light' | 'dark' | 'auto';
+    fontSize?: 'small' | 'medium' | 'large';
+    lastSeenVisibility?: 'everyone' | 'nobody';
+    showOnlineStatus?: boolean;
+    dmPrivacy?: 'everyone' | 'friends' | 'nobody';
+    roomInvitePrivacy?: 'everyone' | 'friends';
+    notificationMode?: 'all' | 'mentions_and_dms' | 'nothing';
+    languageRegion?: {
+      language: 'en' | 'es' | 'fr' | 'de' | 'hi' | 'ar' | 'zh' | 'ja';
+      dateFormat: 'DD/MM/YYYY' | 'MM/DD/YYYY';
+      timeFormat: '12h' | '24h';
+      timeZoneMode: 'automatic' | 'manual';
+      manualTimeZone: string;
+    };
   };
 
   @Prop({ type: [String], default: [] })
@@ -92,3 +110,4 @@ export const UserSchema = SchemaFactory.createForClass(User);
 // Add indexes
 UserSchema.index({ username: 1 });
 UserSchema.index({ email: 1 });
+UserSchema.index({ following: 1 });

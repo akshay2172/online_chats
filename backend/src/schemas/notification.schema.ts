@@ -21,7 +21,10 @@ export type NotificationType =
   | 'friend_request'    // Received a friend request
   | 'friend_accepted'   // Friend request was accepted
   | 'dm_received'       // Received a direct message
-  | 'platform_banned';  // Banned from the entire platform
+  | 'platform_banned'    // Banned from the entire platform
+  | 'platform_suspended'
+  | 'platform_warning'
+  | 'report_resolved';
 
 @Schema({ timestamps: true })
 export class Notification {
@@ -45,7 +48,8 @@ export class Notification {
     mentionedBy?: string;
 
     // For room invites
-    inviteId?: string;
+    inviteCode?: string;
+    roomId?: string;
     roomName?: string;
     invitedBy?: string;
 

@@ -57,13 +57,13 @@ export abstract class ChatGatewayProfileHandlers extends ChatGatewayDirectMessag
     @ConnectedSocket() client: AuthenticatedSocket,
   ) {
     try {
-      const profile = await this.chatService.getUserFullProfile(data.username);
+      const requester = client.data.user?.username;
+      const profile = await this.chatService.getUserFullProfile(data.username, requester);
       if (!profile) {
         client.emit('userProfileError', { message: 'User not found.' });
         return;
       }
 
-      const requester = client.data.user?.username;
       let isFriend = false;
       let isBlocked = false;
 
@@ -76,6 +76,25 @@ export abstract class ChatGatewayProfileHandlers extends ChatGatewayDirectMessag
     } catch (error) {
       SecurityLogger.logError(error, { event: 'getUserProfile', user: client.data.user?.username });
       client.emit('userProfileError', { message: 'Failed to load profile.' });
+    }
+  }
+
+  @SubscribeMessage('refreshPrivacyPresence')
+  async handleRefreshPrivacyPresence(@ConnectedSocket() client: AuthenticatedSocket) {
+    const username = client.data.user?.username;
+    if (!username) return;
+
+    try {
+      const rooms = await this.chatService.getRoomsByUser(username);
+      for (const room of rooms) {
+        this.server.to(room.name).emit(
+          'updateUsers',
+          await this.chatService.getUsersInRoomWithRoles(room.name),
+        );
+      }
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'refreshPrivacyPresence', user: username });
+      client.emit('error', { message: 'Failed to refresh privacy settings.' });
     }
   }
 

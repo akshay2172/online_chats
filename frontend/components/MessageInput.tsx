@@ -17,7 +17,7 @@ import {
   Loader2
 } from 'lucide-react';
 import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
-import { useDarkMode } from '../pages/_app';
+import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import { TENOR_API_KEY } from '../utils/tenor';
 
 interface Props {
@@ -67,6 +67,7 @@ const MessageInput: React.FC<Props> = ({
   const [isUploading, setIsUploading] = useState(false);
 
   const { darkMode, toggleDarkMode } = useDarkMode();
+  const { t } = useLanguageRegion();
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiPickerRef = useRef<HTMLDivElement>(null);
@@ -496,7 +497,7 @@ const MessageInput: React.FC<Props> = ({
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2 flex-1">
             <div className="w-3 h-3 bg-red-500 rounded-full animate-pulse"></div>
-            <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>Recording...</span>
+            <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>{t('Recording...')}</span>
             <span className="text-sm font-mono" style={{ color: 'var(--text-primary)' }}>
               {formatRecordingTime(recordingTime)}
             </span>
@@ -593,7 +594,7 @@ const MessageInput: React.FC<Props> = ({
       {isUploading && (
         <div className="mb-3">
           <div className="flex items-center justify-between mb-1">
-            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>Uploading...</span>
+            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('Uploading...')}</span>
             <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{uploadProgress}%</span>
           </div>
           <div
@@ -648,7 +649,7 @@ const MessageInput: React.FC<Props> = ({
           <div className="mb-3">
             <input
               type="text"
-              placeholder="Search GIFs..."
+              placeholder={t('Search GIFs...')}
               value={gifSearch}
               onChange={(e) => {
                 setGifSearch(e.target.value);
@@ -697,7 +698,7 @@ const MessageInput: React.FC<Props> = ({
           }}
         >
           <div className="flex items-center justify-between mb-3">
-            <span className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>Stickers</span>
+            <span className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{t('Stickers')}</span>
             <button
               onClick={() => searchStickers()}
               className="text-xs px-2 py-1 rounded transition-colors"
@@ -759,7 +760,7 @@ const MessageInput: React.FC<Props> = ({
             style={{
               color: 'var(--text-muted)',
             }}
-            title="More options"
+            title={t('More options')}
           >
             <MoreVertical className="w-5 h-5" />
           </button>
@@ -848,7 +849,7 @@ const MessageInput: React.FC<Props> = ({
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={disabled ? "Connecting..." : "Type a message... (@mention users)"}
+            placeholder={disabled ? t('Connecting...') : t('Type a message... (@mention users)')}
             disabled={disabled}
             rows={MIN_ROWS}
             style={{
@@ -876,7 +877,7 @@ const MessageInput: React.FC<Props> = ({
               e.currentTarget.style.backgroundColor = 'transparent';
               e.currentTarget.style.color = 'var(--text-muted)';
             }}
-            title="Add emoji"
+            title={t('Add emoji')}
           >
             <Smile className="w-5 h-5" />
           </button>
@@ -917,7 +918,7 @@ const MessageInput: React.FC<Props> = ({
               e.currentTarget.style.backgroundColor = 'var(--bg-secondary)';
               e.currentTarget.style.color = 'var(--text-muted)';
             }}
-            title="Record voice message"
+            title={t('Record voice message')}
           >
             <Mic className="w-5 h-5" />
           </button>

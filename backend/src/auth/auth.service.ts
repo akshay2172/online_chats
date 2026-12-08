@@ -1,12 +1,23 @@
 // backend/auth/auth.service.ts
-import { Injectable, BadRequestException, UnauthorizedException, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Injectable, BadRequestException, UnauthorizedException, NotFoundException, ForbiddenException, ConflictException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { User, UserDocument } from '../schemas/user.schema';
+import { Message, MessageDocument } from '../schemas/message.schema';
+import { Room, RoomDocument } from '../schemas/room.schema';
+import { RoomBan, RoomBanDocument } from '../schemas/room-ban.schema';
+import { ModerationLog, ModerationLogDocument } from '../schemas/moderation-log.schema';
+import { DMConversation, DMConversationDocument } from '../schemas/dm-conversation.schema';
+import { DMMessage, DMMessageDocument } from '../schemas/dm-message.schema';
+import { FriendRequest, FriendRequestDocument } from '../schemas/friend-request.schema';
+import { Notification, NotificationDocument } from '../schemas/notification.schema';
+import { Invite, InviteDocument } from '../schemas/invite.schema';
+import { Appeal, AppealDocument } from '../schemas/appeal.schema';
 import * as bcrypt from 'bcrypt';
 import * as jwt from 'jsonwebtoken';
 import { EmailService } from './email.service';
 import { RedisService } from '../redis/redis.service';
+import { InputSanitizer } from '../utils/input-sanitizer';
 
 @Injectable()
 export class AuthService {
@@ -19,6 +30,16 @@ export class AuthService {
 
   constructor(
     @InjectModel(User.name) private userModel: Model<UserDocument>,
+    @InjectModel(Message.name) private messageModel: Model<MessageDocument>,
+    @InjectModel(Room.name) private roomModel: Model<RoomDocument>,
+    @InjectModel(RoomBan.name) private roomBanModel: Model<RoomBanDocument>,
+    @InjectModel(ModerationLog.name) private moderationLogModel: Model<ModerationLogDocument>,
+    @InjectModel(DMConversation.name) private dmConversationModel: Model<DMConversationDocument>,
+    @InjectModel(DMMessage.name) private dmMessageModel: Model<DMMessageDocument>,
+    @InjectModel(FriendRequest.name) private friendRequestModel: Model<FriendRequestDocument>,
+    @InjectModel(Notification.name) private notificationModel: Model<NotificationDocument>,
+    @InjectModel(Invite.name) private inviteModel: Model<InviteDocument>,
+    @InjectModel(Appeal.name) private appealModel: Model<AppealDocument>,
     private readonly emailService: EmailService,
     private readonly redisService: RedisService,
   ) {
@@ -88,6 +109,15 @@ export class AuthService {
     const isOwner = !!process.env.OWNER_ID && user.username === process.env.OWNER_ID;
     if (!isOwner && user.isPlatformBanned) {
       throw new ForbiddenException('Your account has been permanently banned from this platform.');
+    }
+    if (
+      !isOwner &&
+      user.platformSuspendedUntil &&
+      user.platformSuspendedUntil.getTime() > Date.now()
+    ) {
+      throw new ForbiddenException(
+        `Your account is suspended until ${user.platformSuspendedUntil.toISOString()}.`,
+      );
     }
 
     const accessToken = this.generateAccessToken(user._id.toString(), user.username, isOwner);
@@ -197,6 +227,18 @@ export class AuthService {
 
       // ✅ Check for owner status
       const isOwner = !!process.env.OWNER_ID && user.username === process.env.OWNER_ID;
+      if (!isOwner && user.isPlatformBanned) {
+        throw new ForbiddenException('Your account has been permanently banned from this platform.');
+      }
+      if (
+        !isOwner &&
+        user.platformSuspendedUntil &&
+        user.platformSuspendedUntil.getTime() > Date.now()
+      ) {
+        throw new ForbiddenException(
+          `Your account is suspended until ${user.platformSuspendedUntil.toISOString()}.`,
+        );
+      }
 
       // Generate new access token
       const newAccessToken = this.generateAccessToken(userId, user.username, isOwner);
@@ -214,7 +256,11 @@ export class AuthService {
         '❌ refreshAccessToken error:',
         error instanceof Error ? error.message : error,
       );
-      if (error instanceof UnauthorizedException || error instanceof NotFoundException) {
+      if (
+        error instanceof UnauthorizedException ||
+        error instanceof NotFoundException ||
+        error instanceof ForbiddenException
+      ) {
         throw error;
       }
       throw new UnauthorizedException('Invalid refresh token');
@@ -253,7 +299,369 @@ export class AuthService {
     return { message: 'Password changed successfully. Please log in again with your new password.' };
   }
 
+  async getAccountDetails(userId: string) {
+    const user = await this.userModel.findById(userId).select('username displayName email isVerified').exec();
+    if (!user) throw new NotFoundException('User not found');
+    return {
+      username: user.username,
+      displayName: user.displayName || user.username,
+      email: user.email,
+      isVerified: user.isVerified || false,
+    };
+  }
+
+  async getPrivacySettings(userId: string) {
+    const user = await this.userModel.findById(userId).select('preferences blockedUsers').exec();
+    if (!user) throw new NotFoundException('User not found');
+    const preferences = user.preferences || {};
+    return {
+      lastSeenVisibility: preferences.lastSeenVisibility || 'everyone',
+      showOnlineStatus: preferences.showOnlineStatus !== false,
+      dmPrivacy: preferences.dmPrivacy || 'everyone',
+      roomInvitePrivacy: preferences.roomInvitePrivacy || 'everyone',
+      blockedUsers: user.blockedUsers || [],
+    };
+  }
+
+  async updatePrivacySettings(
+    userId: string,
+    updates: {
+      lastSeenVisibility?: 'everyone' | 'nobody';
+      showOnlineStatus?: boolean;
+      dmPrivacy?: 'everyone' | 'friends' | 'nobody';
+      roomInvitePrivacy?: 'everyone' | 'friends';
+    },
+  ) {
+    const user = await this.userModel.findById(userId).exec();
+    if (!user) throw new NotFoundException('User not found');
+    if (updates.lastSeenVisibility !== undefined && !['everyone', 'nobody'].includes(updates.lastSeenVisibility)) {
+      throw new BadRequestException('Invalid last-seen visibility setting.');
+    }
+    if (updates.showOnlineStatus !== undefined && typeof updates.showOnlineStatus !== 'boolean') {
+      throw new BadRequestException('Online status setting must be a boolean.');
+    }
+    if (updates.dmPrivacy !== undefined && !['everyone', 'friends', 'nobody'].includes(updates.dmPrivacy)) {
+      throw new BadRequestException('Invalid direct-message privacy setting.');
+    }
+    if (updates.roomInvitePrivacy !== undefined && !['everyone', 'friends'].includes(updates.roomInvitePrivacy)) {
+      throw new BadRequestException('Invalid room-invite privacy setting.');
+    }
+
+    user.preferences = { ...(user.preferences || {}), ...updates };
+    await user.save();
+    return this.getPrivacySettings(userId);
+  }
+
+  async getNotificationSettings(userId: string): Promise<{ notificationMode: 'all' | 'mentions_and_dms' | 'nothing' }> {
+    const user = await this.userModel.findById(userId).select('preferences').exec();
+    if (!user) throw new NotFoundException('User not found');
+    return { notificationMode: user.preferences?.notificationMode || 'all' };
+  }
+
+  async updateNotificationSettings(
+    userId: string,
+    updates: { notificationMode?: 'all' | 'mentions_and_dms' | 'nothing' },
+  ): Promise<{ notificationMode: 'all' | 'mentions_and_dms' | 'nothing' }> {
+    const user = await this.userModel.findById(userId).exec();
+    if (!user) throw new NotFoundException('User not found');
+    const notificationMode = updates.notificationMode;
+    if (!notificationMode || !['all', 'mentions_and_dms', 'nothing'].includes(notificationMode)) {
+      throw new BadRequestException('Select a valid notification mode.');
+    }
+
+    user.preferences = { ...(user.preferences || {}), notificationMode };
+    await user.save();
+    return { notificationMode };
+  }
+
+  async getLanguageRegionSettings(userId: string) {
+    const user = await this.userModel.findById(userId).select('preferences').exec();
+    if (!user) throw new NotFoundException('User not found');
+    return user.preferences?.languageRegion || {
+      language: 'en',
+      dateFormat: 'DD/MM/YYYY',
+      timeFormat: '12h',
+      timeZoneMode: 'automatic',
+      manualTimeZone: 'UTC',
+    };
+  }
+
+  async updateLanguageRegionSettings(
+    userId: string,
+    updates: {
+      language?: 'en' | 'es' | 'fr' | 'de' | 'hi' | 'ar' | 'zh' | 'ja';
+      dateFormat?: 'DD/MM/YYYY' | 'MM/DD/YYYY';
+      timeFormat?: '12h' | '24h';
+      timeZoneMode?: 'automatic' | 'manual';
+      manualTimeZone?: string;
+    },
+  ) {
+    const allowedLanguages = ['en', 'es', 'fr', 'de', 'hi', 'ar', 'zh', 'ja'];
+    const allowedDateFormats = ['DD/MM/YYYY', 'MM/DD/YYYY'];
+    const allowedTimeFormats = ['12h', '24h'];
+    const allowedTimeZoneModes = ['automatic', 'manual'];
+    if (!updates.language || !allowedLanguages.includes(updates.language)) {
+      throw new BadRequestException('Select a supported language.');
+    }
+    if (!updates.dateFormat || !allowedDateFormats.includes(updates.dateFormat)) {
+      throw new BadRequestException('Select a supported date format.');
+    }
+    if (!updates.timeFormat || !allowedTimeFormats.includes(updates.timeFormat)) {
+      throw new BadRequestException('Select a supported time format.');
+    }
+    if (!updates.timeZoneMode || !allowedTimeZoneModes.includes(updates.timeZoneMode)) {
+      throw new BadRequestException('Select automatic or manual time zone mode.');
+    }
+    if (!updates.manualTimeZone || updates.manualTimeZone.length > 100) {
+      throw new BadRequestException('Select a valid time zone.');
+    }
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: updates.manualTimeZone });
+    } catch (error) {
+      if (error instanceof RangeError) throw new BadRequestException('Select a valid time zone.');
+      throw error;
+    }
+
+    const user = await this.userModel.findById(userId).exec();
+    if (!user) throw new NotFoundException('User not found');
+    const languageRegion = {
+      language: updates.language,
+      dateFormat: updates.dateFormat,
+      timeFormat: updates.timeFormat,
+      timeZoneMode: updates.timeZoneMode,
+      manualTimeZone: updates.manualTimeZone,
+    };
+    user.preferences = { ...(user.preferences || {}), languageRegion };
+    await user.save();
+    return languageRegion;
+  }
+
+  async updateAccount(
+    userId: string,
+    updates: { displayName?: string; username?: string; email?: string; currentPassword?: string },
+  ) {
+    const user = await this.userModel.findById(userId).exec();
+    if (!user) throw new NotFoundException('User not found');
+
+    const nextDisplayName = updates.displayName === undefined
+      ? undefined
+      : InputSanitizer.sanitizeText(updates.displayName, 50).trim();
+    const nextUsername = updates.username?.trim();
+    const nextEmail = updates.email?.trim().toLowerCase();
+    if (updates.username !== undefined && !nextUsername) {
+      throw new BadRequestException('Username cannot be empty.');
+    }
+    if (updates.email !== undefined && !nextEmail) {
+      throw new BadRequestException('Email address cannot be empty.');
+    }
+
+    const usernameChanged = !!nextUsername && nextUsername !== user.username;
+    const emailChanged = !!nextEmail && nextEmail.toLowerCase() !== user.email.toLowerCase();
+
+    if (updates.displayName !== undefined) {
+      if (!nextDisplayName || nextDisplayName.length > 50) {
+        throw new BadRequestException('Display name must be between 1 and 50 characters.');
+      }
+      user.displayName = nextDisplayName;
+    }
+
+    if (usernameChanged || emailChanged) {
+      if (!updates.currentPassword || !(await this.verifyPassword(updates.currentPassword, user.password))) {
+        throw new BadRequestException('Enter your current password to change your username or email address.');
+      }
+    }
+
+    if (usernameChanged) {
+      if (nextUsername.length < 3 || nextUsername.length > 30 || !/^[a-zA-Z0-9_-]+$/.test(nextUsername)) {
+        throw new BadRequestException('Username must be 3-30 characters and contain only letters, numbers, underscores, or hyphens.');
+      }
+      if (process.env.OWNER_ID && user.username === process.env.OWNER_ID) {
+        throw new ForbiddenException('The configured owner username cannot be changed.');
+      }
+
+      const escapedUsername = nextUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const existingUsername = await this.userModel.findOne({
+        _id: { $ne: user._id },
+        username: { $regex: `^${escapedUsername}$`, $options: 'i' },
+      }).exec();
+      if (existingUsername) throw new ConflictException('That username is already taken.');
+    }
+
+    if (emailChanged) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+        throw new BadRequestException('Enter a valid email address.');
+      }
+      const existingEmail = await this.userModel.findOne({
+        _id: { $ne: user._id },
+        email: { $regex: `^${nextEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
+      }).exec();
+      if (existingEmail) throw new ConflictException('That email address is already registered.');
+    }
+
+    if (usernameChanged) {
+      await this.renameUsernameReferences(user.username, nextUsername);
+      user.username = nextUsername;
+    }
+
+    if (emailChanged) {
+      user.email = nextEmail;
+      user.isVerified = false;
+      await this.redis.del([`otp:${userId}`, `otp_cooldown:${userId}`, `otp_attempts:${userId}`]);
+    }
+
+    try {
+      await user.save();
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 11000) {
+        throw new ConflictException('That username or email address is already in use.');
+      }
+      throw error;
+    }
+
+    return {
+      username: user.username,
+      displayName: user.displayName || user.username,
+      email: user.email,
+      isVerified: user.isVerified || false,
+    };
+  }
+
+  async deleteAccount(userId: string, password: string): Promise<{ message: string }> {
+    const user = await this.userModel.findById(userId).exec();
+    if (!user) throw new NotFoundException('User not found');
+    if (!password || !(await this.verifyPassword(password, user.password))) {
+      throw new BadRequestException('Incorrect password.');
+    }
+
+    await this.redis.set(`account_deleted:${userId}`, '1', { EX: 15 * 60 });
+    await this.friendRequestModel.deleteMany({ $or: [{ from: user.username }, { to: user.username }] }).exec();
+    await this.notificationModel.deleteMany({ recipientUsername: user.username }).exec();
+    await this.userModel.deleteOne({ _id: userId }).exec();
+
+    return { message: 'Your account has been permanently deleted. Existing messages and conversation history have been preserved.' };
+  }
+
+  private async replaceArrayUsername(
+    model: Model<any>,
+    field: string,
+    oldUsername: string,
+    newUsername: string,
+  ): Promise<void> {
+    await model.updateMany(
+      { [field]: oldUsername },
+      { $set: { [`${field}.$[accountUsername]`]: newUsername } },
+      { arrayFilters: [{ accountUsername: oldUsername }] },
+    ).exec();
+  }
+
+  private async renameUsernameReferences(oldUsername: string, newUsername: string): Promise<void> {
+    await this.userModel.updateMany(
+      { blockedUsers: oldUsername },
+      { $set: { 'blockedUsers.$[accountUsername]': newUsername } },
+      { arrayFilters: [{ accountUsername: oldUsername }] },
+    ).exec();
+
+    const roomArrayFields = ['members', 'moderators', 'bannedUsers', 'mutedUsers'];
+    for (const field of roomArrayFields) {
+      await this.replaceArrayUsername(this.roomModel, field, oldUsername, newUsername);
+    }
+    await this.roomModel.updateMany({ createdBy: oldUsername }, { $set: { createdBy: newUsername } }).exec();
+
+    const roomsWithMutes = await this.roomModel.find({
+      $or: [
+        { [`mutes.${oldUsername}`]: { $exists: true } },
+        { 'mutes.mutedBy': oldUsername },
+      ],
+    }).exec();
+    for (const room of roomsWithMutes) {
+      const mutes = { ...(room.mutes || {}) };
+      if (mutes[oldUsername]) {
+        mutes[newUsername] = mutes[oldUsername];
+        delete mutes[oldUsername];
+      }
+      for (const mute of Object.values(mutes)) {
+        if (mute.mutedBy === oldUsername) mute.mutedBy = newUsername;
+      }
+      await this.roomModel.updateOne({ _id: room._id }, { $set: { mutes } }).exec();
+    }
+
+    await this.messageModel.updateMany({ sender: oldUsername }, { $set: { sender: newUsername } }).exec();
+    await this.messageModel.updateMany(
+      { 'replyToMessage.sender': oldUsername },
+      { $set: { 'replyToMessage.sender': newUsername } },
+    ).exec();
+    for (const field of ['mentions', 'readBy']) {
+      await this.replaceArrayUsername(this.messageModel, field, oldUsername, newUsername);
+    }
+    await this.messageModel.updateMany(
+      { 'reactions.users': oldUsername },
+      { $set: { 'reactions.$[reaction].users.$[accountUsername]': newUsername } },
+      { arrayFilters: [{ 'reaction.users': oldUsername }, { accountUsername: oldUsername }] },
+    ).exec();
+
+    for (const field of ['participants', 'deletedBy']) {
+      await this.replaceArrayUsername(this.dmConversationModel, field, oldUsername, newUsername);
+    }
+    await this.dmConversationModel.updateMany(
+      { lastMessageSender: oldUsername },
+      { $set: { lastMessageSender: newUsername } },
+    ).exec();
+    await this.dmConversationModel.updateMany(
+      { [`unreadCount.${oldUsername}`]: { $exists: true } },
+      { $rename: { [`unreadCount.${oldUsername}`]: `unreadCount.${newUsername}` } },
+    ).exec();
+
+    await this.dmMessageModel.updateMany(
+      { $or: [{ sender: oldUsername }, { receiver: oldUsername }] },
+      [
+        {
+          $set: {
+            sender: { $cond: [{ $eq: ['$sender', oldUsername] }, newUsername, '$sender'] },
+            receiver: { $cond: [{ $eq: ['$receiver', oldUsername] }, newUsername, '$receiver'] },
+          },
+        },
+      ],
+    ).exec();
+    await this.dmMessageModel.updateMany(
+      { 'replyToMessage.sender': oldUsername },
+      { $set: { 'replyToMessage.sender': newUsername } },
+    ).exec();
+    await this.dmMessageModel.updateMany(
+      { 'reactions.users': oldUsername },
+      { $set: { 'reactions.$[reaction].users.$[accountUsername]': newUsername } },
+      { arrayFilters: [{ 'reaction.users': oldUsername }, { accountUsername: oldUsername }] },
+    ).exec();
+
+    await this.friendRequestModel.updateMany({ from: oldUsername }, { $set: { from: newUsername } }).exec();
+    await this.friendRequestModel.updateMany({ to: oldUsername }, { $set: { to: newUsername } }).exec();
+    await this.notificationModel.updateMany(
+      { recipientUsername: oldUsername },
+      { $set: { recipientUsername: newUsername } },
+    ).exec();
+    for (const field of ['mentionedBy', 'invitedBy', 'kickedBy', 'bannedBy', 'mutedBy', 'unmutedBy', 'promotedBy']) {
+      await this.notificationModel.updateMany(
+        { [`data.${field}`]: oldUsername },
+        { $set: { [`data.${field}`]: newUsername } },
+      ).exec();
+    }
+    await this.roomBanModel.updateMany({ username: oldUsername }, { $set: { username: newUsername } }).exec();
+    await this.roomBanModel.updateMany({ bannedBy: oldUsername }, { $set: { bannedBy: newUsername } }).exec();
+    await this.moderationLogModel.updateMany({ moderator: oldUsername }, { $set: { moderator: newUsername } }).exec();
+    await this.moderationLogModel.updateMany({ targetUser: oldUsername }, { $set: { targetUser: newUsername } }).exec();
+    await this.inviteModel.updateMany({ createdBy: oldUsername }, { $set: { createdBy: newUsername } }).exec();
+    await this.replaceArrayUsername(this.inviteModel, 'usedBy', oldUsername, newUsername);
+    await this.appealModel.updateMany({ username: oldUsername }, { $set: { username: newUsername } }).exec();
+    await this.appealModel.updateMany({ bannedBy: oldUsername }, { $set: { bannedBy: newUsername } }).exec();
+    await this.appealModel.updateMany({ reviewedBy: oldUsername }, { $set: { reviewedBy: newUsername } }).exec();
+  }
+
   // --- 📧 EMAIL VERIFICATION (OTP) ---
+
+  async getEmailVerificationStatus(userId: string): Promise<{ isVerified: boolean }> {
+    const user = await this.userModel.findById(userId).select('isVerified');
+    if (!user) throw new NotFoundException('User not found');
+    return { isVerified: user.isVerified || false };
+  }
   
   async generateAndSendOtp(userId: string): Promise<{ message: string }> {
     const user = await this.userModel.findById(userId);

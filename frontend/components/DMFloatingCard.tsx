@@ -8,7 +8,7 @@ import {
     Mic, MicOff, Copy, Reply, Ban, Forward, Pin, PinOff, Flag, AtSign
 } from 'lucide-react';
 import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
-import { useDarkMode } from '../pages/_app';
+import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import socket from '../utils/socket';
 import { resolveMediaUrl } from '../utils/media-url';
 import { TENOR_API_KEY } from '../utils/tenor';
@@ -90,17 +90,6 @@ const getStatusColor = (status?: string) => {
     }
 };
 
-const formatTime = (timeString?: string) => {
-    if (!timeString) return '';
-    const date = new Date(timeString);
-    const now = new Date();
-    const diff = now.getTime() - date.getTime();
-    if (diff < 60 * 1000) return 'now';
-    if (diff < 24 * 60 * 60 * 1000) return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    if (diff < 7 * 24 * 60 * 60 * 1000) return date.toLocaleDateString([], { weekday: 'short' });
-    return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-};
-
 export default function DMFloatingCard({
     isOpen, onClose, onMinimize, currentUser, conversations, activeDMConversation,
     dmMessages, dmUnreadTotal, onStartDM, onSendDMMessage, onDeleteDM,
@@ -150,6 +139,7 @@ export default function DMFloatingCard({
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const { darkMode } = useDarkMode();
+    const { formatTime, formatRelativeTimestamp } = useLanguageRegion();
 
     const handleMinimizeToggle = () => {
         setIsMinimized(!isMinimized);
@@ -489,7 +479,7 @@ export default function DMFloatingCard({
                                         {conv.otherUser.displayName || conv.otherUser.username}
                                     </span>
                                     <span className="text-[10px] shrink-0 ml-2" style={{ color: 'var(--text-muted)' }}>
-                                        {formatTime(conv.lastMessageAt)}
+                                        {formatRelativeTimestamp(conv.lastMessageAt)}
                                     </span>
                                 </div>
                                 <div className="flex items-center gap-1.5 overflow-hidden">

@@ -39,6 +39,7 @@ export class NotificationService {
         const query: any = {
             recipientUsername: username,
             isDeleted: false,
+            type: { $ne: 'dm_received' },
         };
 
         if (unreadOnly) {
@@ -59,6 +60,7 @@ export class NotificationService {
             recipientUsername: username,
             isRead: false,
             isDeleted: false,
+            type: { $ne: 'dm_received' },
         });
     }
 
@@ -123,15 +125,18 @@ export class NotificationService {
         recipientUsername: string,
         invitedBy: string,
         roomName: string,
-        inviteId: string
+        inviteCode: string | null,
+        roomId: string,
     ): Promise<NotificationDocument> {
         return this.createNotification({
             recipientUsername,
             type: 'room_invite',
             title: 'Room invitation',
             message: `${invitedBy} invited you to join ${roomName}`,
-            data: { inviteId, roomName, invitedBy },
-            actionUrl: `/invite/${inviteId}`,
+            data: { inviteCode, roomId, roomName, invitedBy },
+            actionUrl: inviteCode
+                ? `/invite/${encodeURIComponent(inviteCode)}`
+                : `/room/${encodeURIComponent(roomName)}`,
             expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
         });
     }
@@ -342,5 +347,33 @@ export class NotificationService {
             expiresAt: { $lt: new Date() },
         });
         return result.deletedCount;
+    }
+
+    async createPlatformModerationNotification(
+        recipientUsername: string,
+        type: 'platform_banned' | 'platform_suspended' | 'platform_warning',
+        moderator: string,
+        reason: string,
+        suspendedUntil?: Date,
+    ): Promise<NotificationDocument> {
+        const title = type === 'platform_banned'
+            ? 'Platform account banned'
+            : type === 'platform_suspended'
+                ? 'Platform account suspended'
+                : 'Platform warning';
+        const message = type === 'platform_suspended' && suspendedUntil
+            ? `Your account was suspended by ${moderator} until ${suspendedUntil.toISOString()}.${reason ? ` Reason: ${reason}` : ''}`
+            : type === 'platform_banned'
+                ? `Your account was permanently banned by ${moderator}.${reason ? ` Reason: ${reason}` : ''}`
+                : `You received a warning from ${moderator}.${reason ? ` Reason: ${reason}` : ''}`;
+
+        return this.createNotification({
+            recipientUsername,
+            type,
+            title,
+            message,
+            data: { moderator, reason, suspendedUntil },
+            expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+        });
     }
 }

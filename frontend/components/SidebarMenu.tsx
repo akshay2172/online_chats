@@ -6,11 +6,17 @@ import {
     ChevronLeft, Moon, Sun, Eye, Lock, Palette, Globe,
     UserPlus, Ban, Search, ExternalLink
 } from 'lucide-react';
-import { useDarkMode } from '../pages/_app';
+import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import NotificationCenter from './NotificationCenter';
 import DirectMessages from './DirectMessages';
 import RoomManager from './RoomManager';
 import ProfileCard, { type RoomModerationContext } from './ProfileCard';
+import AccountSettings from './AccountSettings';
+import PrivacySettings from './PrivacySettings';
+import NotificationSettings, { type MessageNotificationMode } from './NotificationSettings';
+import LanguageRegionSettings from './LanguageRegionSettings';
+import FollowingPanel from './FollowingPanel';
+import ModerationReportsPanel from './ModerationReportsPanel';
 import { disconnectSocket } from '../utils/socket';
 
 // ─── Types ────────────────────────────────────────────────────
@@ -32,6 +38,7 @@ interface SidebarMenuProps {
     // Notifications
     notificationUnreadCount?: number;
     onNotificationUnreadCountChange?: (count: number) => void;
+    onNotificationModeChange?: (mode: MessageNotificationMode) => void;
     // DM props
     dmConversations: any[];
     activeDMConversation: any;
@@ -57,6 +64,8 @@ interface SidebarMenuProps {
     onUnbanUser: (room: string, username: string) => void;
     onGetRoomBans: (room: string) => void;
     onUpdateProfile?: (updates: any) => void;
+    onAccountUsernameChanged?: (username: string) => Promise<void>;
+    onAccountDisplayNameChanged?: (displayName: string) => void;
     onAvatarUpload?: (file: File) => Promise<string>;
     onCoverUpload?: (file: File) => Promise<string>;
     // Pinned & media
@@ -67,7 +76,7 @@ interface SidebarMenuProps {
     allSiteUsers?: any[];
     onBlockUser?: (username: string) => void;
     onUnblockUser?: (username: string) => void;
-    onReportProfile?: (username: string) => void;
+    onReportProfile?: (username: string, reason: string, details?: string) => Promise<void>;
     onInviteToRoom?: (username: string) => void;
     roomModeration?: RoomModerationContext;
     // Friends
@@ -83,6 +92,8 @@ type PanelType =
     | 'profile'
     | 'viewUserProfile'
     | 'friends'
+    | 'following'
+    | 'moderationReports'
     | 'siteUsers'
     | 'notifications'
     | 'directMessages'
@@ -96,7 +107,7 @@ type PanelType =
     | 'about';
 
 type SiteUsersTab = 'all' | 'blocked';
-type SettingsTab = 'account' | 'privacy' | 'notifications' | 'chat' | 'appearance' | 'language';
+type SettingsTab = 'account' | 'privacy' | 'notifications' | 'appearance' | 'languageRegion';
 
 // ─── Component ────────────────────────────────────────────────
 export default function SidebarMenu(props: SidebarMenuProps) {
@@ -110,6 +121,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
     const [viewingProfileUsername, setViewingProfileUsername] = useState<string>('');
     const [friendsTab, setFriendsTab] = useState<'list' | 'requests'>('list');
     const { darkMode, toggleDarkMode } = useDarkMode();
+    const { t } = useLanguageRegion();
 
     const handleStartDM = (username: string) => {
         if (props.isGuest) return;
@@ -179,20 +191,24 @@ export default function SidebarMenu(props: SidebarMenuProps) {
         danger?: boolean;
         guestHidden?: boolean;
     }> = [
-            { icon: <User className="w-5 h-5" />, label: 'Profile', panel: 'profile', guestHidden: true },
-            { icon: <UserPlus className="w-5 h-5" />, label: 'Friends', panel: 'friends', guestHidden: true },
-            { icon: <Users className="w-5 h-5" />, label: 'Site Users', panel: 'siteUsers' },
-            { icon: <Bell className="w-5 h-5" />, label: 'Notifications', panel: 'notifications', badge: props.notificationUnreadCount },
-            { icon: <MessageCircle className="w-5 h-5" />, label: 'Direct Messages', action: () => window.dispatchEvent(new CustomEvent('openDMCard')), badge: props.dmUnreadTotal, guestHidden: true },
-            { icon: <Home className="w-5 h-5" />, label: 'Rooms', panel: 'rooms', dividerAfter: true },
-            { icon: <Settings className="w-5 h-5" />, label: 'Settings', panel: 'settings' },
-            { icon: <FileText className="w-5 h-5" />, label: 'Media & Files', panel: 'mediaFiles' },
-            { icon: <Pin className="w-5 h-5" />, label: 'Pinned Messages', panel: 'pinnedMessages', badge: props.pinnedMessages.length || undefined, dividerAfter: true },
-            { icon: <HelpCircle className="w-5 h-5" />, label: 'Help / FAQ', panel: 'help' },
-            { icon: <AlertTriangle className="w-5 h-5" />, label: 'Report a Problem', panel: 'report' },
-            { icon: <Shield className="w-5 h-5" />, label: 'Terms & Privacy Policy', panel: 'terms' },
-            { icon: <Info className="w-5 h-5" />, label: 'About', panel: 'about', dividerAfter: true },
-            { icon: <LogOut className="w-5 h-5" />, label: 'Logout', action: handleLogout, danger: true },
+            { icon: <User className="w-5 h-5" />, label: t('Profile'), panel: 'profile', guestHidden: true },
+            { icon: <UserPlus className="w-5 h-5" />, label: t('Friends'), panel: 'friends', badge: props.friendRequests?.length, guestHidden: true },
+            { icon: <UserPlus className="w-5 h-5" />, label: t('Following'), panel: 'following', guestHidden: true },
+            { icon: <Users className="w-5 h-5" />, label: t('Site Users'), panel: 'siteUsers' },
+            { icon: <Bell className="w-5 h-5" />, label: t('Notifications'), panel: 'notifications', badge: props.notificationUnreadCount },
+            { icon: <MessageCircle className="w-5 h-5" />, label: t('Direct Messages'), action: () => window.dispatchEvent(new CustomEvent('openDMCard')), badge: props.dmUnreadTotal, guestHidden: true },
+            { icon: <Home className="w-5 h-5" />, label: t('Rooms'), panel: 'rooms', dividerAfter: true },
+            { icon: <Settings className="w-5 h-5" />, label: t('Settings'), panel: 'settings' },
+            { icon: <FileText className="w-5 h-5" />, label: t('Media & Files'), panel: 'mediaFiles' },
+            { icon: <Pin className="w-5 h-5" />, label: t('Pinned Messages'), panel: 'pinnedMessages', badge: props.pinnedMessages.length || undefined, dividerAfter: true },
+            { icon: <HelpCircle className="w-5 h-5" />, label: t('Help / FAQ'), panel: 'help' },
+            { icon: <AlertTriangle className="w-5 h-5" />, label: t('Report a Problem'), panel: 'report' },
+            { icon: <Shield className="w-5 h-5" />, label: t('Terms & Privacy Policy'), panel: 'terms' },
+            { icon: <Info className="w-5 h-5" />, label: t('About'), panel: 'about', dividerAfter: true },
+            ...(!props.isGuest && ['owner', 'admin', 'global_mod'].includes(props.currentUserGlobalRole || props.currentUserRole)
+                ? [{ icon: <Shield className="w-5 h-5" />, label: t('Moderation Reports'), panel: 'moderationReports' as PanelType }]
+                : []),
+            { icon: <LogOut className="w-5 h-5" />, label: t('Logout'), action: handleLogout, danger: true },
         ];
 
     const filteredMenuItems = menuItems.filter(item => !(item.guestHidden && props.isGuest));
@@ -205,6 +221,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                     <ProfileCard
                         username={props.username}
                         isOwnProfile={true}
+                        isGuest={props.isGuest}
                         onUpdateProfile={props.onUpdateProfile}
                         onAvatarUpload={props.onAvatarUpload}
                         onCoverUpload={props.onCoverUpload}
@@ -227,6 +244,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                     <ProfileCard
                         username={viewingProfileUsername}
                         isOwnProfile={viewingProfileUsername === props.username}
+                        isGuest={props.isGuest}
                         onStartDM={handleStartDM}
                         onSendFriendRequest={props.onSendFriendRequest}
                         onBlockUser={props.onBlockUser}
@@ -248,6 +266,19 @@ export default function SidebarMenu(props: SidebarMenuProps) {
 
             case 'friends':
                 return renderFriendsPanel();
+
+            case 'following':
+                return (
+                    <FollowingPanel
+                        onViewProfile={username => {
+                            setViewingProfileUsername(username);
+                            setActivePanel('viewUserProfile');
+                        }}
+                    />
+                );
+
+            case 'moderationReports':
+                return <ModerationReportsPanel />;
 
             case 'siteUsers':
                 return renderSiteUsersPanel();
@@ -347,9 +378,9 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                             }}
                         >
                             {tab === 'all' ? (
-                                <span className="flex items-center justify-center gap-1.5"><Eye className="w-4 h-4" /> View All</span>
+                                <span className="flex items-center justify-center gap-1.5"><Eye className="w-4 h-4" /> {t('View All')}</span>
                             ) : (
-                                <span className="flex items-center justify-center gap-1.5"><Ban className="w-4 h-4" /> Blocked</span>
+                                <span className="flex items-center justify-center gap-1.5"><Ban className="w-4 h-4" /> {t('Blocked')}</span>
                             )}
                         </button>
                     ))}
@@ -362,7 +393,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         type="text"
                         value={siteUsersTab === 'all' ? siteUserSearch : blockedUserSearch}
                         onChange={(e) => siteUsersTab === 'all' ? setSiteUserSearch(e.target.value) : setBlockedUserSearch(e.target.value)}
-                        placeholder={siteUsersTab === 'all' ? 'Search users...' : 'Search blocked users...'}
+                        placeholder={t(siteUsersTab === 'all' ? 'Search users...' : 'Search blocked users...')}
                         className="w-full pl-10 pr-4 py-2.5 rounded-lg border text-sm outline-none focus:ring-2 focus:ring-blue-500"
                         style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
                     />
@@ -389,7 +420,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                             ))
                             : (
                                 <p className="text-sm text-center py-6" style={{ color: 'var(--text-muted)' }}>
-                                    {siteUserSearch ? 'No users found' : 'No registered users found'}
+                                    {siteUserSearch ? t('No users found') : t('No registered users found')}
                                 </p>
                             )
                         }
@@ -410,14 +441,14 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                             onClick={() => props.onUnblockUser!(username)}
                                             className="text-xs px-3 py-1.5 rounded-lg font-medium transition-colors bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900/20 dark:text-green-400 dark:hover:bg-green-900/40"
                                         >
-                                            Unblock
+                                            {t('Unblock')}
                                         </button>
                                     )}
                                 </div>
                             ))
                             : (
                                 <p className="text-sm text-center py-6" style={{ color: 'var(--text-muted)' }}>
-                                    {blockedUserSearch ? 'No blocked users found' : 'No blocked users'}
+                                    {t(blockedUserSearch ? 'No blocked users found' : 'No blocked users')}
                                 </p>
                             )
                         }
@@ -445,7 +476,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         }}
                     >
                         <span className="flex items-center justify-center gap-1.5">
-                            <Users className="w-4 h-4" /> My Friends {friendsList.length > 0 && `(${friendsList.length})`}
+                            <Users className="w-4 h-4" /> {t('My Friends')} {friendsList.length > 0 && `(${friendsList.length})`}
                         </span>
                     </button>
                     <button
@@ -457,7 +488,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         }}
                     >
                         <span className="flex items-center justify-center gap-1.5">
-                            <Bell className="w-4 h-4" /> Requests
+                            <Bell className="w-4 h-4" /> {t('Requests')}
                             {requestsList.length > 0 && (
                                 <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-red-500 text-white">{requestsList.length}</span>
                             )}
@@ -486,7 +517,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                                 {friend.displayName || friend.username}
                                             </span>
                                             <span className="text-xs capitalize" style={{ color: friend.status === 'online' ? '#22c55e' : 'var(--text-muted)' }}>
-                                                {friend.status || 'offline'}
+                                                {t(friend.status || 'offline')}
                                             </span>
                                         </div>
                                     </div>
@@ -496,7 +527,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                                 onClick={() => handleStartDM(friend.username)}
                                                 className="p-2 rounded-lg transition-colors hover:opacity-80"
                                                 style={{ backgroundColor: 'var(--bg-secondary)' }}
-                                                title="Send Message"
+                                                title={t('Send Message')}
                                             >
                                                 <MessageCircle className="w-4 h-4" style={{ color: 'var(--accent-color)' }} />
                                             </button>
@@ -506,7 +537,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                                 onClick={() => props.onRemoveFriend!(friend.username)}
                                                 className="p-2 rounded-lg transition-colors hover:opacity-80 text-red-500"
                                                 style={{ backgroundColor: 'var(--bg-secondary)' }}
-                                                title="Remove Friend"
+                                                title={t('Remove Friend')}
                                             >
                                                 <X className="w-4 h-4" />
                                             </button>
@@ -517,8 +548,8 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         ) : (
                             <div className="flex flex-col items-center justify-center py-12 opacity-50">
                                 <UserPlus className="w-16 h-16 mb-3" style={{ color: 'var(--text-muted)' }} />
-                                <p className="text-base font-medium" style={{ color: 'var(--text-muted)' }}>No friends yet</p>
-                                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>Click on a user and send a friend request!</p>
+                                <p className="text-base font-medium" style={{ color: 'var(--text-muted)' }}>{t('No friends yet')}</p>
+                                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>{t('Click on a user and send a friend request!')}</p>
                             </div>
                         )}
                     </div>
@@ -542,7 +573,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                             <span className="text-sm font-medium block" style={{ color: 'var(--text-primary)' }}>
                                                 {req.fromUser?.displayName || req.from}
                                             </span>
-                                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>wants to be friends</span>
+                                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('wants to be friends')}</span>
                                         </div>
                                     </div>
                                     <div className="flex items-center gap-1.5">
@@ -553,14 +584,14 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                                     className="px-3 py-1.5 rounded-lg text-xs font-medium text-white transition-colors hover:opacity-90"
                                                     style={{ backgroundColor: '#22c55e' }}
                                                 >
-                                                    Accept
+                                                    {t('Accept')}
                                                 </button>
                                                 <button
                                                     onClick={() => props.onRespondFriendRequest!(req._id, 'reject')}
                                                     className="px-3 py-1.5 rounded-lg text-xs font-medium transition-colors hover:opacity-90"
                                                     style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-muted)' }}
                                                 >
-                                                    Decline
+                                                    {t('Decline')}
                                                 </button>
                                             </>
                                         )}
@@ -570,7 +601,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         ) : (
                             <div className="flex flex-col items-center justify-center py-12 opacity-50">
                                 <Bell className="w-16 h-16 mb-3" style={{ color: 'var(--text-muted)' }} />
-                                <p className="text-base font-medium" style={{ color: 'var(--text-muted)' }}>No pending requests</p>
+                                <p className="text-base font-medium" style={{ color: 'var(--text-muted)' }}>{t('No pending requests')}</p>
                             </div>
                         )}
                     </div>
@@ -581,12 +612,11 @@ export default function SidebarMenu(props: SidebarMenuProps) {
 
     // ─── Settings Panel ─────────────────────────────────────────
     const settingsItems: Array<{ key: SettingsTab; icon: React.ReactNode; label: string }> = [
-        { key: 'account', icon: <User className="w-5 h-5" />, label: 'Account Settings' },
-        { key: 'privacy', icon: <Lock className="w-5 h-5" />, label: 'Privacy' },
-        { key: 'notifications', icon: <Bell className="w-5 h-5" />, label: 'Notifications' },
-        { key: 'chat', icon: <MessageCircle className="w-5 h-5" />, label: 'Chat Settings' },
-        { key: 'appearance', icon: <Palette className="w-5 h-5" />, label: 'Appearance' },
-        { key: 'language', icon: <Globe className="w-5 h-5" />, label: 'Language' },
+        { key: 'account', icon: <User className="w-5 h-5" />, label: t('Account Settings') },
+        { key: 'privacy', icon: <Lock className="w-5 h-5" />, label: t('Privacy') },
+        { key: 'notifications', icon: <Bell className="w-5 h-5" />, label: t('Notifications') },
+        { key: 'appearance', icon: <Palette className="w-5 h-5" />, label: t('Appearance') },
+        { key: 'languageRegion', icon: <Globe className="w-5 h-5" />, label: t('Language & Region') },
     ];
 
     const renderSettingsPanel = () => {
@@ -618,63 +648,47 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                     className="flex items-center gap-2 text-base font-medium transition-colors"
                     style={{ color: 'var(--accent-color)' }}
                 >
-                    <ChevronLeft className="w-4 h-4" /> Back to Settings
+                    <ChevronLeft className="w-4 h-4" /> {t('Back to Settings')}
                 </button>
 
                 {settingsTab === 'account' && (
                     <div className="space-y-3">
-                        <h4 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Account Settings</h4>
-                        <p className="text-base" style={{ color: 'var(--text-secondary)' }}>
-                            Manage your account details from your Profile panel.
-                        </p>
-                        <button
-                            onClick={() => { setActivePanel('profile'); setSettingsTab(null); }}
-                            className="w-full py-2.5 rounded-lg text-base font-medium text-white transition-colors"
-                            style={{ backgroundColor: 'var(--accent-color)' }}
-                        >
-                            Go to Profile
-                        </button>
+                        <h4 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Account Settings')}</h4>
+                        <AccountSettings
+                            isGuest={props.isGuest}
+                            onUsernameChanged={props.onAccountUsernameChanged}
+                            onDisplayNameChanged={(displayName) => {
+                                props.onUpdateProfile?.({ displayName });
+                                props.onAccountDisplayNameChanged?.(displayName);
+                            }}
+                        />
                     </div>
                 )}
 
                 {settingsTab === 'privacy' && (
                     <div className="space-y-3">
-                        <h4 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Privacy</h4>
-                        <div className="space-y-2">
-                            <SettingsToggle label="Allow direct messages from anyone" defaultChecked={true} storageKey="privacy_allowDMs" />
-                            <SettingsToggle label="Show online status" defaultChecked={true} storageKey="privacy_showOnline" />
-                            <SettingsToggle label="Show read receipts" defaultChecked={true} storageKey="privacy_readReceipts" />
-                        </div>
+                        <h4 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Privacy')}</h4>
+                        <PrivacySettings
+                            isGuest={props.isGuest}
+                            blockedUsers={props.blockedUsers}
+                            onUnblockUser={props.onUnblockUser}
+                        />
                     </div>
                 )}
 
                 {settingsTab === 'notifications' && (
                     <div className="space-y-3">
-                        <h4 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Notification Preferences</h4>
-                        <div className="space-y-2">
-                            <SettingsToggle label="Message notifications" defaultChecked={true} storageKey="notif_messages" />
-                            <SettingsToggle label="Mention notifications" defaultChecked={true} storageKey="notif_mentions" />
-                            <SettingsToggle label="Sound enabled" defaultChecked={true} storageKey="notif_sound" />
-                            <SettingsToggle label="DM notifications" defaultChecked={true} storageKey="notif_dm" />
-                        </div>
-                    </div>
-                )}
-
-                {settingsTab === 'chat' && (
-                    <div className="space-y-3">
-                        <h4 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Chat Settings</h4>
-                        <div className="space-y-2">
-                            <SettingsToggle label="Show link previews" defaultChecked={true} storageKey="chat_linkPreviews" />
-                            <SettingsToggle label="Show timestamps" defaultChecked={true} storageKey="chat_timestamps" />
-                            <SettingsToggle label="Auto-play GIFs" defaultChecked={true} storageKey="chat_autoGifs" />
-                            <SettingsToggle label="Compact mode" defaultChecked={false} storageKey="chat_compact" />
-                        </div>
+                        <h4 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Notification Preferences')}</h4>
+                        <NotificationSettings
+                            isGuest={props.isGuest}
+                            onModeChange={props.onNotificationModeChange || (() => undefined)}
+                        />
                     </div>
                 )}
 
                 {settingsTab === 'appearance' && (
                     <div className="space-y-4">
-                        <h4 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Appearance</h4>
+                        <h4 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Appearance')}</h4>
                         <div
                             className="flex items-center justify-between p-4 rounded-xl border"
                             style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}
@@ -683,7 +697,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                 {darkMode ? <Moon className="w-5 h-5 text-indigo-400" /> : <Sun className="w-5 h-5 text-yellow-500" />}
                                 <div>
                                     <span className="text-base font-medium" style={{ color: 'var(--text-primary)' }}>
-                                        {darkMode ? 'Dark Mode' : 'Light Mode'}
+                                        {darkMode ? t('Dark Mode') : t('Light Mode')}
                                     </span>
                                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                                         {darkMode ? 'Easy on the eyes' : 'Bright and clean'}
@@ -702,24 +716,10 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                     </div>
                 )}
 
-                {settingsTab === 'language' && (
+                {settingsTab === 'languageRegion' && (
                     <div className="space-y-3">
-                        <h4 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Language</h4>
-                        <select
-                            className="w-full p-3 rounded-lg border text-base"
-                            style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
-                            defaultValue="en"
-                        >
-                            <option value="en">English</option>
-                            <option value="es">Español</option>
-                            <option value="fr">Français</option>
-                            <option value="de">Deutsch</option>
-                            <option value="hi">हिन्दी</option>
-                            <option value="ar">العربية</option>
-                            <option value="zh">中文</option>
-                            <option value="ja">日本語</option>
-                        </select>
-                        <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Language changes will apply to the UI. Chat messages will remain in their original language.</p>
+                        <h4 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Language & Region')}</h4>
+                        <LanguageRegionSettings isGuest={props.isGuest} />
                     </div>
                 )}
             </div>
@@ -740,10 +740,10 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                 <FileText className="w-5 h-5 shrink-0" style={{ color: 'var(--accent-color)' }} />
                                 <div className="min-w-0 flex-1">
                                     <p className="text-sm font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                                        {m.fileData?.originalName || m.fileData?.filename || 'Media file'}
+                                        {m.fileData?.originalName || m.fileData?.filename || t('Media file')}
                                     </p>
                                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                                        Shared by {m.sender}
+                                        {t('Shared by')} {m.sender}
                                     </p>
                                 </div>
                             </div>
@@ -752,7 +752,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                 ) : (
                     <div className="flex flex-col items-center justify-center py-12 opacity-50">
                         <FileText className="w-16 h-16 mb-3" style={{ color: 'var(--text-muted)' }} />
-                        <p className="text-base font-medium" style={{ color: 'var(--text-muted)' }}>No media or files shared yet</p>
+                        <p className="text-base font-medium" style={{ color: 'var(--text-muted)' }}>{t('No media or files shared yet')}</p>
                     </div>
                 )}
             </div>
@@ -777,7 +777,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
             ) : (
                 <div className="flex flex-col items-center justify-center py-12 opacity-50">
                     <Pin className="w-16 h-16 mb-3" style={{ color: 'var(--text-muted)' }} />
-                    <p className="text-base font-medium" style={{ color: 'var(--text-muted)' }}>No pinned messages</p>
+                    <p className="text-base font-medium" style={{ color: 'var(--text-muted)' }}>{t('No pinned messages')}</p>
                 </div>
             )}
         </div>
@@ -786,11 +786,11 @@ export default function SidebarMenu(props: SidebarMenuProps) {
     // ─── Help / FAQ Panel ───────────────────────────────────────
     const renderHelpPanel = () => {
         const faqs = [
-            { q: 'How do I create a room?', a: 'Open the Rooms panel from the menu and click "Create Room". Choose a name and visibility (public or private).' },
-            { q: 'How do I send a direct message?', a: 'Click on a user in the user list or go to Direct Messages from the menu.' },
-            { q: 'How do I block someone?', a: 'Click on their profile and use the block option. You can manage blocked users from Site Users > Blocked.' },
-            { q: 'How do I change my avatar?', a: 'Go to your Profile and click on your avatar image to upload a new one.' },
-            { q: 'How do I use dark mode?', a: 'Go to Settings > Appearance and toggle the dark mode switch.' },
+            { q: t('How do I create a room?'), a: t('Open the Rooms panel from the menu and click "Create Room". Choose a name and visibility (public or private).') },
+            { q: t('How do I send a direct message?'), a: t('Click on a user in the user list or go to Direct Messages from the menu.') },
+            { q: t('How do I block someone?'), a: t('Click on their profile and use the block option. You can manage blocked users from Site Users > Blocked.') },
+            { q: t('How do I change my avatar?'), a: t('Go to your Profile and click on your avatar image to upload a new one.') },
+            { q: t('How do I use dark mode?'), a: t('Go to Settings > Appearance and toggle the dark mode switch.') },
         ];
         return (
             <div className="space-y-3">
@@ -818,18 +818,18 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                         </svg>
                     </div>
-                    <h4 className="font-semibold text-lg mb-1" style={{ color: 'var(--text-primary)' }}>Thank you!</h4>
-                    <p className="text-base" style={{ color: 'var(--text-secondary)' }}>Your report has been submitted. We'll look into it.</p>
+                    <h4 className="font-semibold text-lg mb-1" style={{ color: 'var(--text-primary)' }}>{t('Thank you!')}</h4>
+                    <p className="text-base" style={{ color: 'var(--text-secondary)' }}>{t("Your report has been submitted. We'll look into it.")}</p>
                 </div>
             ) : (
                 <>
                     <p className="text-base" style={{ color: 'var(--text-secondary)' }}>
-                        Found a bug or issue? Let us know and we'll fix it as soon as possible.
+                        {t("Found a bug or issue? Let us know and we'll fix it as soon as possible.")}
                     </p>
                     <textarea
                         value={reportText}
                         onChange={(e) => setReportText(e.target.value)}
-                        placeholder="Describe the problem..."
+                        placeholder={t('Describe the problem...')}
                         rows={5}
                         className="w-full p-3 rounded-lg border text-base outline-none focus:ring-2 focus:ring-blue-500 resize-none"
                         style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
@@ -840,7 +840,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         className="w-full py-2.5 rounded-lg text-base font-medium text-white transition-colors disabled:opacity-50"
                         style={{ backgroundColor: 'var(--accent-color)' }}
                     >
-                        Submit Report
+                        {t('Submit Report')}
                     </button>
                 </>
             )}
@@ -850,13 +850,13 @@ export default function SidebarMenu(props: SidebarMenuProps) {
     // ─── Terms & Privacy Policy ─────────────────────────────────
     const renderTermsPanel = () => (
         <div className="space-y-4 text-base" style={{ color: 'var(--text-secondary)' }}>
-            <h4 className="font-semibold text-lg" style={{ color: 'var(--text-primary)' }}>Terms of Service</h4>
-            <p>By using Online Hangout, you agree to conduct yourself respectfully. Harassment, hate speech, and illegal content are strictly prohibited and may result in permanent bans.</p>
-            <h4 className="font-semibold text-lg" style={{ color: 'var(--text-primary)' }}>Privacy Policy</h4>
-            <p>We collect minimal data necessary to provide the service. Your messages, profile information, and activity data are stored securely. We do not sell your personal information to third parties.</p>
-            <p>Profile pictures and uploaded files are stored on our servers. You can delete your account and associated data at any time.</p>
-            <h4 className="font-semibold text-lg" style={{ color: 'var(--text-primary)' }}>Content Policy</h4>
-            <p>Users are responsible for the content they share. Moderators may remove content that violates community guidelines. Repeated violations will result in account suspension.</p>
+            <h4 className="font-semibold text-lg" style={{ color: 'var(--text-primary)' }}>{t('Terms of Service')}</h4>
+            <p>{t('By using Online Hangout, you agree to conduct yourself respectfully. Harassment, hate speech, and illegal content are strictly prohibited and may result in permanent bans.')}</p>
+            <h4 className="font-semibold text-lg" style={{ color: 'var(--text-primary)' }}>{t('Privacy Policy')}</h4>
+            <p>{t('We collect minimal data necessary to provide the service. Your messages, profile information, and activity data are stored securely. We do not sell your personal information to third parties.')}</p>
+            <p>{t('Profile pictures and uploaded files are stored on our servers. You can delete your account and associated data at any time.')}</p>
+            <h4 className="font-semibold text-lg" style={{ color: 'var(--text-primary)' }}>{t('Content Policy')}</h4>
+            <p>{t('Users are responsible for the content they share. Moderators may remove content that violates community guidelines. Repeated violations will result in account suspension.')}</p>
         </div>
     );
 
@@ -871,7 +871,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                 <p className="text-base" style={{ color: 'var(--text-secondary)' }}>Version 1.0.0</p>
             </div>
             <p className="text-base" style={{ color: 'var(--text-secondary)' }}>
-                A real-time chat application built with Next.js and NestJS. Connect with people, join rooms, and have conversations.
+                {t('A real-time chat application built with Next.js and NestJS. Connect with people, join rooms, and have conversations.')}
             </p>
             <div className="pt-2 text-xs" style={{ color: 'var(--text-muted)' }}>
                 © {new Date().getFullYear()} Online Hangout. All rights reserved.
@@ -996,31 +996,3 @@ export default function SidebarMenu(props: SidebarMenuProps) {
     );
 }
 
-// ─── Reusable Settings Toggle ────────────────────────────────
-function SettingsToggle({ label, defaultChecked, storageKey }: { label: string; defaultChecked: boolean; storageKey: string }) {
-    const stored = typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null;
-    const [checked, setChecked] = useState(stored !== null ? stored === 'true' : defaultChecked);
-
-    const toggle = () => {
-        const newVal = !checked;
-        setChecked(newVal);
-        localStorage.setItem(storageKey, String(newVal));
-    };
-
-    return (
-        <div
-            className="flex items-center justify-between p-3.5 rounded-lg"
-            style={{ backgroundColor: 'var(--bg-secondary)' }}
-        >
-            <span className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{label}</span>
-            <button
-                onClick={toggle}
-                className={`relative inline-flex h-7 w-14 items-center rounded-full transition-colors focus:outline-none ${checked ? 'bg-blue-500' : 'bg-gray-300 dark:bg-gray-600'}`}
-            >
-                <span
-                    className={`inline-block h-5 w-5 rounded-full bg-white shadow-md transform transition-transform ${checked ? 'translate-x-8' : 'translate-x-1'}`}
-                />
-            </button>
-        </div>
-    );
-}

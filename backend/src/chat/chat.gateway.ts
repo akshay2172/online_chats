@@ -3,10 +3,12 @@ import { ChatService } from './chat.service';
 import { ContentModerator } from '../utils/input-sanitizer';
 import { SecurityLogger } from '../utils/security-logger';
 import { NotificationService } from '../notification/notification.service';
+import { InviteService } from '../invite/invite.service';
 import { UploadService } from '../upload/upload.service';
 import { RedisService } from '../redis/redis.service';
 import { OnModuleDestroy, UsePipes, UseFilters, ValidationPipe } from '@nestjs/common';
 import { WsExceptionFilter } from './filters/ws-exception.filter';
+import { NotificationDocument } from '../schemas/notification.schema';
 
 import { ChatGatewaySocialHandlers } from './gateway/chat.gateway-social';
 
@@ -25,10 +27,11 @@ export class ChatGateway extends ChatGatewaySocialHandlers implements OnModuleDe
   constructor(
     chatService: ChatService,
     notificationService: NotificationService,
+    inviteService: InviteService,
     uploadService: UploadService,
     redisService: RedisService,
   ) {
-    super(chatService, notificationService, uploadService, redisService);
+    super(chatService, notificationService, inviteService, uploadService, redisService);
     this.muteExpiryInterval = setInterval(() => {
       void this.notifyExpiredMutes();
     }, 30_000);
@@ -63,6 +66,23 @@ export class ChatGateway extends ChatGatewaySocialHandlers implements OnModuleDe
       }
     } catch (error) {
       SecurityLogger.logError(error, { event: 'expireRoomMutes' });
+    }
+  }
+
+  async emitNotificationToUser(username: string, notification: NotificationDocument): Promise<void> {
+    const socketIds = await this.chatService.getUserSocketIds(username);
+    const payload = typeof notification.toObject === 'function'
+      ? notification.toObject()
+      : notification;
+    for (const socketId of socketIds) {
+      this.server.to(socketId).emit('notificationCreated', payload);
+    }
+  }
+
+  async disconnectUserSockets(username: string): Promise<void> {
+    const socketIds = await this.chatService.getUserSocketIds(username);
+    if (socketIds.length > 0) {
+      this.server.in(socketIds).disconnectSockets(true);
     }
   }
 

@@ -46,6 +46,10 @@ export default function Home() {
   const [otpUserId, setOtpUserId] = useState('');
   const [otpCooldown, setOtpCooldown] = useState(0);
   const router = useRouter();
+  const redirectQuery = router.query.redirect;
+  const inviteRedirectPath = typeof redirectQuery === 'string' && /^\/invite\/[A-Za-z0-9_-]+$/.test(redirectQuery)
+    ? redirectQuery
+    : null;
 
   const addToast = (text: string) => {
     const id = Date.now();
@@ -64,17 +68,24 @@ export default function Home() {
 
   // Check if user is already logged in
   useEffect(() => {
+    if (!router.isReady) return;
     const token = localStorage.getItem('accessToken');
     const savedUsername = localStorage.getItem('username');
 
     if (token && savedUsername) {
+        if (inviteRedirectPath) {
+          void router.replace(inviteRedirectPath);
+          return;
+        }
         setUsername(savedUsername);
         setGender(localStorage.getItem('gender') || 'other');
         setCountry(localStorage.getItem('country') || 'Unknown');
         setIsLoggedIn(true);
         setView('guest'); // Show room selection screen, don't auto-redirect
+    } else if (inviteRedirectPath) {
+        setView('login');
     }
-  }, []);
+  }, [router.isReady, inviteRedirectPath]);
 
   const handleLogin = async () => {
     // Disconnect any existing socket connection from a previous account  
@@ -112,15 +123,18 @@ export default function Home() {
         setCountry(countryVal);
         setIsLoggedIn(true);
 
-        // Auto-join general chat
-        router.push({
-          pathname: '/room/general',
-          query: {
-            username: data.username,
-            gender: genderVal,
-            country: countryVal,
-          }
-        });
+        if (inviteRedirectPath) {
+          await router.push(inviteRedirectPath);
+        } else {
+          router.push({
+            pathname: '/room/general',
+            query: {
+              username: data.username,
+              gender: genderVal,
+              country: countryVal,
+            }
+          });
+        }
       } else {
         const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;
         addToast('Login failed: ' + (errorMessage || 'Please try again'));
