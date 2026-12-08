@@ -1,7 +1,7 @@
 // backend/chat/chat.service.ts - ENHANCED WITH MODERATION, ROOM BANS & DM
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { Message, MessageDocument } from '../schemas/message.schema';
 import { User, UserDocument } from '../schemas/user.schema';
 import { Room, RoomDocument, RoomMuteRecord } from '../schemas/room.schema';
@@ -53,6 +53,16 @@ export class ChatService {
 
   private get redis() {
     return this.redisService.getClient();
+  }
+
+  async consumeProfileReportSubmission(reporterUsername: string, limit = 5): Promise<boolean> {
+    const hourBucket = Math.floor(Date.now() / (60 * 60 * 1000));
+    const key = `profile-report:limit:${reporterUsername}:${hourBucket}`;
+    const count = await this.redis.eval(
+      'local count = redis.call("INCR", KEYS[1]); if count == 1 then redis.call("EXPIRE", KEYS[1], ARGV[1]); end; return count',
+      { keys: [key], arguments: ['3601'] },
+    );
+    return Number(count) <= limit;
   }
 
   // User Management
@@ -120,7 +130,7 @@ export class ChatService {
     );
   }
 
-  async banUserPlatform(username: string, isBanned: boolean): Promise<UserDocument> {
+  async banUserPlatform(username: string, isBanned: boolean): Promise<UserDocument | null> {
     return await this.userModel.findOneAndUpdate(
       { username },
       { isPlatformBanned: isBanned },
@@ -135,7 +145,8 @@ export class ChatService {
     const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const count = await this.moderationLogModel.countDocuments({
       targetUser: username,
-      action: 'warn',
+      // Include legacy logs while new report resolutions use "platform_warning".
+      action: { $in: ['platform_warning', 'warn'] },
       createdAt: { $gte: since },
     });
     return count > 0;
@@ -323,6 +334,7 @@ export class ChatService {
       roomName,
       username,
       bannedBy,
+      bannedByWeight: await this.getUserHierarchyWeight(bannedBy, roomName),
       reason,
       banType: duration && duration > 0 ? 'temporary' : 'permanent',
       isActive: true,
@@ -802,7 +814,7 @@ export class ChatService {
     // Only 'moderator' left as a promotable room role
     return await this.roomModel
       .findOneAndUpdate(
-        { name: roomName },
+        { name: roomName, members: username },
         { $addToSet: { moderators: username } },
         { new: true }
       )
@@ -996,6 +1008,7 @@ export class ChatService {
   ): Promise<RoomMuteRecord> {
     const mutedAt = new Date();
     const mute: RoomMuteRecord = {
+      id: new Types.ObjectId().toString(),
       mutedBy,
       reason,
       mutedAt,
@@ -1027,6 +1040,7 @@ export class ChatService {
 
   async getRoomMutes(roomName: string): Promise<Array<{
     username: string;
+    id?: string;
     mutedBy?: string;
     reason?: string;
     mutedAt?: Date;
@@ -1076,11 +1090,32 @@ export class ChatService {
   }
 
   // --- 📜 MODERATION LOGGING ---
-  async logModerationAction(action: string, moderator: string, targetUser: string, roomName?: string, reason?: string) {
+  async logModerationAction(
+    action: string,
+    moderator: string,
+    targetUser: string,
+    roomName?: string,
+    reason?: string,
+    relatedRecordId?: string,
+  ) {
     try {
-      await this.moderationLogModel.create({ action, moderator, targetUser, roomName, reason });
+      await this.moderationLogModel.create({
+        action,
+        moderator,
+        targetUser,
+        roomName,
+        reason,
+        relatedRecordId,
+      });
     } catch (error) {
-      console.error('Failed to log moderation action:', error);
+      SecurityLogger.logError(error, {
+        event: 'logModerationAction',
+        action,
+        moderator,
+        targetUser,
+        roomName,
+      });
+      throw error;
     }
   }
 
@@ -1425,7 +1460,13 @@ export class ChatService {
       .lean();
 
     if (!user) return null;
-    const followersCount = await this.userModel.countDocuments({ following: username });
+    const [followersCount, friendsCount] = await Promise.all([
+      this.userModel.countDocuments({ following: username }),
+      this.friendRequestModel.countDocuments({
+        $or: [{ from: username }, { to: username }],
+        status: 'accepted',
+      }),
+    ]);
 
     return {
       username: user.username,
@@ -1444,6 +1485,7 @@ export class ChatService {
       isFollowing: !!viewerUsername && (user.following || []).includes(viewerUsername),
       followersCount,
       followingCount: (user.following || []).length,
+      friendsCount,
     };
   }
 

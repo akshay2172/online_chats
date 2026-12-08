@@ -21,6 +21,12 @@ export type ProfileReportStatus =
 
 export type ProfileReportAction = 'warn' | 'suspend' | 'ban' | 'dismiss';
 
+export interface ProfileReportEvidence {
+  reason: ProfileReportReason;
+  details?: string;
+  submittedAt: Date;
+}
+
 @Schema({ timestamps: true })
 export class ProfileReport {
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: User.name, required: true, index: true })
@@ -51,6 +57,43 @@ export class ProfileReport {
 
   @Prop({ type: String, maxlength: 2000 })
   details?: string;
+
+  @Prop({
+    type: [{
+      reason: { type: String, required: true },
+      details: { type: String, maxlength: 2000 },
+      submittedAt: { type: Date, required: true },
+    }],
+    default: [],
+  })
+  additionalEvidence: ProfileReportEvidence[];
+
+  @Prop({ type: Number, default: 0 })
+  duplicateSubmissions: number;
+
+  @Prop({ type: String, unique: true, sparse: true })
+  openReporterTargetKey?: string;
+
+  @Prop({ type: String })
+  processingToken?: string;
+
+  @Prop({ type: Date })
+  processingStartedAt?: Date;
+
+  @Prop({ type: String, enum: ['warn', 'suspend', 'ban', 'dismiss'] })
+  processingAction?: ProfileReportAction;
+
+  @Prop({ type: String, maxlength: 30 })
+  processingModerator?: string;
+
+  @Prop({ type: Number })
+  processingDurationDays?: number;
+
+  @Prop({ type: String, maxlength: 1000 })
+  processingNote?: string;
+
+  @Prop({ type: Boolean })
+  processingNotifyReporter?: boolean;
 
   @Prop({
     type: String,

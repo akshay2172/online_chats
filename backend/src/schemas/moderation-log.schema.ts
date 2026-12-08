@@ -20,6 +20,12 @@ export class ModerationLog {
 
   @Prop({ type: String })
   reason?: string;
+
+  @Prop({ type: String })
+  relatedRecordId?: string;
+
+  @Prop({ type: String })
+  relatedReportId?: string;
 }
 
 export const ModerationLogSchema = SchemaFactory.createForClass(ModerationLog);
@@ -28,3 +34,4 @@ export const ModerationLogSchema = SchemaFactory.createForClass(ModerationLog);
 ModerationLogSchema.index({ roomName: 1, createdAt: -1 });
 ModerationLogSchema.index({ targetUser: 1 });
 ModerationLogSchema.index({ moderator: 1 });
+ModerationLogSchema.index({ relatedReportId: 1 }, { unique: true, sparse: true });

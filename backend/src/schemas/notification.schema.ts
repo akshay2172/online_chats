@@ -83,6 +83,9 @@ export class Notification {
 
   @Prop({ type: Date })
   expiresAt?: Date; // Optional: auto-delete old notifications
+
+  @Prop({ type: String })
+  dedupeKey?: string;
 }
 
 export const NotificationSchema = SchemaFactory.createForClass(Notification);
@@ -91,3 +94,4 @@ export const NotificationSchema = SchemaFactory.createForClass(Notification);
 NotificationSchema.index({ recipientUsername: 1, createdAt: -1 });
 NotificationSchema.index({ recipientUsername: 1, isRead: 1 });
 NotificationSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 }); // TTL index
+NotificationSchema.index({ dedupeKey: 1 }, { unique: true, sparse: true });

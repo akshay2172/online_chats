@@ -6,6 +6,7 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { ChatService } from '../chat.service';
+import { ModerationPermissionService } from '../moderation-permission.service';
 import { socketAuthMiddleware, socketRateLimitMiddleware, IPBanList, AuthenticatedSocket } from '../../../middleware/socket-auth.middleware';
 import { InputSanitizer } from '../../utils/input-sanitizer';
 import { SecurityLogger } from '../../utils/security-logger';
@@ -63,6 +64,7 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     protected inviteService: InviteService,
     protected uploadService: UploadService,
     protected redisService: RedisService,
+    protected moderationPermissionService: ModerationPermissionService,
   ) { }
 
   @WebSocketServer()

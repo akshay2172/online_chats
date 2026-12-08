@@ -80,7 +80,7 @@ interface SidebarMenuProps {
     onInviteToRoom?: (username: string) => void;
     roomModeration?: RoomModerationContext;
     // Friends
-    friends?: any[];
+    friends?: any[] | null;
     friendRequests?: any[];
     onSendFriendRequest?: (targetUsername: string) => void;
     onRespondFriendRequest?: (requestId: string, action: 'accept' | 'reject') => void;
@@ -186,13 +186,14 @@ export default function SidebarMenu(props: SidebarMenuProps) {
         label: string;
         panel?: PanelType;
         badge?: number;
+        count?: number;
         action?: () => void;
         dividerAfter?: boolean;
         danger?: boolean;
         guestHidden?: boolean;
     }> = [
             { icon: <User className="w-5 h-5" />, label: t('Profile'), panel: 'profile', guestHidden: true },
-            { icon: <UserPlus className="w-5 h-5" />, label: t('Friends'), panel: 'friends', badge: props.friendRequests?.length, guestHidden: true },
+            { icon: <UserPlus className="w-5 h-5" />, label: t('Friends'), panel: 'friends', count: props.friends?.length, guestHidden: true },
             { icon: <UserPlus className="w-5 h-5" />, label: t('Following'), panel: 'following', guestHidden: true },
             { icon: <Users className="w-5 h-5" />, label: t('Site Users'), panel: 'siteUsers' },
             { icon: <Bell className="w-5 h-5" />, label: t('Notifications'), panel: 'notifications', badge: props.notificationUnreadCount },
@@ -476,7 +477,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         }}
                     >
                         <span className="flex items-center justify-center gap-1.5">
-                            <Users className="w-4 h-4" /> {t('My Friends')} {friendsList.length > 0 && `(${friendsList.length})`}
+                            <Users className="w-4 h-4" /> {t('My Friends')} {props.friends != null && `(${friendsList.length})`}
                         </span>
                     </button>
                     <button
@@ -498,7 +499,9 @@ export default function SidebarMenu(props: SidebarMenuProps) {
 
                 {friendsTab === 'list' ? (
                     <div className="space-y-2">
-                        {friendsList.length > 0 ? (
+                        {props.friends == null ? (
+                            <p className="py-6 text-center text-sm" style={{ color: 'var(--text-muted)' }}>{t('Loading friends...')}</p>
+                        ) : friendsList.length > 0 ? (
                             friendsList.map((friend: any) => (
                                 <div key={friend.username} className="flex items-center justify-between p-3 rounded-lg border" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
                                     <div
@@ -973,6 +976,11 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                             </span>
                                         </div>
                                         <div className="flex items-center gap-2">
+                                            {item.count !== undefined && (
+                                                <span className="min-w-[1.25rem] text-center text-sm" style={{ color: 'var(--text-secondary)' }}>
+                                                    {item.count}
+                                                </span>
+                                            )}
                                             {item.badge && item.badge > 0 && (
                                                 <span className="px-2 py-0.5 text-xs font-bold rounded-full bg-red-500 text-white min-w-[20px] text-center">
                                                     {item.badge > 99 ? '99+' : item.badge}

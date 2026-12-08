@@ -15,6 +15,9 @@ export class RoomBan {
     @Prop({ required: true })
     bannedBy: string;
 
+    @Prop({ type: Number })
+    bannedByWeight?: number;
+
     @Prop()
     reason?: string;
 

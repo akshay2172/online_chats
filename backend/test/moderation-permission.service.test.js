@@ -1,0 +1,135 @@
+require('ts-node/register/transpile-only');
+
+const assert = require('node:assert/strict');
+const { after, test } = require('node:test');
+const { ModerationPermissionService } = require('../src/chat/moderation-permission.service');
+const { SecurityLogger } = require('../src/utils/security-logger');
+
+after(() => {
+  SecurityLogger.getLogger().close();
+});
+
+function createPermissionService(overrides = {}) {
+  const weights = {
+    roomOwner: 40,
+    roomMod: 20,
+    otherMod: 20,
+    regular: 0,
+    target: 0,
+  };
+  const registeredUsers = {
+    roomOwner: { isVerified: true },
+    roomMod: { isVerified: true },
+    otherMod: { isVerified: true },
+    regular: { isVerified: true },
+    target: { isVerified: true },
+  };
+  const chatService = {
+    isOwner: username => username === 'platformOwner',
+    getUserHierarchyWeight: async username => weights[username] || 0,
+    getUserByUsername: async username => registeredUsers[username] || null,
+    getUsersInRoom: async () => [{ name: 'regular' }, { name: 'target' }],
+    isGlobalModOrAdmin: async () => false,
+    isPlatformBanned: async () => false,
+    isUserBanned: async () => false,
+    getRoomMutes: async () => [],
+    getRoomBans: async () => [],
+    ...overrides.chatService,
+  };
+
+  return {
+    service: new ModerationPermissionService(chatService),
+    chatService,
+    weights,
+    registeredUsers,
+  };
+}
+
+const room = {
+  name: 'lobby',
+  createdBy: 'roomOwner',
+  members: ['roomOwner', 'roomMod', 'otherMod', 'regular', 'target'],
+};
+
+test('regular users cannot kick another room participant', async () => {
+  const { service } = createPermissionService();
+  const result = await service.canKick('regular', 'target', room);
+  assert.equal(result.allowed, false);
+  assert.equal(result.code, 'insufficient_rank');
+});
+
+test('room moderators can kick regular users', async () => {
+  const { service } = createPermissionService();
+  const result = await service.canKick('roomMod', 'regular', room);
+  assert.equal(result.allowed, true);
+});
+
+test('room moderators cannot kick the room owner', async () => {
+  const { service } = createPermissionService();
+  const result = await service.canKick('roomMod', 'roomOwner', room);
+  assert.equal(result.allowed, false);
+});
+
+test('room owners can ban room moderators', async () => {
+  const { service } = createPermissionService();
+  const result = await service.canBan('roomOwner', 'roomMod', room);
+  assert.equal(result.allowed, true);
+});
+
+test('room moderators cannot ban another room moderator', async () => {
+  const { service } = createPermissionService();
+  const result = await service.canBan('roomMod', 'otherMod', room);
+  assert.equal(result.allowed, false);
+  assert.equal(result.code, 'hierarchy_violation');
+});
+
+test('room moderators can mute regular users', async () => {
+  const { service } = createPermissionService();
+  const result = await service.canMute('roomMod', 'regular', room);
+  assert.equal(result.allowed, true);
+});
+
+test('room moderators cannot reverse a room owner ban', async () => {
+  const { service } = createPermissionService({
+    chatService: {
+      getRoomBans: async () => [{
+        username: 'target',
+        bannedBy: 'roomOwner',
+        bannedByWeight: 40,
+      }],
+    },
+  });
+  const result = await service.canUnban('roomMod', 'target', room);
+  assert.equal(result.allowed, false);
+  assert.equal(result.code, 'hierarchy_violation');
+});
+
+test('room owners can reverse a lower-ranked moderator ban', async () => {
+  const { service } = createPermissionService({
+    chatService: {
+      getRoomBans: async () => [{
+        username: 'target',
+        bannedBy: 'roomMod',
+        bannedByWeight: 20,
+        _id: { toString: () => 'ban-record-id' },
+      }],
+    },
+  });
+  const result = await service.canUnban('roomOwner', 'target', room);
+  assert.equal(result.allowed, true);
+  assert.equal(result.relatedRecordId, 'ban-record-id');
+});
+
+test('unregistered users cannot be promoted to room moderator', async () => {
+  const { service } = createPermissionService({
+    chatService: {
+      getUserByUsername: async () => null,
+    },
+  });
+  const result = await service.canPromote('roomOwner', 'unregistered', {
+    ...room,
+    members: [...room.members, 'unregistered'],
+  });
+  assert.equal(result.allowed, false);
+  assert.equal(result.reason, 'Target user not found.');
+});

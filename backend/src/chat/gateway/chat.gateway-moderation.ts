@@ -33,26 +33,15 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         return;
       }
 
-      // ðŸ‘‘ OWNER PROTECTION: Nobody can kick the platform owner
-      if (this.chatService.isOwner(targetUsername)) {
-        client.emit('error', { message: 'You cannot kick the platform owner.' });
-        return;
-      }
-
-      // âš–ï¸ HIERARCHY ENGINE: compute weights for both sides (room-aware)
-      const actorWeight = await this.chatService.getUserHierarchyWeight(moderator, room);
-      const targetWeight = await this.chatService.getUserHierarchyWeight(targetUsername, room);
-
-      // No permission at all (regular user)
-      if (actorWeight === 0) {
-        client.emit('error', { message: 'You do not have permission to kick users.' });
-        SecurityLogger.logSuspiciousActivity(moderator, ip, 'Unauthorized kick attempt', { room, targetUser: targetUsername });
-        return;
-      }
-
-      // Strict hierarchy: actor must outrank the target
-      if (actorWeight <= targetWeight) {
-        client.emit('error', { message: 'Hierarchy violation: You cannot kick someone at or above your level.' });
+      const permission = await this.moderationPermissionService.canKick(moderator, targetUsername, roomDoc);
+      if (!permission.allowed) {
+        client.emit('error', { message: permission.reason });
+        if (permission.code === 'insufficient_rank') {
+          SecurityLogger.logSuspiciousActivity(moderator, ip, 'Unauthorized kick attempt', {
+            room,
+            targetUser: targetUsername,
+          });
+        }
         return;
       }
 
@@ -102,33 +91,20 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         client.emit('error', { message: 'Room not found' });
         return;
       }
-      const access = await this.authorizeRoomAccess(client, roomDoc.name);
-      if (!access) {
-        client.emit('error', { status: 403, message: 'You must be an active room member.' });
-        return;
-      }
       if (!await this.authorizeRoomAccess(client, room)) {
         client.emit('error', { status: 403, message: 'You must be an active room member.' });
         return;
       }
 
-      // ðŸ‘‘ OWNER PROTECTION: Nobody can ban the platform owner
-      if (this.chatService.isOwner(username)) {
-        client.emit('error', { message: 'You cannot ban the platform owner.' });
-        return;
-      }
-
-      // âš–ï¸ HIERARCHY ENGINE
-      const actorWeight = await this.chatService.getUserHierarchyWeight(moderator, room);
-      const targetWeight = await this.chatService.getUserHierarchyWeight(username, room);
-
-      if (actorWeight === 0) {
-        client.emit('error', { message: 'You do not have permission to ban users.' });
-        SecurityLogger.logSuspiciousActivity(moderator, ip, 'Unauthorized ban attempt', { room, targetUser: username });
-        return;
-      }
-      if (actorWeight <= targetWeight) {
-        client.emit('error', { message: 'Hierarchy violation: You cannot ban someone at or above your level.' });
+      const permission = await this.moderationPermissionService.canBan(moderator, username, roomDoc);
+      if (!permission.allowed) {
+        client.emit('error', { message: permission.reason });
+        if (permission.code === 'insufficient_rank') {
+          SecurityLogger.logSuspiciousActivity(moderator, ip, 'Unauthorized ban attempt', {
+            room,
+            targetUser: username,
+          });
+        }
         return;
       }
 
@@ -159,7 +135,14 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         data.reason,
         data.duration,
       );
-      await this.chatService.logModerationAction('ban', moderator, username, room, data.reason);
+      await this.chatService.logModerationAction(
+        'ban',
+        moderator,
+        username,
+        room,
+        data.reason,
+        ban._id.toString(),
+      );
       SecurityLogger.logUserBanned(moderator, username, room, data.reason);
 
     } catch (error) {
@@ -202,23 +185,15 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         return;
       }
 
-      // ðŸ‘‘ OWNER PROTECTION: Nobody can mute the platform owner
-      if (this.chatService.isOwner(targetUsername)) {
-        client.emit('error', { message: 'You cannot mute the platform owner.' });
-        return;
-      }
-
-      // âš–ï¸ HIERARCHY ENGINE
-      const actorWeight = await this.chatService.getUserHierarchyWeight(moderator, room);
-      const targetWeight = await this.chatService.getUserHierarchyWeight(targetUsername, room);
-
-      if (actorWeight === 0) {
-        client.emit('error', { message: 'You do not have permission to mute users.' });
-        SecurityLogger.logSuspiciousActivity(moderator, ip, 'Unauthorized mute attempt', { room, targetUser: targetUsername });
-        return;
-      }
-      if (actorWeight <= targetWeight) {
-        client.emit('error', { message: 'Hierarchy violation: You cannot mute someone at or above your level.' });
+      const permission = await this.moderationPermissionService.canMute(moderator, targetUsername, roomDoc);
+      if (!permission.allowed) {
+        client.emit('error', { message: permission.reason });
+        if (permission.code === 'insufficient_rank') {
+          SecurityLogger.logSuspiciousActivity(moderator, ip, 'Unauthorized mute attempt', {
+            room,
+            targetUser: targetUsername,
+          });
+        }
         return;
       }
 
@@ -249,7 +224,14 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         reason,
         data.duration,
       );
-      await this.chatService.logModerationAction('mute', moderator, targetUsername, room, reason);
+      await this.chatService.logModerationAction(
+        'mute',
+        moderator,
+        targetUsername,
+        room,
+        reason,
+        mute.id,
+      );
 
     } catch (error) {
       SecurityLogger.logError(error, { event: 'muteUser', user: client.data.user?.username });
@@ -284,25 +266,31 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         return;
       }
 
-      // âš–ï¸ HIERARCHY ENGINE
-      const actorWeight = await this.chatService.getUserHierarchyWeight(moderator, room);
-      const targetWeight = await this.chatService.getUserHierarchyWeight(targetUsername, room);
-
-      if (actorWeight === 0) {
-        client.emit('error', { message: 'You do not have permission to unmute users.' });
-        SecurityLogger.logSuspiciousActivity(moderator, ip, 'Unauthorized unmute attempt', { room, targetUser: targetUsername });
+      const permission = await this.moderationPermissionService.canUnmute(
+        moderator,
+        targetUsername,
+        roomDoc,
+      );
+      if (!permission.allowed) {
+        client.emit('error', { message: permission.reason });
+        if (permission.code === 'insufficient_rank') {
+          SecurityLogger.logSuspiciousActivity(moderator, ip, 'Unauthorized unmute attempt', {
+            room,
+            targetUser: targetUsername,
+          });
+        }
         return;
       }
-      if (actorWeight <= targetWeight) {
-        client.emit('error', { message: 'Hierarchy violation: You cannot unmute someone at or above your level.' });
-        return;
-      }
-
-      const activeMute = (await this.chatService.getRoomMutes(room))
-        .some(mute => mute.username === targetUsername);
-      if (!activeMute) return;
 
       await this.chatService.unmuteUser(room, targetUsername);
+      await this.chatService.logModerationAction(
+        'unmute',
+        moderator,
+        targetUsername,
+        room,
+        permission.recordReason,
+        permission.relatedRecordId,
+      );
       await this.notificationService.createUnmutedNotification(targetUsername, room, moderator);
 
       this.server.to(room).emit('userUnmuted', { username: targetUsername, by: moderator });
@@ -340,32 +328,21 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         return;
       }
 
-      // ðŸ‘‘ Owner can unban anyone anywhere
-      const isActorOwner = this.chatService.isOwner(moderator);
-      const isActorGlobalMod = await this.chatService.isGlobalModOrAdmin(moderator);
-
-      // Get ban metadata (who placed the ban)
-      const activeBans = await this.chatService.getRoomBans(room);
-      const userBan = activeBans.find(b => b.username === username);
-
-      if (userBan) {
-        const bannedBy = userBan.bannedBy;
-        const bannedByIsOwner = this.chatService.isOwner(bannedBy);
-        const bannedByIsGlobalMod = await this.chatService.isGlobalModOrAdmin(bannedBy);
-
-        if ((bannedByIsOwner || bannedByIsGlobalMod) && !isActorOwner && !isActorGlobalMod) {
-          client.emit('error', { message: 'You do not have permission to unban a user banned by platform staff.' });
-          return;
-        }
-      }
-
-      const canUnban = isActorOwner || isActorGlobalMod || roomDoc.createdBy === moderator || roomDoc.moderators?.includes(moderator);
-      if (!canUnban) {
-        client.emit('error', { message: 'You do not have permission to unban users' });
+      const permission = await this.moderationPermissionService.canUnban(moderator, username, roomDoc);
+      if (!permission.allowed) {
+        client.emit('error', { message: permission.reason });
         return;
       }
 
       await this.chatService.unbanUserFromRoom(room, username);
+      await this.chatService.logModerationAction(
+        'unban',
+        moderator,
+        username,
+        room,
+        data.reason,
+        permission.relatedRecordId,
+      );
 
       await this.notificationService.createUnbannedNotification(
         username,
@@ -499,12 +476,11 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         return;
       }
 
-      await this.chatService.banUserPlatform(targetUsername, true);
-      await this.notificationService.createPlatformBannedNotification(
-        targetUsername,
-        moderator,
-        data.reason
-      );
+      const bannedUser = await this.chatService.banUserPlatform(targetUsername, true);
+      if (!bannedUser) {
+        client.emit('error', { message: 'Target user not found.' });
+        return;
+      }
 
       // Disconnect the banned user from all rooms
       for (const [, socket] of this.server.sockets.sockets) {
@@ -514,6 +490,18 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         }
       }
 
+      await this.chatService.logModerationAction(
+        'platform_ban',
+        moderator,
+        targetUsername,
+        'PLATFORM',
+        data.reason,
+      );
+      await this.notificationService.createPlatformBannedNotification(
+        targetUsername,
+        moderator,
+        data.reason
+      );
       client.emit('platformBanSuccess', { username: targetUsername });
       SecurityLogger.logUserBanned(moderator, targetUsername, 'PLATFORM', data.reason);
     } catch (error) {
@@ -545,45 +533,59 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         return;
       }
 
-      // Security checks: actor identity & hierarchy
       const isPlatformOwner = this.chatService.isOwner(moderator);
       const isGlobalMod = await this.chatService.isGlobalModOrAdmin(moderator);
       const isRoomOwner = room.createdBy === moderator;
-
-      if (!isPlatformOwner && !isRoomOwner && !isGlobalMod) {
-        client.emit('error', { message: 'You do not have permission to change user roles.' });
-        SecurityLogger.logSuspiciousActivity(moderator, client.handshake.address, 'Unauthorized promote attempt', {
-          room: data.room,
-          targetUser: data.username,
-          targetRole: data.role
-        });
-        return;
-      }
-
-      // Check target existence and ban state
-      const targetUserDoc = await this.chatService.getUserByUsername(data.username);
-      if (!targetUserDoc) {
-        client.emit('error', { message: 'Target user not found' });
-        return;
-      }
-
-      // Email verified check
-      if (!targetUserDoc.isVerified) {
-        client.emit('error', { message: 'Only users with verified emails can be promoted to moderator or admin.' });
-        return;
-      }
-
-      // Platform-ban check (cannot promote someone globally banned)
-      if (targetUserDoc.isPlatformBanned) {
-        client.emit('error', { message: 'Cannot change roles for a platform-banned user.' });
-        return;
-      }
-
-      // Room-ban check â€” if they're banned from the room, disallow room-level promotions
-      const isRoomBanned = await this.chatService.isUserBanned(room.name, data.username);
-      if (isRoomBanned) {
-        client.emit('error', { message: 'Target user is banned from the room.' });
-        return;
+      let targetUserDoc;
+      if (data.role === 'moderator') {
+        const permission = await this.moderationPermissionService.canPromote(
+          moderator,
+          data.username,
+          room,
+        );
+        if (!permission.allowed) {
+          client.emit('error', { message: permission.reason });
+          if (permission.code === 'insufficient_rank') {
+            SecurityLogger.logSuspiciousActivity(
+              moderator,
+              client.handshake.address,
+              'Unauthorized promote attempt',
+              { room: data.room, targetUser: data.username, targetRole: data.role },
+            );
+          }
+          return;
+        }
+        targetUserDoc = permission.targetUser;
+      } else {
+        if (!isPlatformOwner && !isRoomOwner && !isGlobalMod) {
+          client.emit('error', { message: 'You do not have permission to change user roles.' });
+          SecurityLogger.logSuspiciousActivity(moderator, client.handshake.address, 'Unauthorized promote attempt', {
+            room: data.room,
+            targetUser: data.username,
+            targetRole: data.role,
+          });
+          return;
+        }
+        targetUserDoc = await this.chatService.getUserByUsername(data.username);
+        if (!targetUserDoc) {
+          client.emit('error', { message: 'Target user not found' });
+          return;
+        }
+        if (!targetUserDoc.isVerified) {
+          client.emit('error', { message: 'Only users with verified emails can be promoted to moderator or admin.' });
+          return;
+        }
+        if (
+          data.role !== 'member' &&
+          await this.chatService.isPlatformBanned(data.username)
+        ) {
+          client.emit('error', { message: 'Cannot promote a banned or suspended user.' });
+          return;
+        }
+        if (await this.chatService.isUserBanned(room.name, data.username)) {
+          client.emit('error', { message: 'Target user is banned from the room.' });
+          return;
+        }
       }
 
       // Handle global admin promotion/demotion
@@ -643,7 +645,11 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
 
       // Room-level promotions/demotions: moderator/member
       if (data.role === 'moderator') {
-        await this.chatService.promoteUser(room.name, data.username, 'moderator');
+        const promotedRoom = await this.chatService.promoteUser(room.name, data.username, 'moderator');
+        if (!promotedRoom) {
+          client.emit('error', { message: 'User must be a room member before promotion.' });
+          return;
+        }
 
         await this.notificationService.createPromotedNotification(
           data.username,

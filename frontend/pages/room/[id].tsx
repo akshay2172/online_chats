@@ -15,6 +15,7 @@ import type { MessageNotificationMode } from '../../components/NotificationSetti
 import { useLanguageRegion } from '../_app';
 import DMFloatingCard from '../../components/DMFloatingCard';
 import { SearchMessage, SearchFilters } from '../../components/SearchPanel';
+import { getInviteLink, isLocalInviteLink } from '../../utils/invite-link';
 
 const API_BASE_URL = (
     process.env.NEXT_PUBLIC_API_URL ||
@@ -121,13 +122,13 @@ export default function Room() {
     const [showDMCard, setShowDMCard] = useState(false);
     const [dmBlockedInfo, setDmBlockedInfo] = useState<{
         targetUsername: string;
-        direction: 'blockedByTarget' | 'blockedByYou';
+        direction: 'blockedByTarget' | 'blockedByYou' | 'privacy';
         message: string;
         targetUser?: { username: string; avatar?: string; displayName?: string; status?: string };
     } | null>(null);
 
     // Friends State
-    const [friends, setFriends] = useState<any[]>([]);
+    const [friends, setFriends] = useState<any[] | null>(null);
     const [friendRequests, setFriendRequests] = useState<any[]>([]);
     const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
 
@@ -457,6 +458,8 @@ export default function Room() {
             socket.emit('getRoomModerationState', { room: data.room });
             socket.emit('getSiteUsers');
             if (!data.isGuest) {
+                socket.emit('getFriends');
+                socket.emit('getFriendRequests');
                 socket.emit('getDMConversations');
                 socket.emit('getBlockedUsers');
             }
@@ -1136,8 +1139,11 @@ export default function Room() {
                 addToast(data.message || 'Unable to create invite link.');
                 return null;
             }
-            const origin = window.location.origin;
-            return `${origin}/invite/${encodeURIComponent(data.code)}`;
+            const inviteLink = getInviteLink(data.code);
+            if (!process.env.NEXT_PUBLIC_APP_URL && isLocalInviteLink(inviteLink)) {
+                addToast('This invite uses localhost and only works on this device. Set NEXT_PUBLIC_APP_URL to a shareable app URL.');
+            }
+            return inviteLink;
         } catch {
             addToast('Unable to create invite link.');
             return null;

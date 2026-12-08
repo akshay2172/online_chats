@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link, Copy, Trash2 } from 'lucide-react';
 import { useLanguageRegion } from '../pages/_app';
+import { getInviteLink, isLocalInviteLink } from '../utils/invite-link';
 
 export default function InviteManager({ roomName, username, userRole }) {
   const { formatDate } = useLanguageRegion();
@@ -65,9 +66,11 @@ export default function InviteManager({ roomName, username, userRole }) {
   };
   
   const copyInvite = (code) => {
-    const link = `${window.location.origin}/invite/${code}`;
+    const link = getInviteLink(code);
     navigator.clipboard.writeText(link);
-    alert('Invite link copied!');
+    alert(isLocalInviteLink(link)
+      ? 'Invite link copied, but localhost links only work on this device. Configure NEXT_PUBLIC_APP_URL to share it with others.'
+      : 'Invite link copied!');
   };
   
   if (!canCreate) return null;

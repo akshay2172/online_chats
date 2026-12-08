@@ -5,6 +5,7 @@ import { Document } from 'mongoose';
 export type RoomDocument = Room & Document;
 
 export interface RoomMuteRecord {
+  id?: string;
   mutedBy: string;
   reason: string;
   mutedAt: Date;

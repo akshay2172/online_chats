@@ -93,7 +93,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         client.emit('dmBlocked', {
           targetUsername: data.targetUsername,
           direction: 'privacy',
-          message: 'This user is not accepting direct messages based on their privacy settings.',
+          message: "You can't message this user because of their privacy settings.",
           targetUser: {
             username: targetUser.username,
             avatar: targetUser.avatar,
@@ -169,7 +169,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         client.emit('dmBlocked', {
           targetUsername: data.receiver,
           direction: 'privacy',
-          message: 'This user is not accepting direct messages based on their privacy settings.',
+          message: "You can't message this user because of their privacy settings.",
         });
         return;
       }
@@ -520,7 +520,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         client.emit('dmBlocked', {
           targetUsername: data.receiver,
           direction: 'privacy',
-          message: 'This user is not accepting direct messages based on their privacy settings.',
+          message: "You can't message this user because of their privacy settings.",
         });
         return;
       }
@@ -576,7 +576,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         client.emit('dmBlocked', {
           targetUsername: data.receiver,
           direction: 'privacy',
-          message: 'This user is not accepting direct messages based on their privacy settings.',
+          message: "You can't message this user because of their privacy settings.",
         });
         return;
       }

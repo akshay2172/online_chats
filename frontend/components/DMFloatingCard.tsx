@@ -11,6 +11,7 @@ import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-r
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import socket from '../utils/socket';
 import { resolveMediaUrl } from '../utils/media-url';
+import MessageText from './MessageText';
 import { TENOR_API_KEY } from '../utils/tenor';
 
 interface DMConversation {
@@ -71,7 +72,7 @@ interface DMFloatingCardProps {
     onDMFileUpload: (conversationId: string, receiver: string, file: File) => void;
     blockedInfo?: {
         targetUsername: string;
-        direction: 'blockedByTarget' | 'blockedByYou';
+        direction: 'blockedByTarget' | 'blockedByYou' | 'privacy';
         message: string;
         targetUser?: { username: string; avatar?: string; displayName?: string; status?: string };
     } | null;
@@ -521,7 +522,9 @@ export default function DMFloatingCard({
                                 <div className="font-semibold text-sm truncate" style={{ color: 'var(--text-primary)' }}>
                                     {blockedInfo.targetUser?.displayName || blockedInfo.targetUsername}
                                 </div>
-                                <div className="text-[10px] text-red-500 font-medium">Blocked</div>
+                                <div className="text-[10px] text-red-500 font-medium">
+                                    {blockedInfo.direction === 'privacy' ? 'Messaging unavailable' : 'Blocked'}
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -534,12 +537,14 @@ export default function DMFloatingCard({
                         <p className="text-base font-semibold mb-2" style={{ color: 'var(--text-primary)' }}>
                             {blockedInfo.direction === 'blockedByYou'
                                 ? 'You have blocked this user'
-                                : 'You are blocked by this user'}
+                                : blockedInfo.direction === 'blockedByTarget'
+                                    ? 'This user has blocked you'
+                                    : 'Messaging unavailable'}
                         </p>
                         <p className="text-sm mb-4" style={{ color: 'var(--text-muted)' }}>
                             {blockedInfo.direction === 'blockedByYou'
                                 ? 'Unblock them from their profile to send messages.'
-                                : 'You cannot send messages to this user.'}
+                                : blockedInfo.message || "You can't message this user because of their privacy settings."}
                         </p>
                     </div>
 
@@ -848,7 +853,9 @@ export default function DMFloatingCard({
                                                                 <FileIcon className="w-4 h-4" /> {msg.fileData.originalName}
                                                             </a>
                                                         ) : (
-                                                            <div className="whitespace-pre-wrap message-text min-w-0">{msg.message}</div>
+                                                            <div className="whitespace-pre-wrap message-text min-w-0">
+                                                                <MessageText text={msg.message} />
+                                                            </div>
                                                         )}
 
                                                         {msg.isEdited && <span className="text-[9px] opacity-70 ml-2 italic">edited</span>}
@@ -942,9 +949,13 @@ export default function DMFloatingCard({
                             <div className="flex items-center justify-center gap-2 text-red-500 text-sm py-1">
                                 <Ban className="w-4 h-4" />
                                 <span className="font-medium">
-                                    {blockedInfo.direction === 'blockedByYou'
-                                        ? 'You have blocked this user. Unblock to send messages.'
-                                        : 'This user has blocked you.'}
+                                    {blockedInfo.message || (
+                                        blockedInfo.direction === 'blockedByYou'
+                                            ? 'You have blocked this user. Unblock to send messages.'
+                                            : blockedInfo.direction === 'blockedByTarget'
+                                                ? 'This user has blocked you.'
+                                                : "You can't message this user because of their privacy settings."
+                                    )}
                                 </span>
                             </div>
                         </div>

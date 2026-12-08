@@ -4,6 +4,8 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { MulterModule } from '@nestjs/platform-express';
 import { ChatGateway } from './chat.gateway';
 import { ChatService } from './chat.service';
+import { ModerationPermissionService } from './moderation-permission.service';
+import { CHAT_GATEWAY } from './chat-gateway.token';
 import { Message, MessageSchema } from '../schemas/message.schema';
 import { User, UserSchema } from '../schemas/user.schema';
 import { Room, RoomSchema } from '../schemas/room.schema';
@@ -73,7 +75,12 @@ import { extname } from 'path';
       },
     }),
   ],
-  providers: [ChatGateway, ChatService],
-  exports: [ChatService, ChatGateway],
+  providers: [
+    ChatGateway,
+    ChatService,
+    ModerationPermissionService,
+    { provide: CHAT_GATEWAY, useExisting: ChatGateway },
+  ],
+  exports: [ChatService, ChatGateway, CHAT_GATEWAY],
 })
 export class ChatModule { }

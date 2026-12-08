@@ -4,7 +4,7 @@ import {
     MessageCircle, Globe, Cake, UserCheck, Activity, Edit, X, Check,
     Camera, Loader2, UserPlus, MoreVertical, UserX, Ban, Bell, BellOff
 } from 'lucide-react';
-import socket from '../utils/socket';
+import socket, { handleAuthExpiry } from '../utils/socket';
 import { useLanguageRegion } from '../pages/_app';
 
 type ProfileReportReason =
@@ -81,6 +81,7 @@ interface ProfileData {
     isFollowing?: boolean;
     followersCount?: number;
     followingCount?: number;
+    friendsCount?: number;
 }
 
 
@@ -144,28 +145,41 @@ export default function ProfileCard({
         ).replace(/\/+$/, '');
         const token = localStorage.getItem('accessToken');
 
-        fetch(`${apiUrl}/api/auth/email-verification/status`, {
+        const requestStatus = () => fetch(`${apiUrl}/api/auth/email-verification/status`, {
             credentials: 'include',
             headers: token ? { Authorization: `Bearer ${token}` } : {},
             cache: 'no-store',
-        })
-            .then(async response => {
+        });
+        void (async () => {
+            try {
+                let response = await requestStatus();
+                if (response.status === 401 && await handleAuthExpiry()) {
+                    response = await requestStatus();
+                }
+                if (!response.ok) {
+                    if (isActive) {
+                        setVerificationStatusError(response.status === 401
+                            ? t('Your session has expired. Please sign in again.')
+                            : t('Email verification status is temporarily unavailable. Please try again.'));
+                    }
+                    return;
+                }
+
                 const data = await response.json();
-                if (!response.ok) throw new Error(data.message || 'Could not check email verification status.');
                 if (!isActive) return;
                 setEmailVerified(Boolean(data.isVerified));
                 if (data.isVerified) localStorage.setItem('isVerified', 'true');
-            })
-            .catch(error => {
+            } catch {
                 if (isActive) {
-                    setVerificationStatusError(error instanceof Error ? error.message : 'Could not check email verification status.');
+                    setVerificationStatusError(t('Email verification status is temporarily unavailable. Please try again.'));
                 }
-            });
+            }
+        })();
 
         return () => {
             isActive = false;
         };
-    }, [isOwnProfile, username, verificationStatusAttempt]);
+    }, [isOwnProfile, username, verificationStatusAttempt, t]);
 
     const submitEmailVerification = async (action: 'send-otp' | 'resend-otp' | 'verify-otp') => {
         setVerificationBusy(true);
@@ -189,7 +203,11 @@ export default function ProfileCard({
                 ...(action === 'verify-otp' ? { body: JSON.stringify({ otp: verificationCode }) } : {}),
             });
             const data = await response.json();
-            if (!response.ok) throw new Error(data.message || 'Email verification request failed.');
+            if (!response.ok) {
+                throw new Error(response.status === 401
+                    ? t('Your session has expired. Please sign in again.')
+                    : data.message || t('Email verification request failed.'));
+            }
 
             if (action === 'verify-otp') {
                 setEmailVerified(true);
@@ -249,6 +267,7 @@ export default function ProfileCard({
         lastSeen: fallbackData.lastSeen,
         globalRole: fallbackData.globalRole || 'user',
         role: roomUser?.role || fallbackData.role,
+        friendsCount: fallbackData.friendsCount,
         createdAt: fallbackData.createdAt || new Date().toISOString()
     } as ProfileData : null);
 
@@ -272,6 +291,18 @@ export default function ProfileCard({
         setFollowersCount(displayProfile?.followersCount || 0);
         setFollowingCount(displayProfile?.followingCount || 0);
     }, [displayProfile?.username, displayProfile?.isFollowing, displayProfile?.followersCount, displayProfile?.followingCount]);
+
+    useEffect(() => {
+        if (!isOwnProfile) return;
+        const handleFriendsList = (friends: unknown) => {
+            if (!Array.isArray(friends)) return;
+            setProfile(current => current ? { ...current, friendsCount: friends.length } : current);
+        };
+        socket.on('friendsList', handleFriendsList);
+        return () => {
+            socket.off('friendsList', handleFriendsList);
+        };
+    }, [isOwnProfile]);
 
     useEffect(() => {
         const handleFollowChange = (event: Event) => {
@@ -938,7 +969,7 @@ export default function ProfileCard({
                 <p className="mx-5 mb-4 text-xs font-medium text-green-600">{t('Email verified')}</p>
             )}
             {isOwnProfile && emailVerified === null && verificationStatusError && (
-                <div role="alert" className="mx-5 mb-4 text-xs text-red-500">
+                <div role="status" className="mx-5 mb-4 text-xs" style={{ color: 'var(--text-muted)' }}>
                     <p>{verificationStatusError}</p>
                     <button
                         type="button"
@@ -1050,7 +1081,7 @@ export default function ProfileCard({
                         {displayProfile.canViewLastSeen !== false && (
                             <InfoRow icon={<Clock className="w-4 h-4" />} label={t('Last Seen')} value={displayProfile.status === 'online' ? t('Now') : formatLastSeen(displayProfile.lastSeen)} />
                         )}
-                        <InfoRow icon={<UsersIcon className="w-4 h-4" />} label={t('Friends')} value={t('Coming soon')} muted />
+                        <InfoRow icon={<UsersIcon className="w-4 h-4" />} label={t('Friends')} value={String(displayProfile.friendsCount ?? 0)} />
                     </div>
                 </div>
             )}

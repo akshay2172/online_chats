@@ -1,7 +1,11 @@
 import {
   BadRequestException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -17,7 +21,8 @@ import {
 import { User, UserDocument } from '../schemas/user.schema';
 import { ModerationLog, ModerationLogDocument } from '../schemas/moderation-log.schema';
 import { NotificationService } from '../notification/notification.service';
-import { ChatGateway } from '../chat/chat.gateway';
+import { CHAT_GATEWAY, ChatNotificationGateway } from '../chat/chat-gateway.token';
+import { ChatService } from '../chat/chat.service';
 
 const REPORT_REASONS: ProfileReportReason[] = [
   'impersonation',
@@ -37,6 +42,8 @@ const REPORT_STATUSES: ProfileReportStatus[] = [
 
 @Injectable()
 export class ReportService {
+  private readonly logger = new Logger(ReportService.name);
+
   constructor(
     @InjectModel(ProfileReport.name)
     private readonly reportModel: Model<ProfileReportDocument>,
@@ -45,7 +52,9 @@ export class ReportService {
     @InjectModel(ModerationLog.name)
     private readonly moderationLogModel: Model<ModerationLogDocument>,
     private readonly notificationService: NotificationService,
-    private readonly chatGateway: ChatGateway,
+    @Inject(CHAT_GATEWAY)
+    private readonly chatGateway: ChatNotificationGateway,
+    private readonly chatService: ChatService,
   ) {}
 
   async submitReport(
@@ -82,16 +91,70 @@ export class ReportService {
     if (!reporter) throw new UnauthorizedException('Authenticated user was not found.');
     if (!reportedUser) throw new NotFoundException('User not found.');
 
-    const report = await this.reportModel.create({
-      reporterUserId: reporter._id,
-      reportedUserId: reportedUser._id,
-      reporterUsername,
-      reportedUsername,
-      reason,
-      details: details?.trim() || undefined,
-    });
+    if (!await this.chatService.consumeProfileReportSubmission(reporterUsername)) {
+      throw new HttpException(
+        'You can submit up to 5 profile reports per hour.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
 
-    return { success: true, reportId: report._id.toString() };
+    const reporterId = reporter._id;
+    const reportedId = reportedUser._id;
+    const openReport = await this.reportModel.findOne({
+      reporterUserId: reporterId,
+      reportedUserId: reportedId,
+      status: { $in: ['pending', 'under_review'] },
+    }).sort({ createdAt: -1 });
+
+    if (openReport) {
+      return this.appendEvidenceToOpenReport(
+        openReport,
+        reporterId,
+        reportedId,
+        reason,
+        details?.trim() || undefined,
+      );
+    }
+
+    const cooldownSince = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const recentClosedReport = await this.reportModel.findOne({
+      reporterUserId: reporterId,
+      reportedUserId: reportedId,
+      status: { $in: ['resolved', 'dismissed'] },
+      resolvedAt: { $gte: cooldownSince },
+    });
+    if (recentClosedReport) {
+      throw new BadRequestException('You can report this user again 24 hours after the previous report was closed.');
+    }
+
+    const openReporterTargetKey = `${reporterId.toString()}:${reportedId.toString()}`;
+    try {
+      const report = await this.reportModel.create({
+        reporterUserId: reporterId,
+        reportedUserId: reportedId,
+        reporterUsername,
+        reportedUsername,
+        reason,
+        details: details?.trim() || undefined,
+        openReporterTargetKey,
+      });
+      return { success: true, reportId: report._id.toString(), duplicate: false };
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+      const racedReport = await this.reportModel.findOne({
+        reporterUserId: reporterId,
+        reportedUserId: reportedId,
+        status: { $in: ['pending', 'under_review'] },
+      }).sort({ createdAt: -1 });
+      if (!racedReport) throw error;
+      return this.appendEvidenceToOpenReport(
+        racedReport,
+        reporterId,
+        reportedId,
+        reason,
+        details?.trim() || undefined,
+      );
+    }
   }
 
   async listReports(moderatorUsername: string, status?: string) {
@@ -154,10 +217,16 @@ export class ReportService {
     if (report.status === 'resolved' || report.status === 'dismissed') {
       throw new BadRequestException('This report has already been closed.');
     }
-    report.status = 'under_review';
-    report.assignedModerator = moderatorUsername;
-    await report.save();
-    return { success: true, status: report.status };
+    if (report.processingToken) {
+      throw new BadRequestException('This report is currently being resolved.');
+    }
+    const updatedReport = await this.reportModel.findOneAndUpdate(
+      { _id: report._id, status: { $in: ['pending', 'under_review'] }, processingToken: { $exists: false } },
+      { $set: { status: 'under_review', assignedModerator: moderatorUsername } },
+      { new: true },
+    );
+    if (!updatedReport) throw new BadRequestException('This report has already been updated.');
+    return { success: true, status: updatedReport.status };
   }
 
   async resolveReport(
@@ -192,23 +261,10 @@ export class ReportService {
       throw new BadRequestException('This report has already been closed.');
     }
 
-    const target = await this.userModel.findById(report.reportedUserId);
-    if (!target) throw new NotFoundException('Reported user no longer exists.');
-    const isOwner = !!process.env.OWNER_ID && moderatorUsername === process.env.OWNER_ID;
-    if (
-      action !== 'dismiss' &&
-      process.env.OWNER_ID &&
-      target.username === process.env.OWNER_ID
-    ) {
-      throw new ForbiddenException('The platform owner cannot be moderated.');
-    }
-    if (!isOwner && target.globalRole && target.globalRole !== 'user' && action !== 'dismiss') {
-      throw new ForbiddenException('Only the platform owner can moderate staff accounts.');
-    }
-
-    let suspensionExpiresAt: Date | undefined;
+    const durationDays = report.processingAction === action
+      ? report.processingDurationDays ?? options.durationDays
+      : options.durationDays;
     if (action === 'suspend') {
-      const durationDays = options.durationDays;
       if (
         !Number.isInteger(durationDays) ||
         durationDays! < 1 ||
@@ -216,71 +272,212 @@ export class ReportService {
       ) {
         throw new BadRequestException('Suspension duration must be from 1 to 30 days.');
       }
-      suspensionExpiresAt = new Date(Date.now() + durationDays! * 24 * 60 * 60 * 1000);
-      target.platformSuspendedUntil = suspensionExpiresAt;
-      target.isPlatformBanned = false;
-      await target.save();
-    } else if (action === 'ban') {
-      target.isPlatformBanned = true;
-      target.platformSuspendedUntil = undefined;
-      await target.save();
     }
 
-    const status: ProfileReportStatus = action === 'dismiss' ? 'dismissed' : 'resolved';
-    const note = options.note?.trim() || report.details || '';
-    report.status = status;
-    report.assignedModerator = report.assignedModerator || moderatorUsername;
-    report.resolutionAction = action;
-    report.resolutionNote = note || undefined;
-    report.resolvedBy = moderatorUsername;
-    report.resolvedAt = new Date();
-    report.suspensionExpiresAt = suspensionExpiresAt;
-    report.notifyReporter = options.notifyReporter !== false;
-    await report.save();
+    const processingStartedAt = new Date();
+    const staleClaimBefore = new Date(processingStartedAt.getTime() - 5 * 60 * 1000);
+    const claimToken = new Types.ObjectId().toString();
+    const requestedNote = options.note?.trim() || report.details || '';
+    const requestedNotifyReporter = options.notifyReporter !== false;
+    let actionSideEffectsStarted = false;
+    const claimedReport = await this.reportModel.findOneAndUpdate(
+      {
+        _id: report._id,
+        status: { $in: ['pending', 'under_review'] },
+        $or: [
+          {
+            processingToken: { $exists: false },
+            processingAction: { $exists: false },
+          },
+          { processingToken: { $exists: false }, processingAction: action },
+          { processingStartedAt: { $lt: staleClaimBefore }, processingAction: action },
+        ],
+      },
+      {
+        $set: {
+          status: 'under_review',
+          assignedModerator: report.assignedModerator || moderatorUsername,
+          processingToken: claimToken,
+          processingStartedAt,
+          processingAction: action,
+          processingModerator: report.processingAction === action
+            ? report.processingModerator ?? moderatorUsername
+            : moderatorUsername,
+          processingDurationDays: action === 'suspend' ? durationDays : undefined,
+          processingNote: report.processingAction === action
+            ? report.processingNote ?? requestedNote
+            : requestedNote,
+          processingNotifyReporter: report.processingAction === action
+            ? report.processingNotifyReporter ?? requestedNotifyReporter
+            : requestedNotifyReporter,
+          ...(action === 'suspend' && !report.suspensionExpiresAt
+            ? {
+                suspensionExpiresAt: new Date(
+                  processingStartedAt.getTime() + durationDays! * 24 * 60 * 60 * 1000,
+                ),
+              }
+            : {}),
+        },
+      },
+      { new: true },
+    );
+    if (!claimedReport) {
+      const latest = await this.reportModel.findById(report._id).select('status processingAction');
+      if (!latest) throw new NotFoundException('Report not found.');
+      if (latest.status === 'resolved' || latest.status === 'dismissed') {
+        throw new BadRequestException('This report has already been closed.');
+      }
+      if (latest.processingAction && latest.processingAction !== action) {
+        throw new BadRequestException('This report is already being resolved with a different action.');
+      }
+      throw new BadRequestException('This report is already being processed. Try again shortly.');
+    }
 
-    await this.moderationLogModel.create({
-      action: this.getLogAction(action),
-      moderator: moderatorUsername,
-      targetUser: target.username,
-      reason: note || `Resolved profile report ${report._id.toString()}`,
-    });
+    try {
+      const target = await this.userModel.findById(claimedReport.reportedUserId);
+      if (!target) throw new NotFoundException('Reported user no longer exists.');
+      const suspensionExpiresAt = action === 'suspend'
+        ? claimedReport.suspensionExpiresAt
+        : undefined;
+      const actionModerator = claimedReport.processingModerator || moderatorUsername;
+      const note = claimedReport.processingNote || '';
+      const isOwner = !!process.env.OWNER_ID && actionModerator === process.env.OWNER_ID;
+      if (
+        action !== 'dismiss' &&
+        process.env.OWNER_ID &&
+        target.username === process.env.OWNER_ID
+      ) {
+        throw new ForbiddenException('The platform owner cannot be moderated.');
+      }
+      if (!isOwner && target.globalRole && target.globalRole !== 'user' && action !== 'dismiss') {
+        throw new ForbiddenException('Only the platform owner can moderate staff accounts.');
+      }
+      if (action === 'suspend') {
+        actionSideEffectsStarted = true;
+        const result = await this.userModel.updateOne(
+          { _id: target._id },
+          { $set: { platformSuspendedUntil: suspensionExpiresAt, isPlatformBanned: false } },
+        );
+        if (result.matchedCount === 0) throw new NotFoundException('Reported user no longer exists.');
+      } else if (action === 'ban') {
+        actionSideEffectsStarted = true;
+        const result = await this.userModel.updateOne(
+          { _id: target._id },
+          { $set: { isPlatformBanned: true }, $unset: { platformSuspendedUntil: 1 } },
+        );
+        if (result.matchedCount === 0) throw new NotFoundException('Reported user no longer exists.');
+      }
 
-    if (action === 'warn' || action === 'suspend' || action === 'ban') {
-      const notificationType = action === 'warn'
-        ? 'platform_warning'
-        : action === 'suspend'
-          ? 'platform_suspended'
-          : 'platform_banned';
-      const notification = await this.notificationService.createPlatformModerationNotification(
-        target.username,
-        notificationType,
-        moderatorUsername,
-        note,
-        suspensionExpiresAt,
+      actionSideEffectsStarted = true;
+      await this.moderationLogModel.updateOne(
+        { relatedReportId: claimedReport._id.toString() },
+        {
+          $setOnInsert: {
+            action: this.getLogAction(action),
+            moderator: actionModerator,
+            targetUser: target.username,
+            reason: note || `Resolved profile report ${claimedReport._id.toString()}`,
+            relatedReportId: claimedReport._id.toString(),
+          },
+        },
+        { upsert: true },
       );
-      await this.chatGateway.emitNotificationToUser(target.username, notification);
-    }
 
-    if (action === 'suspend' || action === 'ban') {
-      await this.chatGateway.disconnectUserSockets(target.username);
-    }
+      if (action === 'warn' || action === 'suspend' || action === 'ban') {
+        const notificationType = action === 'warn'
+          ? 'platform_warning'
+          : action === 'suspend'
+            ? 'platform_suspended'
+            : 'platform_banned';
+        const notification = await this.notificationService.createPlatformModerationNotification(
+          target.username,
+          notificationType,
+          actionModerator,
+          note,
+          suspensionExpiresAt,
+          `report-action:${claimedReport._id.toString()}`,
+        );
+        await this.chatGateway.emitNotificationToUser(target.username, notification);
+      }
 
-    if (report.notifyReporter) {
-      const reporterNotification = await this.notificationService.createNotification({
-        recipientUsername: report.reporterUsername,
-        type: 'report_resolved',
-        title: 'Your profile report was reviewed',
-        message: `Your report about ${target.username} was ${status}.`,
-        data: { reportId: report._id.toString(), reportedUsername: target.username, action },
-        expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
-      });
-      await this.chatGateway.emitNotificationToUser(
-        report.reporterUsername,
-        reporterNotification,
+      if (action === 'suspend' || action === 'ban') {
+        await this.chatGateway.disconnectUserSockets(target.username);
+      }
+
+      const notifyReporter = claimedReport.processingNotifyReporter !== false;
+      if (notifyReporter) {
+        const reporterNotification = await this.notificationService.createNotification({
+          recipientUsername: claimedReport.reporterUsername,
+          type: 'report_resolved',
+          title: 'Your profile report was reviewed',
+          message: `Your report about ${target.username} was ${action === 'dismiss' ? 'dismissed' : 'resolved'}.`,
+          data: { reportId: claimedReport._id.toString(), reportedUsername: target.username, action },
+          expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+          dedupeKey: `report-reporter:${claimedReport._id.toString()}`,
+        });
+        await this.chatGateway.emitNotificationToUser(
+          claimedReport.reporterUsername,
+          reporterNotification,
+        );
+      }
+
+      const status: ProfileReportStatus = action === 'dismiss' ? 'dismissed' : 'resolved';
+      const resolvedAt = new Date();
+      const finalizedReport = await this.reportModel.findOneAndUpdate(
+        { _id: claimedReport._id, processingToken: claimToken },
+        {
+          $set: {
+            status,
+            resolutionAction: action,
+            resolutionNote: note || undefined,
+            resolvedBy: actionModerator,
+            resolvedAt,
+            notifyReporter,
+          },
+          $unset: {
+            processingToken: 1,
+            processingStartedAt: 1,
+            processingAction: 1,
+            processingModerator: 1,
+            processingDurationDays: 1,
+            processingNote: 1,
+            processingNotifyReporter: 1,
+            openReporterTargetKey: 1,
+          },
+        },
+        { new: true },
       );
-    }
+      if (!finalizedReport) {
+        throw new BadRequestException('Report processing ownership was lost before completion.');
+      }
 
-    return { success: true, status, action, suspensionExpiresAt };
+      return { success: true, status, action, suspensionExpiresAt };
+    } catch (error) {
+      try {
+        await this.reportModel.updateOne(
+          { _id: claimedReport._id, processingToken: claimToken },
+          actionSideEffectsStarted
+            ? { $unset: { processingToken: 1, processingStartedAt: 1 } }
+            : {
+                $unset: {
+                  processingToken: 1,
+                  processingStartedAt: 1,
+                  processingAction: 1,
+                  processingModerator: 1,
+                  processingDurationDays: 1,
+                  processingNote: 1,
+                  processingNotifyReporter: 1,
+                },
+              },
+        );
+      } catch (releaseError) {
+        this.logger.error(
+          `Failed to release report resolution claim ${claimedReport._id.toString()}`,
+          releaseError instanceof Error ? releaseError.stack : String(releaseError),
+        );
+      }
+      throw error;
+    }
   }
 
   private async requireModerator(username: string) {
@@ -291,6 +488,44 @@ export class ReportService {
       throw new ForbiddenException('Only moderators and admins can access reports.');
     }
     return user;
+  }
+
+  private async appendEvidenceToOpenReport(
+    report: ProfileReportDocument,
+    reporterId: Types.ObjectId,
+    reportedId: Types.ObjectId,
+    reason: ProfileReportReason,
+    details?: string,
+  ) {
+    if (report.processingToken) {
+      throw new BadRequestException('This report is currently being reviewed; try again later.');
+    }
+
+    const updatedReport = await this.reportModel.findOneAndUpdate(
+      {
+        _id: report._id,
+        status: { $in: ['pending', 'under_review'] },
+        processingToken: { $exists: false },
+      },
+      {
+        $set: {
+          openReporterTargetKey: `${reporterId.toString()}:${reportedId.toString()}`,
+        },
+        $inc: { duplicateSubmissions: 1 },
+        $push: {
+          additionalEvidence: { reason, details, submittedAt: new Date() },
+        },
+      },
+      { new: true },
+    );
+    if (!updatedReport) {
+      throw new BadRequestException('This report is already being processed or has been closed.');
+    }
+    return {
+      success: true,
+      reportId: updatedReport._id.toString(),
+      duplicate: true,
+    };
   }
 
   private async findReport(reportId: string) {

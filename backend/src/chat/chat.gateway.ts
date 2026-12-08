@@ -6,6 +6,8 @@ import { NotificationService } from '../notification/notification.service';
 import { InviteService } from '../invite/invite.service';
 import { UploadService } from '../upload/upload.service';
 import { RedisService } from '../redis/redis.service';
+import { ModerationPermissionService } from './moderation-permission.service';
+import { ChatNotificationGateway } from './chat-gateway.token';
 import { OnModuleDestroy, UsePipes, UseFilters, ValidationPipe } from '@nestjs/common';
 import { WsExceptionFilter } from './filters/ws-exception.filter';
 import { NotificationDocument } from '../schemas/notification.schema';
@@ -21,7 +23,7 @@ import { ChatGatewaySocialHandlers } from './gateway/chat.gateway-social';
 })
 @UsePipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true, exceptionFactory: (errors) => new WsException(errors) }))
 @UseFilters(WsExceptionFilter)
-export class ChatGateway extends ChatGatewaySocialHandlers implements OnModuleDestroy {
+export class ChatGateway extends ChatGatewaySocialHandlers implements OnModuleDestroy, ChatNotificationGateway {
   private readonly muteExpiryInterval: NodeJS.Timeout;
 
   constructor(
@@ -30,8 +32,16 @@ export class ChatGateway extends ChatGatewaySocialHandlers implements OnModuleDe
     inviteService: InviteService,
     uploadService: UploadService,
     redisService: RedisService,
+    moderationPermissionService: ModerationPermissionService,
   ) {
-    super(chatService, notificationService, inviteService, uploadService, redisService);
+    super(
+      chatService,
+      notificationService,
+      inviteService,
+      uploadService,
+      redisService,
+      moderationPermissionService,
+    );
     this.muteExpiryInterval = setInterval(() => {
       void this.notifyExpiredMutes();
     }, 30_000);

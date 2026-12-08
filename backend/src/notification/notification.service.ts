@@ -20,7 +20,17 @@ export class NotificationService {
         data?: any;
         actionUrl?: string;
         expiresAt?: Date;
+        dedupeKey?: string;
     }): Promise<NotificationDocument> {
+        if (data.dedupeKey) {
+            const notification = await this.notificationModel.findOneAndUpdate(
+                { dedupeKey: data.dedupeKey },
+                { $setOnInsert: data },
+                { new: true, upsert: true, setDefaultsOnInsert: true },
+            ).exec();
+            if (!notification) throw new Error('Failed to create notification.');
+            return notification;
+        }
         const notification = new this.notificationModel(data);
         return await notification.save();
     }
@@ -355,6 +365,7 @@ export class NotificationService {
         moderator: string,
         reason: string,
         suspendedUntil?: Date,
+        dedupeKey?: string,
     ): Promise<NotificationDocument> {
         const title = type === 'platform_banned'
             ? 'Platform account banned'
@@ -374,6 +385,7 @@ export class NotificationService {
             message,
             data: { moderator, reason, suspendedUntil },
             expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+            ...(dedupeKey ? { dedupeKey } : {}),
         });
     }
 }

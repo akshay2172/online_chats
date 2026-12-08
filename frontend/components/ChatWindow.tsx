@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import LinkPreview from './LinkPreview';
+import MessageText from './MessageText';
 import { resolveMediaUrl } from '../utils/media-url';
 
 export interface Message {
@@ -496,17 +497,7 @@ const ChatWindow: React.FC<Props> = ({
       );
     }
 
-    let displayMessage = msg.editedMessage || msg.message;
-    if (msg.mentions && msg.mentions.length > 0) {
-      msg.mentions.forEach(mention => {
-        const mentionRegex = new RegExp(`@${mention}\\b`, 'gi');
-        const mentionClass = isMe ? 'mention-highlight-me' : 'mention-highlight';
-        displayMessage = displayMessage.replace(
-          mentionRegex,
-          `<span class="${mentionClass}">@${mention}</span>`
-        );
-      });
-    }
+    const displayMessage = msg.editedMessage || msg.message;
 
     // Extract URLs for LinkPreviews
     const urlRegex = /(https?:\/\/[^\s]+)/g;
@@ -518,8 +509,13 @@ const ChatWindow: React.FC<Props> = ({
         <p
           className={`message-text text-[15px] leading-relaxed ${isMe ? 'text-white' : ''}`}
           style={!isMe ? { color: 'var(--text-primary)' } : {}}
-          dangerouslySetInnerHTML={{ __html: displayMessage }}
-        />
+        >
+          <MessageText
+            text={displayMessage}
+            mentions={msg.mentions}
+            mentionClassName={isMe ? 'mention-highlight-me' : 'mention-highlight'}
+          />
+        </p>
         {msg.isEdited && (
           <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
             (edited)
