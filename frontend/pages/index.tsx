@@ -50,6 +50,10 @@ export default function Home() {
   const inviteRedirectPath = typeof redirectQuery === 'string' && /^\/invite\/[A-Za-z0-9_-]+$/.test(redirectQuery)
     ? redirectQuery
     : null;
+  const trimmedUsername = username.trim();
+  const isUsernameValid = /^[A-Za-z0-9_-]{3,30}$/.test(trimmedUsername)
+    && (isLoggedIn || trimmedUsername.length <= 20);
+  const canJoinRoom = isUsernameValid && Boolean(gender) && Boolean(country);
 
   const addToast = (text: string) => {
     const id = Date.now();
@@ -288,7 +292,7 @@ export default function Home() {
   };
 
   const joinRoom = () => {
-    if (!username.trim()) return addToast('Please enter a username');
+    if (!isUsernameValid) return addToast('Username must be 3-20 characters and use only letters, numbers, underscores, or hyphens.');
     if (!gender) return addToast('Please select your gender');
     if (!country) return addToast('Please select your country');
 
@@ -296,7 +300,7 @@ export default function Home() {
     router.push({
       pathname: `/room/${room}`,
       query: {
-        username: username.trim(),
+        username: trimmedUsername,
         gender,
         country,
       }
@@ -331,7 +335,7 @@ export default function Home() {
 
     setUsername('');
     setGender('other');
-    setCountry('Unknown');
+    setCountry('');
     setIsLoggedIn(false);
     setView('guest');
   };
@@ -346,7 +350,7 @@ export default function Home() {
   // Choice Screen
   if (view === 'choice') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
@@ -418,7 +422,7 @@ export default function Home() {
   // Login Screen
   if (view === 'login') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
@@ -478,7 +482,7 @@ export default function Home() {
   // Signup Screen
   if (view === 'signup') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
@@ -579,7 +583,7 @@ export default function Home() {
   // OTP Screen
   if (view === 'otp') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
@@ -629,11 +633,11 @@ export default function Home() {
 
   // Guest/Room Selection Screen
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
-      <div className="relative">
+    <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+      <div className="relative max-w-md w-full px-4">
         <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
-        <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-10 rounded-2xl shadow-2xl border border-gray-800 w-96 space-y-6">
+        <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-10 rounded-2xl shadow-2xl border border-gray-800 w-full space-y-6">
           <div className="text-center space-y-2">
             <div className="inline-block p-3 bg-gradient-to-r from-blue-500 to-purple-500 rounded-full">
               <span className="text-3xl">💬</span>
@@ -646,11 +650,12 @@ export default function Home() {
 
           <div className="space-y-4">
             <div className="space-y-2">
-              <label className="text-sm text-gray-300 font-medium flex items-center">
+              <label htmlFor="guest-username" className="text-sm text-gray-300 font-medium flex items-center">
                 <span className="bg-gray-800 p-1 rounded mr-2">👤</span>
                 Username
               </label>
               <input
+                id="guest-username"
                 type="text"
                 placeholder="Enter your display name"
                 className={`w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all ${isLoggedIn ? 'opacity-70 cursor-not-allowed' : ''}`}
@@ -659,6 +664,7 @@ export default function Home() {
                 readOnly={isLoggedIn}
                 disabled={isLoggedIn}
                 maxLength={20}
+                aria-required="true"
               />
               {isLoggedIn && (
                 <p className="text-xs text-gray-500 mt-1">Username cannot be changed for registered accounts</p>
@@ -669,11 +675,11 @@ export default function Home() {
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm text-gray-300 font-medium flex items-center">
+              <label id="guest-gender-label" className="text-sm text-gray-300 font-medium flex items-center">
                 <span className="bg-gray-800 p-1 rounded mr-2">⚧</span>
                 Gender
               </label>
-              <div className="grid grid-cols-3 gap-2">
+              <div role="group" aria-labelledby="guest-gender-label" className="grid grid-cols-3 gap-2">
                 {['male', 'female', 'other'].map((g) => (
                   <button
                     key={g}
@@ -696,16 +702,18 @@ export default function Home() {
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm text-gray-300 font-medium flex items-center">
+              <label htmlFor="guest-country" className="text-sm text-gray-300 font-medium flex items-center">
                 <span className="bg-gray-800 p-1 rounded mr-2">🌍</span>
                 Country
               </label>
               <div className="relative">
                 <select
+                  id="guest-country"
                   className={`w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white appearance-none outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all pr-10 ${isLoggedIn ? 'opacity-70 cursor-not-allowed' : ''}`}
                   value={country}
                   onChange={e => !isLoggedIn && setCountry(e.target.value)}
                   disabled={isLoggedIn}
+                  aria-required="true"
                 >
                   <option value="" className="bg-gray-800">Select your country</option>
                   {countries.map((c) => (
@@ -731,19 +739,19 @@ export default function Home() {
 
           <button
             onClick={joinRoom}
-            disabled={!username || !gender || !country}
-            className={`w-full py-3 rounded-lg font-bold text-lg transition-all duration-300 transform hover:scale-[1.02] ${username && gender && country
+            disabled={!canJoinRoom}
+            className={`w-full py-3 rounded-lg font-bold text-lg transition-all duration-300 transform hover:scale-[1.02] ${canJoinRoom
               ? 'bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 shadow-lg shadow-blue-500/25'
               : 'bg-gray-800 text-gray-500 cursor-not-allowed'
               }`}
           >
-            {username && gender && country ? (
+            {canJoinRoom ? (
               <div className="flex items-center justify-center space-x-2">
                 <span>🎯</span>
                 <span>Join Chat Room</span>
               </div>
             ) : (
-              'Complete all fields'
+              trimmedUsername && !isUsernameValid ? 'Enter a valid username' : 'Complete all fields'
             )}
           </button>
 
