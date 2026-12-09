@@ -525,6 +525,19 @@ export default function Room() {
         socket.on('updateUsers', setUsers);
         socket.on('siteUsersList', setSiteUsers);
         socket.on('roomsList', setRooms);
+        socket.on('roomDeleted', (data: any) => {
+            const deletedId = data?.roomId;
+            const deletedName = data?.name;
+            const isCurrentRoom = deletedName === id || deletedId === id;
+            setRooms(prev => prev.filter(room => (room.id || room._id) !== deletedId && room.name !== deletedName));
+            if (isCurrentRoom) {
+                addToast(t('This room was deleted.'));
+                router.replace({
+                    pathname: '/room/general',
+                    query: { ...router.query, username: activeUsernameRef.current },
+                }, undefined, { shallow: false }).catch(() => {});
+            }
+        });
         socket.on('roomListUpdated', (updatedPublicRooms: any[]) => {
             setRooms(prev => [
                 ...prev.filter(room => room.type === 'private'),
@@ -866,6 +879,7 @@ export default function Room() {
             socket.off('roomsList');
             socket.off('roomListUpdated');
             socket.off('roomCreated');
+            socket.off('roomDeleted');
             socket.off('searchResults');
             socket.off('notificationCreated', onNotificationCreated);
             socket.off('userInvited', onUserInvited);

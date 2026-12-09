@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Ban, ChevronLeft, ChevronRight, Clock, Loader2, RefreshCw, Search, Shield, Unlock, User } from 'lucide-react';
 import { useLanguageRegion } from '../pages/_app';
 
-type ReportStatus = 'pending' | 'under_review' | 'resolved' | 'dismissed';
+type ReportStatus = 'pending' | 'under_review' | 'resolved' | 'dismissed' | 'withdrawn';
 type ReportAction = 'warn' | 'suspend' | 'ban' | 'dismiss';
 
 interface ReportRecord {
@@ -320,7 +320,7 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
     };
     const currentViewLoading =
         section === 'reports' ? loading : section === 'suspended-users' ? suspendedUsersLoading : bannedUsersLoading;
-    const canAct = !!selected && selected.report.status !== 'resolved' && selected.report.status !== 'dismissed';
+    const canAct = !!selected && selected.report.status !== 'resolved' && selected.report.status !== 'dismissed' && selected.report.status !== 'withdrawn';
 
     return (
         <div className="space-y-4">
@@ -347,7 +347,7 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
                             className="min-w-0 flex-1 rounded-lg border p-2 text-sm"
                             style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
                         >
-                            {(['pending', 'under_review', 'resolved', 'dismissed'] as ReportStatus[]).map(value => (
+                            {(['pending', 'under_review', 'resolved', 'dismissed', 'withdrawn'] as ReportStatus[]).map(value => (
                                 <option key={value} value={value}>{t(value.replace('_', ' '))}</option>
                             ))}
                         </select>

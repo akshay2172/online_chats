@@ -48,6 +48,34 @@ export class ReportController {
     return this.reportService.listReports(req.user.username, status, roomName);
   }
 
+  @Get('mine')
+  getMyReports(
+    @Req() req: any,
+    @Query('status') status?: string,
+    @Query('page') page?: string,
+  ) {
+    return this.reportService.listMyReports(
+      req.user.userId,
+      status,
+      page === undefined ? 0 : Number(page),
+    );
+  }
+
+  @Get('mine/:id')
+  getMyReportDetail(@Req() req: any, @Param('id') id: string) {
+    return this.reportService.getMyReportDetail(req.user.userId, id);
+  }
+
+  @Patch('mine/:id/withdraw')
+  withdrawMyReport(@Req() req: any, @Param('id') id: string) {
+    return this.reportService.withdrawMyReport(req.user.userId, id);
+  }
+
+  @Patch('mine/:id/hide')
+  hideMyReport(@Req() req: any, @Param('id') id: string) {
+    return this.reportService.hideMyReport(req.user.userId, id);
+  }
+
   @Get('banned-users')
   listBannedUsers(
     @Req() req: any,

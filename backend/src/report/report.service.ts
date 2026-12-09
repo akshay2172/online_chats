@@ -38,7 +38,9 @@ const REPORT_STATUSES: ProfileReportStatus[] = [
   'under_review',
   'resolved',
   'dismissed',
+  'withdrawn',
 ];
+const MY_REPORT_FILTERS = ['pending', 'under_review', 'resolved', 'rejected', 'dismissed', 'withdrawn'];
 
 @Injectable()
 export class ReportService {
@@ -155,6 +157,138 @@ export class ReportService {
         details?.trim() || undefined,
       );
     }
+  }
+
+  async listMyReports(userId: string, status?: string, page = 0) {
+    const reporterId = this.getAuthenticatedReporterId(userId);
+    if (!Number.isInteger(page) || page < 0) {
+      throw new BadRequestException('Invalid complaints page.');
+    }
+    if (status && !MY_REPORT_FILTERS.includes(status)) {
+      throw new BadRequestException('Invalid complaint status filter.');
+    }
+
+    const normalizedStatus = status === 'rejected' ? 'dismissed' : status;
+    const filters: Record<string, unknown> = {
+      reporterUserId: reporterId,
+      hiddenFromReporter: { $ne: true },
+    };
+    if (normalizedStatus) filters.status = normalizedStatus;
+
+    const pageSize = 25;
+    const [reports, total] = await Promise.all([
+      this.reportModel
+        .find(filters)
+        .select('reportedUserId reportedUsername reason details additionalEvidence duplicateSubmissions status assignedModerator resolutionAction resolutionNote resolvedBy resolvedAt suspensionExpiresAt withdrawnAt createdAt updatedAt processingToken')
+        .populate('reportedUserId', 'username displayName avatar')
+        .sort({ createdAt: -1 })
+        .skip(page * pageSize)
+        .limit(pageSize)
+        .lean(),
+      this.reportModel.countDocuments(filters),
+    ]);
+
+    return {
+      reports: reports.map(report => {
+        const { processingToken, ...publicReport } = report;
+        return {
+          ...publicReport,
+          canWithdraw: report.status === 'pending' && !processingToken,
+        };
+      }),
+      total,
+      page,
+      pageSize,
+    };
+  }
+
+  async getMyReportDetail(userId: string, reportId: string) {
+    const reporterId = this.getAuthenticatedReporterId(userId);
+    const objectId = this.getReportObjectId(reportId);
+    const report = await this.reportModel
+      .findOne({
+        _id: objectId,
+        reporterUserId: reporterId,
+        hiddenFromReporter: { $ne: true },
+      })
+      .select('reportedUserId reportedUsername reason details additionalEvidence duplicateSubmissions status assignedModerator resolutionAction resolutionNote resolvedBy resolvedAt suspensionExpiresAt withdrawnAt createdAt updatedAt processingToken')
+      .populate('reportedUserId', 'username displayName avatar')
+      .lean();
+    if (!report) throw new NotFoundException('Complaint not found.');
+    const { processingToken, ...publicReport } = report;
+    return {
+      ...publicReport,
+      canWithdraw: report.status === 'pending' && !processingToken,
+    };
+  }
+
+  async withdrawMyReport(userId: string, reportId: string) {
+    const reporterId = this.getAuthenticatedReporterId(userId);
+    const objectId = this.getReportObjectId(reportId);
+    const withdrawnAt = new Date();
+    const report = await this.reportModel.findOneAndUpdate(
+      {
+        _id: objectId,
+        reporterUserId: reporterId,
+        hiddenFromReporter: { $ne: true },
+        status: 'pending',
+        processingToken: { $exists: false },
+      },
+      {
+        $set: { status: 'withdrawn', withdrawnAt },
+        $unset: { openReporterTargetKey: 1 },
+      },
+      { new: true },
+    ).select('status withdrawnAt').lean();
+
+    if (!report) {
+      const ownedReport = await this.reportModel
+        .findOne({ _id: objectId, reporterUserId: reporterId, hiddenFromReporter: { $ne: true } })
+        .select('status processingToken')
+        .lean();
+      if (!ownedReport) throw new NotFoundException('Complaint not found.');
+      if (ownedReport.status !== 'pending') {
+        throw new BadRequestException('Only pending complaints can be withdrawn.');
+      }
+      throw new BadRequestException('This complaint is currently being reviewed and cannot be withdrawn.');
+    }
+
+    return { success: true, status: report.status, withdrawnAt: report.withdrawnAt };
+  }
+
+  async hideMyReport(userId: string, reportId: string) {
+    const reporterId = this.getAuthenticatedReporterId(userId);
+    const objectId = this.getReportObjectId(reportId);
+    const hiddenAt = new Date();
+    const report = await this.reportModel.findOneAndUpdate(
+      { _id: objectId, reporterUserId: reporterId, hiddenFromReporter: { $ne: true } },
+      { $set: { hiddenFromReporter: true, hiddenAt } },
+      { new: true },
+    ).select('_id').lean();
+
+    if (!report) {
+      const alreadyHidden = await this.reportModel.exists({
+        _id: objectId,
+        reporterUserId: reporterId,
+        hiddenFromReporter: true,
+      });
+      if (!alreadyHidden) throw new NotFoundException('Complaint not found.');
+    }
+    return { success: true, hidden: true };
+  }
+
+  private getAuthenticatedReporterId(userId: string): Types.ObjectId {
+    if (typeof userId !== 'string' || !Types.ObjectId.isValid(userId)) {
+      throw new UnauthorizedException('Authenticated user was not found.');
+    }
+    return new Types.ObjectId(userId);
+  }
+
+  private getReportObjectId(reportId: string): Types.ObjectId {
+    if (!Types.ObjectId.isValid(reportId)) {
+      throw new BadRequestException('Invalid complaint ID.');
+    }
+    return new Types.ObjectId(reportId);
   }
 
   async listReports(moderatorUsername: string, status?: string, roomName?: string) {
@@ -396,7 +530,7 @@ export class ReportService {
   async markUnderReview(moderatorUsername: string, reportId: string, roomName?: string) {
     await this.requireModerator(moderatorUsername, roomName);
     const report = await this.findReport(reportId);
-    if (report.status === 'resolved' || report.status === 'dismissed') {
+    if (report.status === 'resolved' || report.status === 'dismissed' || report.status === 'withdrawn') {
       throw new BadRequestException('This report has already been closed.');
     }
     if (report.processingToken) {
@@ -440,7 +574,7 @@ export class ReportService {
     }
 
     const report = await this.findReport(reportId);
-    if (report.status === 'resolved' || report.status === 'dismissed') {
+    if (report.status === 'resolved' || report.status === 'dismissed' || report.status === 'withdrawn') {
       throw new BadRequestException('This report has already been closed.');
     }
 

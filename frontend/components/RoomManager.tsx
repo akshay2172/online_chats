@@ -97,6 +97,8 @@ export default function RoomManager({
 }: Props) {
   const [showCreate, setShowCreate] = useState(false);
   const [showBanManager, setShowBanManager] = useState<string | null>(null);
+  const [deleteConfirmRoom, setDeleteConfirmRoom] = useState<Room | null>(null);
+  const [isDeletingRoom, setIsDeletingRoom] = useState(false);
   const [roomName, setRoomName] = useState('');
   const [roomDescription, setRoomDescription] = useState('');
   const [roomType, setRoomType] = useState<'public' | 'private'>('public');
@@ -135,9 +137,23 @@ export default function RoomManager({
     }
   };
 
+  const handleDeleteRoom = () => {
+    if (!deleteConfirmRoom || isDeletingRoom) return;
+    setIsDeletingRoom(true);
+    onDeleteRoom(deleteConfirmRoom.id);
+    setDeleteConfirmRoom(null);
+    setIsDeletingRoom(false);
+  };
+
+  const canDeleteRoom = (room: Room) => {
+    if (!currentUser || isGuest) return false;
+    const isPlatformStaff = userRole === 'admin' || userRole === 'owner' || userRole === 'global_mod';
+    return room.owner === currentUser || isPlatformStaff;
+  };
+
   const canManageRoom = (room: Room) => {
     if (!currentUser) return false;
-    if (userRole === 'admin' || userRole === 'global_mod') return true;
+    if (userRole === 'admin' || userRole === 'owner' || userRole === 'global_mod') return true;
     if (room.owner === currentUser) return true;
     if (room.moderators?.includes(currentUser)) return true;
     return false;
@@ -148,9 +164,9 @@ export default function RoomManager({
     room.description?.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  const publicRooms = filteredRooms.filter(r => r.type === 'public');
-  const privateRooms = filteredRooms.filter(r => r.type === 'private');
-  const myRooms = filteredRooms.filter(r => r.members?.includes(currentUser || ''));
+  const myRooms = filteredRooms.filter(r => currentUser && r.owner === currentUser);
+  const publicRooms = filteredRooms.filter(r => r.type === 'public' && r.owner !== currentUser);
+  const privateRooms = filteredRooms.filter(r => r.type === 'private' && r.owner !== currentUser && r.members?.includes(currentUser || ''));
 
   const getRoomTypeIcon = (type: string) => {
     switch (type) {
@@ -241,6 +257,19 @@ export default function RoomManager({
                       title={t('Copy private room invite link')}
                     >
                       <Link2 className="w-3 h-3 opacity-70" />
+                    </button>
+                  )}
+                  {!/^general$/i.test(room.name) && canDeleteRoom(room) && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeleteConfirmRoom(room);
+                      }}
+                      className="p-1 rounded hover:opacity-80 transition-opacity text-red-500"
+                      title={t('Delete room')}
+                      aria-label={t('Delete room')}
+                    >
+                      <Trash2 className="w-3 h-3" />
                     </button>
                   )}
                 </>
@@ -401,6 +430,25 @@ export default function RoomManager({
           </div>
         )}
       </div>
+
+      {deleteConfirmRoom && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" role="dialog" aria-modal="true">
+          <div className="rounded-xl shadow-xl p-6 max-w-sm w-full" style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }} onClick={(e) => e.stopPropagation()}>
+            <h3 className="text-lg font-bold mb-2" style={{ color: 'var(--text-primary)' }}>{t('Delete this room?')}</h3>
+            <p className="text-sm mb-5" style={{ color: 'var(--text-secondary)' }}>
+              {t('This will delete')} "{deleteConfirmRoom.name}" {t('for everyone. This cannot be undone.')}
+            </p>
+            <div className="flex gap-2">
+              <button onClick={handleDeleteRoom} disabled={isDeletingRoom} className="flex-1 py-2 rounded-lg text-white disabled:opacity-50" style={{ backgroundColor: '#dc2626' }}>
+                {t('Delete')}
+              </button>
+              <button onClick={() => setDeleteConfirmRoom(null)} disabled={isDeletingRoom} className="flex-1 py-2 rounded-lg" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>
+                {t('Cancel')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Create Room Modal */}
       {showCreate && (

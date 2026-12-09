@@ -17,6 +17,7 @@ import NotificationSettings, { type MessageNotificationMode } from './Notificati
 import LanguageRegionSettings from './LanguageRegionSettings';
 import FollowingPanel from './FollowingPanel';
 import ModerationReportsPanel from './ModerationReportsPanel';
+import MyComplaintsPanel from './MyComplaintsPanel';
 import { disconnectSocket } from '../utils/socket';
 
 // ─── Types ────────────────────────────────────────────────────
@@ -94,6 +95,7 @@ type PanelType =
     | 'friends'
     | 'following'
     | 'moderationReports'
+    | 'myComplaints'
     | 'siteUsers'
     | 'notifications'
     | 'directMessages'
@@ -199,6 +201,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
             { icon: <User className="w-5 h-5" />, label: t('Profile'), panel: 'profile', guestHidden: true },
             { icon: <UserPlus className="w-5 h-5" />, label: t('Friends'), panel: 'friends', count: props.friends?.length, guestHidden: true },
             { icon: <UserPlus className="w-5 h-5" />, label: t('Following'), panel: 'following', guestHidden: true },
+            { icon: <Shield className="w-5 h-5" />, label: t('My Complaints'), panel: 'myComplaints', guestHidden: true },
             { icon: <Users className="w-5 h-5" />, label: t('Site Users'), panel: 'siteUsers' },
             { icon: <Bell className="w-5 h-5" />, label: t('Notifications'), panel: 'notifications', badge: props.notificationUnreadCount },
             { icon: <MessageCircle className="w-5 h-5" />, label: t('Direct Messages'), action: () => window.dispatchEvent(new CustomEvent('openDMCard')), badge: props.dmUnreadTotal, guestHidden: true },
@@ -284,6 +287,9 @@ export default function SidebarMenu(props: SidebarMenuProps) {
 
             case 'moderationReports':
                 return <ModerationReportsPanel roomName={props.currentRoom} />;
+
+            case 'myComplaints':
+                return <MyComplaintsPanel />;
 
             case 'siteUsers':
                 return renderSiteUsersPanel();

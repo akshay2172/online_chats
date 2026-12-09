@@ -17,7 +17,8 @@ export type ProfileReportStatus =
   | 'pending'
   | 'under_review'
   | 'resolved'
-  | 'dismissed';
+  | 'dismissed'
+  | 'withdrawn';
 
 export type ProfileReportAction = 'warn' | 'suspend' | 'ban' | 'dismiss';
 
@@ -97,11 +98,20 @@ export class ProfileReport {
 
   @Prop({
     type: String,
-    enum: ['pending', 'under_review', 'resolved', 'dismissed'],
+    enum: ['pending', 'under_review', 'resolved', 'dismissed', 'withdrawn'],
     default: 'pending',
     index: true,
   })
   status: ProfileReportStatus;
+
+  @Prop({ type: Date })
+  withdrawnAt?: Date;
+
+  @Prop({ type: Boolean, default: false })
+  hiddenFromReporter: boolean;
+
+  @Prop({ type: Date })
+  hiddenAt?: Date;
 
   @Prop({ type: String, maxlength: 30 })
   assignedModerator?: string;

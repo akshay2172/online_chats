@@ -438,6 +438,11 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
         return;
       }
 
+      if (/^general$/i.test(room.name)) {
+        client.emit('error', { message: 'The general room cannot be deleted.' });
+        return;
+      }
+
       // ðŸ‘‘ Owner can delete ANY room regardless of ownership
       const isOwner = this.chatService.isOwner(requestUser);
       const isAdmin = await this.chatService.isGlobalModOrAdmin(requestUser);
@@ -448,8 +453,27 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
 
       await this.chatService.deleteRoom(data.roomId);
 
-      this.server.to(room.name).emit('roomDeleted', { roomId: data.roomId });
-      this.server.emit('roomListUpdated', (await this.chatService.getAllPublicRooms()).map(room => this.serializeRoom(room)));
+      const deletedPayload = { roomId: data.roomId, name: room.name };
+      this.server.to(room.name).emit('roomDeleted', deletedPayload);
+      client.emit('roomDeleted', deletedPayload);
+      this.server.emit('roomListUpdated', (await this.chatService.getAllPublicRooms()).map(publicRoom => this.serializeRoom(publicRoom)));
+
+      // Refresh the room list and the created-room count for every member.
+      // This also removes a deleted private room from other members' lists.
+      try {
+        const recipients = new Set<string>([...(room.members || []), requestUser]);
+        for (const member of recipients) {
+          const socketIds = await this.chatService.getUserSocketIds(member);
+          if (socketIds.length === 0) continue;
+          const visibleRooms = (await this.chatService.getRoomsVisibleToUser(member))
+            .map(visibleRoom => this.serializeRoom(visibleRoom));
+          socketIds.forEach(socketId => this.server.to(socketId).emit('roomsList', visibleRooms));
+        }
+        const roomCount = await this.chatService.getUserRoomCount(requestUser);
+        client.emit('roomCountInfo', roomCount);
+      } catch (error) {
+        SecurityLogger.logError(error, { event: 'refreshRoomListsAfterDelete', user: requestUser });
+      }
     } catch (error) {
       SecurityLogger.logError(error, { event: 'deleteRoom', user: client.data.user?.username });
       client.emit('error', { message: 'Failed to delete room' });
