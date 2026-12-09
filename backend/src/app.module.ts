@@ -11,9 +11,11 @@ import { AppealModule } from './appeal/appeal.module';
 import { LinkPreviewModule } from './link-preview/link-preview.module';
 import { RedisModule } from './redis/redis.module'; 
 import { ReportModule } from './report/report.module';
+import { AccountStatusModule } from './auth/account-status.module';
 
 @Module({
   imports: [
+    AccountStatusModule,
     ChatModule,
     InviteModule,
     AuthModule,

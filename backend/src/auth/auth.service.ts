@@ -15,6 +15,7 @@ import { Invite, InviteDocument } from '../schemas/invite.schema';
 import { Appeal, AppealDocument } from '../schemas/appeal.schema';
 import * as bcrypt from 'bcrypt';
 import * as jwt from 'jsonwebtoken';
+import { createHash, randomInt } from 'crypto';
 import { EmailService } from './email.service';
 import { RedisService } from '../redis/redis.service';
 import { InputSanitizer } from '../utils/input-sanitizer';
@@ -135,6 +136,53 @@ export class AuthService {
       gender: user.gender || 'other',
       country: user.country || 'Unknown',
       isOwner, // UI-only hint; all real privilege checks are server-side
+      isVerified: user.isVerified || false,
+    };
+  }
+
+  /** 🔧 Developer owner login.
+   *  Off by default. It works only when DEV_LOGIN_ENABLED=true is set on the server.
+   *  It creates a normal session for the OWNER_ID account, so every privilege check
+   *  still runs on the server against the environment variable. */
+  async devOwnerLogin(secret?: string) {
+    if (process.env.DEV_LOGIN_ENABLED !== 'true') {
+      throw new ForbiddenException('Developer login is disabled.');
+    }
+
+    const requiredSecret = process.env.DEV_LOGIN_SECRET;
+    if (requiredSecret && secret !== requiredSecret) {
+      throw new UnauthorizedException('Invalid developer login secret.');
+    }
+
+    const ownerUsername = process.env.OWNER_ID;
+    if (!ownerUsername) {
+      throw new BadRequestException('OWNER_ID is not set on the server.');
+    }
+
+    const user = await this.userModel.findOne({ username: ownerUsername });
+    if (!user) {
+      throw new NotFoundException(
+        'Owner account "' + ownerUsername + '" was not found. Create that account first.',
+      );
+    }
+
+    const accessToken = this.generateAccessToken(user._id.toString(), user.username, true);
+    const refreshToken = await this.generateRefreshToken(user._id.toString());
+
+    console.log(`🔧 Developer owner login for ${user.username} - auth.service.ts`);
+
+    return {
+      userId: user._id.toString(),
+      accessToken,
+      refreshToken,
+      username: user.username,
+      email: user.email,
+      avatar: user.avatar || null,
+      bio: user.bio || '',
+      displayName: user.displayName || user.username,
+      gender: user.gender || 'other',
+      country: user.country || 'Unknown',
+      isOwner: true,
       isVerified: user.isVerified || false,
     };
   }
@@ -661,6 +709,71 @@ export class AuthService {
     const user = await this.userModel.findById(userId).select('isVerified');
     if (!user) throw new NotFoundException('User not found');
     return { isVerified: user.isVerified || false };
+  }
+
+  async requestPasswordReset(email: string): Promise<{ message: string }> {
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const emailHash = createHash('sha256').update(normalizedEmail).digest('hex');
+    const genericMessage = 'If an account exists for that email, a password reset code has been sent.';
+    if (!normalizedEmail) return { message: genericMessage };
+
+    const escapedEmail = normalizedEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const user = await this.userModel.findOne({
+      email: { $regex: `^${escapedEmail}$`, $options: 'i' },
+    });
+    const attemptsKey = `password_reset_attempts:${emailHash}`;
+    const cooldownKey = `password_reset_cooldown:${emailHash}`;
+    const attempts = Number(await this.redis.get(attemptsKey) || 0);
+    const cooldown = await this.redis.ttl(cooldownKey);
+    if (attempts >= 5 || cooldown > 0) return { message: genericMessage };
+
+    if (attempts === 0) await this.redis.set(attemptsKey, '1', { EX: 3600 });
+    else await this.redis.incr(attemptsKey);
+    await this.redis.set(cooldownKey, '1', { EX: 60 });
+
+    if (user) {
+      const otp = randomInt(100000, 1000000).toString();
+      await this.redis.set(`password_reset_otp:${emailHash}`, otp, { EX: 600 });
+      await this.redis.del(`password_reset_verify_attempts:${emailHash}`);
+      const sent = await this.emailService.sendPasswordResetOtpEmail(user.email, otp);
+      if (!sent) await this.redis.del(`password_reset_otp:${emailHash}`);
+    }
+
+    return { message: genericMessage };
+  }
+
+  async resetPasswordWithOtp(email: string, otp: string, newPassword: string): Promise<{ message: string }> {
+    if (typeof newPassword !== 'string' || newPassword.length < 6) {
+      throw new BadRequestException('New password must be at least 6 characters long.');
+    }
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const emailHash = createHash('sha256').update(normalizedEmail).digest('hex');
+    const otpKey = `password_reset_otp:${emailHash}`;
+    const attemptsKey = `password_reset_verify_attempts:${emailHash}`;
+    const storedOtp = await this.redis.get(otpKey);
+    const attempts = Number(await this.redis.get(attemptsKey) || 0);
+    if (!storedOtp || attempts >= 5) {
+      await this.redis.del(otpKey);
+      throw new BadRequestException('The code is invalid or expired. Request a new code and try again.');
+    }
+    if (typeof otp !== 'string' || !/^\\d{6}$/.test(otp) || storedOtp !== otp) {
+      if (attempts === 0) await this.redis.set(attemptsKey, '1', { EX: 600 });
+      else await this.redis.incr(attemptsKey);
+      throw new BadRequestException('The code is invalid or expired. Request a new code and try again.');
+    }
+
+    const escapedEmail = normalizedEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const user = await this.userModel.findOne({
+      email: { $regex: `^${escapedEmail}$`, $options: 'i' },
+    });
+    if (!user) throw new BadRequestException('The code is invalid or expired. Request a new code and try again.');
+
+    user.password = await this.hashPassword(newPassword);
+    await user.save();
+    await this.revokeRefreshToken(user._id.toString());
+    await this.redis.set(`session_invalidated:${user._id}`, Date.now().toString(), { EX: 86400 });
+    await this.redis.del([otpKey, attemptsKey, `password_reset_attempts:${emailHash}`, `password_reset_cooldown:${emailHash}`]);
+    return { message: 'Password reset successfully. You can now log in with your new password.' };
   }
   
   async generateAndSendOtp(userId: string): Promise<{ message: string }> {

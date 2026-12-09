@@ -1,7 +1,7 @@
 // frontend/pages/index.tsx - WITH AUTHENTICATION
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/router';
-import { LogIn, UserPlus, Users, Terminal } from 'lucide-react';
+import { LogIn, UserPlus, Users } from 'lucide-react';
 import { disconnectSocket } from '../utils/socket';
 
 const countries = [
@@ -30,7 +30,7 @@ const countries = [
 ];
 
 export default function Home() {
-  const [view, setView] = useState<'choice' | 'guest' | 'login' | 'signup' | 'otp'>('choice');
+  const [view, setView] = useState<'choice' | 'guest' | 'login' | 'signup' | 'otp' | 'forgot-password' | 'reset-password'>('choice');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -45,6 +45,9 @@ export default function Home() {
   const [otpCode, setOtpCode] = useState('');
   const [otpUserId, setOtpUserId] = useState('');
   const [otpCooldown, setOtpCooldown] = useState(0);
+  const [resetOtp, setResetOtp] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const router = useRouter();
   const redirectQuery = router.query.redirect;
   const inviteRedirectPath = typeof redirectQuery === 'string' && /^\/invite\/[A-Za-z0-9_-]+$/.test(redirectQuery)
@@ -91,6 +94,42 @@ export default function Home() {
     }
   }, [router.isReady, inviteRedirectPath]);
 
+  // Save a login reply and open the general room.
+  const applyLoginData = (data: any) => {
+    localStorage.removeItem('avatar');
+    localStorage.setItem('username', data.username);
+    const genderVal = data.gender || 'other';
+    const countryVal = data.country || 'Unknown';
+    localStorage.setItem('gender', genderVal);
+    localStorage.setItem('country', countryVal);
+    if (data.avatar) localStorage.setItem('avatar', data.avatar);
+    if (data.bio) localStorage.setItem('bio', data.bio);
+    if (data.displayName) localStorage.setItem('displayName', data.displayName);
+    if (data.isVerified !== undefined) localStorage.setItem('isVerified', String(data.isVerified));
+
+    if (!data.isVerified && data.userId) {
+      setOtpUserId(data.userId);
+    }
+
+    setUsername(data.username);
+    setGender(genderVal);
+    setCountry(countryVal);
+    setIsLoggedIn(true);
+
+    if (inviteRedirectPath) {
+      void router.push(inviteRedirectPath);
+    } else {
+      void router.push({
+        pathname: '/room/general',
+        query: {
+          username: data.username,
+          gender: genderVal,
+          country: countryVal,
+        }
+      });
+    }
+  };
+
   const handleLogin = async () => {
     // Disconnect any existing socket connection from a previous account  
     disconnectSocket();
@@ -106,39 +145,7 @@ export default function Home() {
       const data = await response.json();
 
       if (response.ok) {
-        localStorage.removeItem('avatar');
-        localStorage.setItem('username', data.username);
-        const genderVal = data.gender || 'other';
-        const countryVal = data.country || 'Unknown';
-        localStorage.setItem('gender', genderVal);
-        localStorage.setItem('country', countryVal);
-        if (data.avatar) localStorage.setItem('avatar', data.avatar);
-        if (data.bio) localStorage.setItem('bio', data.bio);
-        if (data.displayName) localStorage.setItem('displayName', data.displayName);
-        if (data.isVerified !== undefined) localStorage.setItem('isVerified', String(data.isVerified));
-
-        // If user is not verified, store userId so they can verify later  
-        if (!data.isVerified && data.userId) {  
-          setOtpUserId(data.userId);  
-        }
-
-        setUsername(data.username);
-        setGender(genderVal);
-        setCountry(countryVal);
-        setIsLoggedIn(true);
-
-        if (inviteRedirectPath) {
-          await router.push(inviteRedirectPath);
-        } else {
-          router.push({
-            pathname: '/room/general',
-            query: {
-              username: data.username,
-              gender: genderVal,
-              country: countryVal,
-            }
-          });
-        }
+        applyLoginData(data);
       } else {
         const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;
         addToast('Login failed: ' + (errorMessage || 'Please try again'));
@@ -291,6 +298,77 @@ export default function Home() {
     }
   };
 
+  const requestPasswordReset = async () => {
+    const resetEmail = email.trim();
+    if (!resetEmail) {
+      addToast('Enter the email address for your account.');
+      return;
+    }
+    setIsLoading(true);
+    try {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: resetEmail }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;
+        addToast(errorMessage || 'Could not request a reset code. Please try again.');
+        return;
+      }
+      setEmail(resetEmail);
+      setResetOtp('');
+      setOtpCooldown(60);
+      setView('reset-password');
+      addToast(data.message || 'If an account exists for that email, a reset code has been sent.');
+    } catch {
+      addToast('Could not request a reset code. Please check your connection.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const submitPasswordReset = async () => {
+    if (resetOtp.length !== 6) {
+      addToast('Enter the 6-digit code from your email.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      addToast('Your new password must be at least 6 characters long.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      addToast('The new passwords do not match.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, otp: resetOtp, newPassword }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;
+        addToast(errorMessage || 'Could not reset your password. Please try again.');
+        return;
+      }
+      setPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setResetOtp('');
+      setView('login');
+      addToast(data.message || 'Password reset. Log in with your new password.');
+    } catch {
+      addToast('Could not reset your password. Please check your connection.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const joinRoom = () => {
     if (!isUsernameValid) return addToast('Username must be 3-20 characters and use only letters, numbers, underscores, or hyphens.');
     if (!gender) return addToast('Please select your gender');
@@ -340,12 +418,15 @@ export default function Home() {
     setView('guest');
   };
 
-  const handleDevOwnerLogin = () => {
-    setUsername('admin_owner');
-    setGender('other');
-    setCountry('Other');
-    setView('guest');
-  };
+  const toastStack = (
+    <div className="fixed inset-x-4 top-4 z-50 flex flex-col items-center gap-3 sm:inset-x-auto sm:right-5 sm:items-end" aria-live="polite" aria-atomic="false">
+      {toasts.map(toast => (
+        <div key={toast.id} role="status" className="w-full max-w-sm rounded-lg border border-red-400/30 bg-red-600 px-4 py-3 text-sm text-white shadow-lg animate-slide-in-right">
+          {toast.text}
+        </div>
+      ))}
+    </div>
+  );
 
   // Choice Screen
   if (view === 'choice') {
@@ -354,7 +435,7 @@ export default function Home() {
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
-          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-10 rounded-2xl shadow-2xl border border-gray-800">
+          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
             {/* Header */}
             <div className="text-center mb-8">
               <div className="inline-block p-3 bg-gradient-to-r from-blue-500 to-purple-500 rounded-full mb-4">
@@ -401,12 +482,6 @@ export default function Home() {
               </button>
             </div>
 
-            <div className="mt-8 pt-4 border-t border-gray-800 text-center">
-              <button onClick={handleDevOwnerLogin} className="text-xs text-green-400 hover:text-green-300 flex items-center justify-center mx-auto gap-1">
-                <Terminal className="w-3 h-3" /> Developer: Login as Owner
-              </button>
-            </div>
-
             <div className="text-center mt-6">
               <p className="text-xs text-gray-500">
                 By continuing, you agree to our community guidelines
@@ -415,6 +490,7 @@ export default function Home() {
 
           </div>
         </div>
+        {toastStack}
       </div>
     );
   }
@@ -426,30 +502,46 @@ export default function Home() {
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
-          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-10 rounded-2xl shadow-2xl border border-gray-800">
+          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
             <div className="text-center mb-8">
               <h2 className="text-2xl font-bold text-white">Welcome Back</h2>
               <p className="text-gray-400 text-sm mt-2">Login to your account</p>
             </div>
 
-            <div className="space-y-4">
+            <form className="space-y-4" onSubmit={e => { e.preventDefault(); void handleLogin(); }}>
+              <label htmlFor="login-email" className="sr-only">Email</label>
               <input
+                id="login-email"
                 type="email"
                 placeholder="Email"
+                autoComplete="email"
+                required
                 className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-blue-500"
                 value={email}
                 onChange={e => setEmail(e.target.value)}
               />
+              <label htmlFor="login-password" className="sr-only">Password</label>
               <input
+                id="login-password"
                 type="password"
                 placeholder="Password"
+                autoComplete="current-password"
+                required
                 className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-blue-500"
                 value={password}
                 onChange={e => setPassword(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && handleLogin()}
               />
+              <div className="-mt-2 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setView('forgot-password')}
+                  className="rounded px-1 py-1 text-sm font-semibold text-blue-300 underline underline-offset-4 hover:text-blue-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300"
+                >
+                  Forgot password?
+                </button>
+              </div>
               <button
-                onClick={handleLogin}
+                type="submit"
                 disabled={isLoading}
                 className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -458,6 +550,7 @@ export default function Home() {
 
               {otpUserId && (  
                 <button  
+                  type="button"
                   onClick={handleSendOtpFromLogin}  
                   disabled={isLoading}  
                   className="w-full py-2 text-purple-400 hover:text-purple-300 transition-colors text-sm"  
@@ -467,14 +560,130 @@ export default function Home() {
               )}
 
               <button
+                type="button"
                 onClick={() => setView('choice')}
                 className="w-full py-2 text-gray-400 hover:text-white transition-colors"
               >
                 ← Back
               </button>
-            </div>
+            </form>
           </div>
         </div>
+        {toastStack}
+      </div>
+    );
+  }
+
+  if (view === 'forgot-password') {
+    return (
+      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+        <div className="relative max-w-md w-full px-4">
+          <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
+          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
+            <div className="text-center mb-8">
+              <h2 className="text-2xl font-bold text-white">Reset your password</h2>
+              <p className="text-gray-400 text-sm mt-2">Enter your account email and we’ll send a one-time code.</p>
+            </div>
+            <form className="space-y-4" onSubmit={e => { e.preventDefault(); void requestPasswordReset(); }}>
+              <label htmlFor="reset-email" className="sr-only">Account email</label>
+              <input
+                id="reset-email"
+                type="email"
+                placeholder="Email"
+                autoComplete="email"
+                required
+                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-blue-500"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+              />
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isLoading ? 'Sending code…' : 'Send reset code'}
+              </button>
+              <button type="button" onClick={() => setView('login')} className="w-full py-2 text-gray-400 hover:text-white transition-colors">
+                ← Back to login
+              </button>
+            </form>
+          </div>
+        </div>
+        {toastStack}
+      </div>
+    );
+  }
+
+  if (view === 'reset-password') {
+    return (
+      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+        <div className="relative max-w-md w-full px-4">
+          <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
+          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
+            <div className="text-center mb-8">
+              <h2 className="text-2xl font-bold text-white">Choose a new password</h2>
+              <p className="text-gray-400 text-sm mt-2">Enter the code sent to {email}. It expires in 10 minutes.</p>
+            </div>
+            <form className="space-y-4" onSubmit={e => { e.preventDefault(); void submitPasswordReset(); }}>
+              <label htmlFor="reset-otp" className="sr-only">Six digit reset code</label>
+              <input
+                id="reset-otp"
+                type="text"
+                placeholder="6-digit email code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                required
+                maxLength={6}
+                className="w-full p-4 text-center text-2xl tracking-widest rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
+                value={resetOtp}
+                onChange={e => setResetOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              />
+              <label htmlFor="new-password" className="sr-only">New password</label>
+              <input
+                id="new-password"
+                type="password"
+                placeholder="New password (at least 6 characters)"
+                autoComplete="new-password"
+                minLength={6}
+                required
+                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
+                value={newPassword}
+                onChange={e => setNewPassword(e.target.value)}
+              />
+              <label htmlFor="confirm-new-password" className="sr-only">Confirm new password</label>
+              <input
+                id="confirm-new-password"
+                type="password"
+                placeholder="Confirm new password"
+                autoComplete="new-password"
+                minLength={6}
+                required
+                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
+                value={confirmNewPassword}
+                onChange={e => setConfirmNewPassword(e.target.value)}
+              />
+              <button
+                type="submit"
+                disabled={isLoading || resetOtp.length !== 6}
+                className="w-full py-3 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isLoading ? 'Resetting password…' : 'Set new password'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void requestPasswordReset()}
+                disabled={isLoading || otpCooldown > 0}
+                className="w-full py-2 text-gray-400 hover:text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {otpCooldown > 0 ? `Resend code in ${otpCooldown}s` : 'Resend code'}
+              </button>
+              <button type="button" onClick={() => setView('login')} className="w-full py-2 text-gray-400 hover:text-white transition-colors">
+                ← Back to login
+              </button>
+            </form>
+          </div>
+        </div>
+        {toastStack}
       </div>
     );
   }
@@ -486,50 +695,67 @@ export default function Home() {
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
-          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-10 rounded-2xl shadow-2xl border border-gray-800">
+          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
             <div className="text-center mb-8">
               <h2 className="text-2xl font-bold text-white">Create Account</h2>
               <p className="text-gray-400 text-sm mt-2">Join the global conversation</p>
             </div>
 
-            <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-2">
+            <form className="space-y-4 max-h-[65vh] overflow-y-auto pr-2" onSubmit={e => { e.preventDefault(); void handleSignup(); }}>
+              <label htmlFor="signup-username" className="sr-only">Username</label>
               <input
+                id="signup-username"
                 type="text"
                 placeholder="Username (unique, cannot change)"
+                autoComplete="username"
+                required
                 className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
                 value={username}
                 onChange={e => setUsername(e.target.value)}
                 maxLength={20}
               />
+              <label htmlFor="signup-display-name" className="sr-only">Display name</label>
               <input
+                id="signup-display-name"
                 type="text"
                 placeholder="Display Name (shown to others)"
+                autoComplete="nickname"
                 className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
                 value={displayName}
                 onChange={e => setDisplayName(e.target.value)}
                 maxLength={30}
               />
+              <label htmlFor="signup-email" className="sr-only">Email</label>
               <input
+                id="signup-email"
                 type="email"
                 placeholder="Email"
+                autoComplete="email"
+                required
                 className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
                 value={email}
                 onChange={e => setEmail(e.target.value)}
               />
+              <label htmlFor="signup-password" className="sr-only">Password</label>
               <input
+                id="signup-password"
                 type="password"
                 placeholder="Password"
+                autoComplete="new-password"
+                required
                 className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
                 value={password}
                 onChange={e => setPassword(e.target.value)}
               />
 
               <div className="space-y-2">
-                <label className="text-sm text-gray-300 font-medium">Gender</label>
-                <div className="grid grid-cols-3 gap-2">
+                <span id="signup-gender-label" className="text-sm text-gray-300 font-medium">Gender</span>
+                <div role="group" aria-labelledby="signup-gender-label" className="grid grid-cols-3 gap-2">
                   {['male', 'female', 'other'].map((g) => (
                     <button
                       key={g}
+                      type="button"
+                      aria-pressed={gender === g}
                       onClick={() => setGender(g)}
                       className={`p-3 rounded-lg border transition-all ${gender === g
                         ? 'bg-purple-900 border-purple-500 text-white'
@@ -547,7 +773,10 @@ export default function Home() {
                 </div>
               </div>
 
+              <label htmlFor="signup-country" className="sr-only">Country</label>
               <select
+                id="signup-country"
+                required
                 className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-purple-500"
                 value={country}
                 onChange={e => setCountry(e.target.value)}
@@ -561,21 +790,23 @@ export default function Home() {
               </select>
 
               <button
-                onClick={handleSignup}
+                type="submit"
                 disabled={isLoading}
                 className="w-full py-3 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-medium disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isLoading ? 'Creating...' : 'Sign Up'}
               </button>
               <button
+                type="button"
                 onClick={() => setView('choice')}
                 className="w-full py-2 text-gray-400 hover:text-white transition-colors"
               >
                 ← Back
               </button>
-            </div>
+            </form>
           </div>
         </div>
+        {toastStack}
       </div>
     );
   }
@@ -587,23 +818,28 @@ export default function Home() {
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
-          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-10 rounded-2xl shadow-2xl border border-gray-800">
+          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
             <div className="text-center mb-8">
               <h2 className="text-2xl font-bold text-white">Verify Your Email</h2>
               <p className="text-gray-400 text-sm mt-2">We sent a 6-digit code to your email.</p>
             </div>
 
-            <div className="space-y-4">
+            <form className="space-y-4" onSubmit={e => { e.preventDefault(); void handleVerifyOtp(); }}>
+              <label htmlFor="otp-code" className="sr-only">Six digit verification code</label>
               <input
+                id="otp-code"
                 type="text"
                 placeholder="Enter 6-digit code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                aria-label="Six digit verification code"
                 className="w-full p-4 text-center text-2xl tracking-widest rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
                 value={otpCode}
                 onChange={e => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                 maxLength={6}
               />
               <button
-                onClick={handleVerifyOtp}
+                type="submit"
                 disabled={isLoading || otpCode.length !== 6}
                 className="w-full py-3 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-medium disabled:opacity-50 disabled:cursor-not-allowed transition-all"
               >
@@ -611,6 +847,7 @@ export default function Home() {
               </button>
               
               <button
+                type="button"
                 onClick={handleResendOtp}
                 disabled={isLoading || otpCooldown > 0}
                 className="w-full py-2 text-gray-400 hover:text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
@@ -619,14 +856,16 @@ export default function Home() {
               </button>
 
               <button
+                type="button"
                 onClick={() => setView('login')}
                 className="w-full py-2 text-gray-500 text-sm hover:text-white transition-colors"
               >
                 ← Back to Login
               </button>
-            </div>
+            </form>
           </div>
         </div>
+        {toastStack}
       </div>
     );
   }
@@ -637,7 +876,7 @@ export default function Home() {
       <div className="relative max-w-md w-full px-4">
         <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
-        <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-10 rounded-2xl shadow-2xl border border-gray-800 w-full space-y-6">
+        <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800 w-full space-y-6">
           <div className="text-center space-y-2">
             <div className="inline-block p-3 bg-gradient-to-r from-blue-500 to-purple-500 rounded-full">
               <span className="text-3xl">💬</span>
@@ -683,6 +922,8 @@ export default function Home() {
                 {['male', 'female', 'other'].map((g) => (
                   <button
                     key={g}
+                    type="button"
+                    aria-pressed={gender === g}
                     onClick={() => !isLoggedIn && setGender(g)}
                     disabled={isLoggedIn}
                     className={`p-3 rounded-lg border transition-all ${gender === g
@@ -770,13 +1011,7 @@ export default function Home() {
         </div>
       </div>
 
-      <div className="fixed top-5 right-5 space-y-3 z-50">
-        {toasts.map(toast => (
-          <div key={toast.id} className="bg-red-500 text-white px-4 py-3 rounded-lg shadow-lg text-sm animate-slide-in-right max-w-sm">
-            {toast.text}
-          </div>
-        ))}
-      </div>
+      {toastStack}
 
     </div>
   );

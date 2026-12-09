@@ -157,8 +157,8 @@ export class ReportService {
     }
   }
 
-  async listReports(moderatorUsername: string, status?: string) {
-    await this.requireModerator(moderatorUsername);
+  async listReports(moderatorUsername: string, status?: string, roomName?: string) {
+    await this.requireModerator(moderatorUsername, roomName);
     if (status && !REPORT_STATUSES.includes(status as ProfileReportStatus)) {
       throw new BadRequestException('Invalid report status.');
     }
@@ -175,8 +175,190 @@ export class ReportService {
       .lean();
   }
 
-  async getReportDetail(moderatorUsername: string, reportId: string) {
-    await this.requireModerator(moderatorUsername);
+  async listBannedUsers(moderatorUsername: string, page = 0, search = '', roomName?: string) {
+    await this.requireModerator(moderatorUsername, roomName);
+    if (!Number.isInteger(page) || page < 0) {
+      throw new BadRequestException('Invalid banned-users page.');
+    }
+
+    const filters: Record<string, unknown> = { isPlatformBanned: true };
+    const normalizedSearch = typeof search === 'string' ? search.trim().slice(0, 100) : '';
+    if (normalizedSearch) {
+      const escapedSearch = normalizedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const searchExpression = { $regex: escapedSearch, $options: 'i' };
+      filters.$or = [{ username: searchExpression }, { displayName: searchExpression }];
+    }
+
+    const pageSize = 25;
+    const [users, total] = await Promise.all([
+      this.userModel
+        .find(filters)
+        .select('username displayName avatar globalRole createdAt')
+        .sort({ username: 1 })
+        .skip(page * pageSize)
+        .limit(pageSize)
+        .lean(),
+      this.userModel.countDocuments(filters),
+    ]);
+
+    const usernames = users.map(user => user.username);
+    const banLogs = usernames.length
+      ? await this.moderationLogModel
+          .find({ targetUser: { $in: usernames }, action: { $in: ['platform_ban', 'platform_banned'] } })
+          .select('targetUser moderator reason createdAt')
+          .sort({ createdAt: -1 })
+          .lean()
+      : [];
+    const latestBanByUsername = new Map<string, (typeof banLogs)[number]>();
+    for (const log of banLogs) {
+      if (!latestBanByUsername.has(log.targetUser)) latestBanByUsername.set(log.targetUser, log);
+    }
+
+    return {
+      users: users.map(user => ({ ...user, ban: latestBanByUsername.get(user.username) || null })),
+      total,
+      page,
+      pageSize,
+    };
+  }
+
+  async listSuspendedUsers(moderatorUsername: string, page = 0, search = '', roomName?: string) {
+    await this.requireModerator(moderatorUsername, roomName);
+    if (!Number.isInteger(page) || page < 0) {
+      throw new BadRequestException('Invalid suspended-users page.');
+    }
+
+    const filters: Record<string, unknown> = {
+      isPlatformBanned: { $ne: true },
+      platformSuspendedUntil: { $gt: new Date() },
+    };
+    const normalizedSearch = typeof search === 'string' ? search.trim().slice(0, 100) : '';
+    if (normalizedSearch) {
+      const escapedSearch = normalizedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const searchExpression = { $regex: escapedSearch, $options: 'i' };
+      filters.$or = [{ username: searchExpression }, { displayName: searchExpression }];
+    }
+
+    const pageSize = 25;
+    const [users, total] = await Promise.all([
+      this.userModel
+        .find(filters)
+        .select('username displayName avatar globalRole createdAt platformSuspendedUntil')
+        .sort({ platformSuspendedUntil: 1 })
+        .skip(page * pageSize)
+        .limit(pageSize)
+        .lean(),
+      this.userModel.countDocuments(filters),
+    ]);
+
+    const usernames = users.map(user => user.username);
+    const suspendLogs = usernames.length
+      ? await this.moderationLogModel
+          .find({ targetUser: { $in: usernames }, action: { $in: ['platform_suspended', 'platform_suspend'] } })
+          .select('targetUser moderator reason createdAt')
+          .sort({ createdAt: -1 })
+          .lean()
+      : [];
+    const latestSuspendByUsername = new Map<string, (typeof suspendLogs)[number]>();
+    for (const log of suspendLogs) {
+      if (!latestSuspendByUsername.has(log.targetUser)) latestSuspendByUsername.set(log.targetUser, log);
+    }
+
+    return {
+      users: users.map(user => ({
+        ...user,
+        suspension: latestSuspendByUsername.get(user.username) || null,
+      })),
+      total,
+      page,
+      pageSize,
+    };
+  }
+
+  async liftBan(moderatorUsername: string, targetUsername: string, note?: string, roomName?: string) {
+    return this.liftPlatformBlock(moderatorUsername, targetUsername, 'ban', note, roomName);
+  }
+
+  async liftSuspension(moderatorUsername: string, targetUsername: string, note?: string, roomName?: string) {
+    return this.liftPlatformBlock(moderatorUsername, targetUsername, 'suspend', note, roomName);
+  }
+
+  private async liftPlatformBlock(
+    moderatorUsername: string,
+    targetUsername: string,
+    kind: 'ban' | 'suspend',
+    note?: string,
+    roomName?: string,
+  ) {
+    await this.requireModerator(moderatorUsername, roomName);
+    if (typeof targetUsername !== 'string' || !/^[a-zA-Z0-9_-]{3,30}$/.test(targetUsername)) {
+      throw new BadRequestException('Enter a valid username.');
+    }
+    if (typeof note !== 'undefined' && typeof note !== 'string') {
+      throw new BadRequestException('Moderation notes must be text.');
+    }
+    if (note && note.length > 1000) {
+      throw new BadRequestException('Moderation notes cannot exceed 1000 characters.');
+    }
+
+    const target = await this.userModel.findOne({ username: targetUsername });
+    if (!target) throw new NotFoundException('User not found.');
+    const isOwner = !!process.env.OWNER_ID && moderatorUsername === process.env.OWNER_ID;
+    if (process.env.OWNER_ID && target.username === process.env.OWNER_ID) {
+      throw new ForbiddenException('The platform owner cannot be moderated.');
+    }
+    if (!isOwner && target.globalRole && target.globalRole !== 'user') {
+      throw new ForbiddenException('Only the platform owner can moderate staff accounts.');
+    }
+
+    if (kind === 'ban') {
+      if (!target.isPlatformBanned) {
+        throw new BadRequestException('This user is not banned.');
+      }
+      const result = await this.userModel.updateOne(
+        { _id: target._id, isPlatformBanned: true },
+        { $set: { isPlatformBanned: false } },
+      );
+      if (result.matchedCount === 0) {
+        throw new BadRequestException('This user is not banned.');
+      }
+    } else {
+      const suspendedUntil = target.platformSuspendedUntil
+        ? new Date(target.platformSuspendedUntil)
+        : null;
+      if (!suspendedUntil || suspendedUntil.getTime() <= Date.now()) {
+        throw new BadRequestException('This user is not suspended.');
+      }
+      const result = await this.userModel.updateOne(
+        { _id: target._id, platformSuspendedUntil: { $gt: new Date() } },
+        { $unset: { platformSuspendedUntil: 1 } },
+      );
+      if (result.matchedCount === 0) {
+        throw new BadRequestException('This user is not suspended.');
+      }
+    }
+
+    const reason = note?.trim() || (kind === 'ban' ? 'Platform ban lifted' : 'Platform suspension lifted');
+    await this.moderationLogModel.create({
+      action: kind === 'ban' ? 'platform_unbanned' : 'platform_unsuspended',
+      moderator: moderatorUsername,
+      targetUser: target.username,
+      reason,
+    });
+
+    const notification = await this.notificationService.createPlatformModerationNotification(
+      target.username,
+      kind === 'ban' ? 'platform_unbanned' : 'platform_unsuspended',
+      moderatorUsername,
+      note?.trim() || '',
+    );
+    await this.chatGateway.emitNotificationToUser(target.username, notification);
+
+    return { success: true, username: target.username };
+  }
+
+  async getReportDetail(moderatorUsername: string, reportId: string, roomName?: string) {
+    await this.requireModerator(moderatorUsername, roomName);
     const reportRecord = await this.findReport(reportId);
     const [report, previousReports, previousReportsCount, moderationHistory] = await Promise.all([
       this.reportModel
@@ -211,8 +393,8 @@ export class ReportService {
     return { report, previousReports, previousReportsCount, moderationHistory };
   }
 
-  async markUnderReview(moderatorUsername: string, reportId: string) {
-    await this.requireModerator(moderatorUsername);
+  async markUnderReview(moderatorUsername: string, reportId: string, roomName?: string) {
+    await this.requireModerator(moderatorUsername, roomName);
     const report = await this.findReport(reportId);
     if (report.status === 'resolved' || report.status === 'dismissed') {
       throw new BadRequestException('This report has already been closed.');
@@ -238,8 +420,9 @@ export class ReportService {
       note?: string;
       notifyReporter?: boolean;
     } = {},
+    roomName?: string,
   ) {
-    await this.requireModerator(moderatorUsername);
+    await this.requireModerator(moderatorUsername, roomName);
     if (!['warn', 'suspend', 'ban', 'dismiss'].includes(action)) {
       throw new BadRequestException('Select a valid moderation action.');
     }
@@ -480,12 +663,12 @@ export class ReportService {
     }
   }
 
-  private async requireModerator(username: string) {
+  private async requireModerator(username: string, roomName?: string) {
     const user = await this.userModel.findOne({ username });
     if (!user) throw new UnauthorizedException('Authenticated user was not found.');
-    const isOwner = !!process.env.OWNER_ID && username === process.env.OWNER_ID;
-    if (!isOwner && user.globalRole !== 'admin' && user.globalRole !== 'global_mod') {
-      throw new ForbiddenException('Only moderators and admins can access reports.');
+    const hierarchyWeight = await this.chatService.getUserHierarchyWeight(username, roomName);
+    if (hierarchyWeight < 20) {
+      throw new ForbiddenException('Only platform staff and room moderators or owners can access reports.');
     }
     return user;
   }

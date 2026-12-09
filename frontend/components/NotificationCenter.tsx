@@ -25,7 +25,7 @@ import { useDarkMode, useLanguageRegion } from '../pages/_app';
 
 interface Notification {
   _id: string;
-  type: 'mention' | 'room_invite' | 'kicked' | 'banned' | 'unbanned' | 'muted' | 'unmuted' | 'promoted' | 'system_error' | 'friend_request' | 'friend_accepted' | 'dm_received' | 'platform_banned' | 'platform_suspended' | 'platform_warning' | 'report_resolved';
+  type: 'mention' | 'room_invite' | 'kicked' | 'banned' | 'unbanned' | 'muted' | 'unmuted' | 'promoted' | 'system_error' | 'friend_request' | 'friend_accepted' | 'dm_received' | 'platform_banned' | 'platform_suspended' | 'platform_warning' | 'platform_unbanned' | 'platform_unsuspended' | 'report_resolved';
   title: string;
   message: string;
   data?: any;
@@ -58,6 +58,9 @@ const getNotificationIcon = (type: Notification['type']) => {
       return <AlertCircle className="w-5 h-5 text-orange-400" />;
     case 'report_resolved':
       return <UserCheck className="w-5 h-5 text-green-500" />;
+    case 'platform_unbanned':
+    case 'platform_unsuspended':
+      return <Shield className="w-5 h-5 text-green-500" />;
     case 'unbanned':
     case 'unmuted':
       return <Shield className="w-5 h-5 text-green-500" />;

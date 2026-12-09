@@ -1,5 +1,6 @@
 {
     "recommendations": [
-        "kingleo.kimi-vscode"
+        "kingleo.kimi-vscode",
+        "akash-cx.blackbox-debug"
     ]
 }

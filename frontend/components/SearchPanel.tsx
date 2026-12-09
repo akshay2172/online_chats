@@ -90,15 +90,9 @@ export default function SearchPanel({
         if (activeFilterType === type) {
             setActiveFilterType(null);
         } else {
+            // Opening a filter only opens the card. It must not add a value by itself.
             setActiveFilterType(type);
-            if (type === 'mentions' && !filters.mentions && currentUsername) {
-                const newFilters = { ...filters, mentions: currentUsername };
-                setFilters(newFilters);
-                onSearch(query, newFilters, 0);
-                setFilterInput(currentUsername);
-            } else {
-                setFilterInput(filters[type] || '');
-            }
+            setFilterInput(filters[type] || '');
         }
     };
 
@@ -117,6 +111,28 @@ export default function SearchPanel({
         const newFilters = { ...filters };
         delete newFilters[type];
         setFilters(newFilters);
+        // Keep the result list in step with the chips.
+        if (query.trim() || Object.values(newFilters).some(filter => Boolean(filter?.trim()))) {
+            onSearch(query, newFilters, 0);
+        }
+    };
+
+    // One search box matches the username and the display name.
+    const userMatches = (user: { name: string; displayName?: string }) => {
+        const term = filterInput.trim().toLowerCase().replace(/^@/, '');
+        if (!term) return true;
+        return user.name.toLowerCase().includes(term)
+            || (user.displayName || '').toLowerCase().includes(term);
+    };
+
+    // Show the display name in the chip, and the username as a fallback.
+    const filterChipValue = (type: keyof SearchFilters, value?: string) => {
+        if (!value) return '';
+        if (type === 'from' || type === 'mentions') {
+            const match = users.find(user => user.name === value);
+            if (match) return match.displayName || match.name;
+        }
+        return value;
     };
 
     const renderFilterInput = () => {
@@ -125,7 +141,7 @@ export default function SearchPanel({
         switch (activeFilterType) {
             case 'has':
                 return (
-                    <div className="absolute top-full right-0 mt-2 w-48 rounded-lg shadow-xl z-50 py-1"
+                    <div className="w-full max-w-xs rounded-lg shadow-xl z-50 py-1"
                         style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }}>
                         {['image', 'file', 'link', 'gif', 'voice'].map((opt) => (
                             <button
@@ -142,7 +158,7 @@ export default function SearchPanel({
             case 'before':
             case 'after':
                 return (
-                    <div className="absolute top-full right-0 mt-2 p-3 rounded-lg shadow-xl z-50"
+                    <div className="w-full max-w-xs p-3 rounded-lg shadow-xl z-50"
                         style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }}>
                         <input
                             type="date"
@@ -154,26 +170,33 @@ export default function SearchPanel({
                 );
             case 'from':
             case 'mentions':
-                const suggestions = users.filter(u =>
-                    activeFilterType === 'mentions' && filterInput === currentUsername
-                        ? true
-                        : u.name.toLowerCase().includes(filterInput.toLowerCase())
-                );
+                const suggestions = users.filter(userMatches);
 
                 return (
-                    <div className="absolute top-full right-0 mt-2 w-64 rounded-lg shadow-xl z-50 overflow-hidden"
+                    <div className="w-full rounded-lg shadow-xl z-50 overflow-hidden"
                         style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }}>
                         <input
                             type="text"
-                            placeholder={t('Search users...')}
+                            placeholder={t('Search by username or display name...')}
                             autoFocus
-                            className="w-full p-3 text-sm border-b outline-none"
+                            className="w-full p-3 text-sm border-b outline-none placeholder:text-xs sm:placeholder:text-sm"
                             style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
                             value={filterInput}
                             onChange={(e) => setFilterInput(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && applyFilter(activeFilterType, filterInput)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                    applyFilter(activeFilterType, suggestions[0]?.name || filterInput);
+                                } else if (e.key === 'Escape') {
+                                    setActiveFilterType(null);
+                                }
+                            }}
                         />
-                        <div className="max-h-40 overflow-y-auto">
+                        <div className="max-h-56 overflow-y-auto overscroll-contain">
+                            {suggestions.length === 0 && (
+                                <p className="px-3 py-4 text-xs text-center" style={{ color: 'var(--text-muted)' }}>
+                                    {t('No users found')}
+                                </p>
+                            )}
                             {suggestions.map((u) => (
                                 <button
                                     key={u.name}
@@ -207,7 +230,7 @@ export default function SearchPanel({
     if (!isOpen) return null;
 
     return (
-        <div className="absolute right-0 top-0 bottom-0 w-[400px] flex flex-col shadow-2xl border-l z-40 transition-all animate-in slide-in-from-right" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
+        <div className="absolute right-0 top-0 bottom-0 w-full max-w-full sm:w-[400px] sm:max-w-[400px] flex flex-col shadow-2xl border-l z-40 transition-all animate-in slide-in-from-right" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
             {/* Header */}
             <div className="p-4 border-b flex items-center justify-between" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)' }}>
                 <h3 className="font-bold text-lg flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
@@ -247,9 +270,10 @@ export default function SearchPanel({
 
 
                 {/* Filter Selection Chips */}
-                <div className="flex flex-wrap gap-2 relative" ref={filterMenuRef}>
+                <div className="relative" ref={filterMenuRef}>
+                <div className="flex flex-wrap gap-2">
                     {(['from', 'has', 'before', 'after', 'mentions'] as const).map((type) => (
-                        <div key={type} className="relative">
+                        <div key={type} className="relative max-w-full">
                             <button
                                 onClick={() => toggleFilter(type)}
                                 className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-full border transition-all ${activeFilterType === type
@@ -266,17 +290,26 @@ export default function SearchPanel({
 
                             >
                                 {t(filterLabels[type])}:
-                                {filters[type] && <span className="opacity-80 font-normal">{filters[type]}</span>}
+                                {filters[type] && (
+                                    <span className="opacity-80 font-normal truncate max-w-[8rem] sm:max-w-[10rem]">
+                                        {filterChipValue(type, filters[type])}
+                                    </span>
+                                )}
                                 {filters[type] && (
                                     <X
-                                        className="w-3 h-3 hover:text-red-500"
+                                        className="w-3 h-3 shrink-0 hover:text-red-500"
                                         onClick={(e) => { e.stopPropagation(); removeFilter(type); }}
                                     />
                                 )}
                             </button>
-                            {activeFilterType === type && renderFilterInput()}
                         </div>
                     ))}
+                </div>
+                {activeFilterType && (
+                    <div className="mt-2">
+                        {renderFilterInput()}
+                    </div>
+                )}
                 </div>
             </div>
 

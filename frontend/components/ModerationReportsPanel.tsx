@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Loader2, RefreshCw, Shield, User } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Ban, ChevronLeft, ChevronRight, Clock, Loader2, RefreshCw, Search, Shield, Unlock, User } from 'lucide-react';
 import { useLanguageRegion } from '../pages/_app';
 
 type ReportStatus = 'pending' | 'under_review' | 'resolved' | 'dismissed';
@@ -26,7 +26,11 @@ interface ReportRecord {
     assignedModerator?: string;
     resolutionAction?: ReportAction;
     resolutionNote?: string;
+    resolvedBy?: string;
+    resolvedAt?: string;
     createdAt?: string;
+    additionalEvidence?: Array<{ reason: string; details?: string; submittedAt?: string }>;
+    duplicateSubmissions?: number;
 }
 
 interface ReportDetail {
@@ -36,6 +40,20 @@ interface ReportDetail {
     moderationHistory: Array<{ action: string; moderator: string; reason?: string; createdAt?: string }>;
 }
 
+interface PlatformUserRecord {
+    _id: string;
+    username: string;
+    displayName?: string;
+    avatar?: string;
+    globalRole?: string;
+    createdAt?: string;
+    platformSuspendedUntil?: string;
+    ban?: { moderator?: string; reason?: string; createdAt?: string } | null;
+    suspension?: { moderator?: string; reason?: string; createdAt?: string } | null;
+}
+
+const USER_PAGE_SIZE = 25;
+
 const REASONS: Record<string, string> = {
     impersonation: 'Fake account or impersonation',
     offensive_content: 'Offensive profile content',
@@ -44,6 +62,17 @@ const REASONS: Record<string, string> = {
     spam: 'Spam',
     inappropriate_profile: 'Inappropriate profile',
     other: 'Other',
+};
+
+const ACTION_LABELS: Record<string, string> = {
+    warn: 'Warning',
+    suspend: 'Suspension',
+    ban: 'Permanent ban',
+    dismiss: 'Dismissed',
+    platform_warning: 'Warning',
+    platform_suspended: 'Suspension',
+    platform_banned: 'Permanent ban',
+    report_dismissed: 'Report dismissed',
 };
 
 function apiUrl() {
@@ -74,46 +103,129 @@ async function request(path: string, init?: RequestInit) {
     return data;
 }
 
-export default function ModerationReportsPanel() {
+export default function ModerationReportsPanel({ roomName }: { roomName?: string }) {
     const { t } = useLanguageRegion();
+    const [section, setSection] = useState<'reports' | 'suspended-users' | 'banned-users'>('reports');
     const [status, setStatus] = useState<ReportStatus>('pending');
     const [reports, setReports] = useState<ReportRecord[]>([]);
+    const [bannedUsers, setBannedUsers] = useState<PlatformUserRecord[]>([]);
+    const [bannedUsersTotal, setBannedUsersTotal] = useState(0);
+    const [bannedUsersPage, setBannedUsersPage] = useState(0);
+    const [bannedUsersLoading, setBannedUsersLoading] = useState(false);
+    const [suspendedUsers, setSuspendedUsers] = useState<PlatformUserRecord[]>([]);
+    const [suspendedUsersTotal, setSuspendedUsersTotal] = useState(0);
+    const [suspendedUsersPage, setSuspendedUsersPage] = useState(0);
+    const [suspendedUsersLoading, setSuspendedUsersLoading] = useState(false);
+    const suspendedUsersRequestId = useRef(0);
+    const bannedUsersRequestId = useRef(0);
     const [selected, setSelected] = useState<ReportDetail | null>(null);
     const [loading, setLoading] = useState(true);
+    const [detailLoading, setDetailLoading] = useState(false);
     const [actionBusy, setActionBusy] = useState(false);
     const [durationDays, setDurationDays] = useState(7);
     const [note, setNote] = useState('');
     const [notifyReporter, setNotifyReporter] = useState(true);
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
+    const [searchQuery, setSearchQuery] = useState('');
+    const [liftingUsername, setLiftingUsername] = useState('');
+    const scopedPath = useCallback((path: string) => {
+        if (!roomName) return path;
+        return `${path}${path.includes('?') ? '&' : '?'}room=${encodeURIComponent(roomName)}`;
+    }, [roomName]);
 
     const loadReports = useCallback(async () => {
         setLoading(true);
         setError('');
         try {
-            const data = await request(`?status=${status}`);
+            const data = await request(scopedPath(`?status=${status}`));
             setReports(data);
         } catch (loadError) {
             setError(loadError instanceof Error ? loadError.message : 'Could not load reports.');
         } finally {
             setLoading(false);
         }
-    }, [status]);
+    }, [status, scopedPath]);
 
     useEffect(() => {
-        void loadReports();
-    }, [loadReports]);
+        if (section === 'reports' && !selected) void loadReports();
+    }, [loadReports, section, selected]);
+
+    const loadBannedUsers = useCallback(async () => {
+        const requestId = ++bannedUsersRequestId.current;
+        setBannedUsersLoading(true);
+        setError('');
+        const params = new URLSearchParams({ page: String(bannedUsersPage) });
+        if (searchQuery.trim()) params.set('search', searchQuery.trim());
+        try {
+            const data = await request(scopedPath(`/banned-users?${params.toString()}`));
+            if (requestId !== bannedUsersRequestId.current) return;
+            setBannedUsers(data.users);
+            setBannedUsersTotal(data.total);
+        } catch (loadError) {
+            if (requestId === bannedUsersRequestId.current) {
+                setError(loadError instanceof Error ? loadError.message : 'Could not load banned users.');
+            }
+        } finally {
+            if (requestId === bannedUsersRequestId.current) setBannedUsersLoading(false);
+        }
+    }, [bannedUsersPage, scopedPath, searchQuery]);
+
+    const loadSuspendedUsers = useCallback(async () => {
+        const requestId = ++suspendedUsersRequestId.current;
+        setSuspendedUsersLoading(true);
+        setError('');
+        const params = new URLSearchParams({ page: String(suspendedUsersPage) });
+        if (searchQuery.trim()) params.set('search', searchQuery.trim());
+        try {
+            const data = await request(scopedPath(`/suspended-users?${params.toString()}`));
+            if (requestId !== suspendedUsersRequestId.current) return;
+            setSuspendedUsers(data.users);
+            setSuspendedUsersTotal(data.total);
+        } catch (loadError) {
+            if (requestId === suspendedUsersRequestId.current) {
+                setError(loadError instanceof Error ? loadError.message : 'Could not load suspended users.');
+            }
+        } finally {
+            if (requestId === suspendedUsersRequestId.current) setSuspendedUsersLoading(false);
+        }
+    }, [suspendedUsersPage, scopedPath, searchQuery]);
+
+    useEffect(() => {
+        if (section !== 'suspended-users') return;
+        const timer = setTimeout(() => void loadSuspendedUsers(), 250);
+        return () => clearTimeout(timer);
+    }, [loadSuspendedUsers, section]);
+
+    useEffect(() => {
+        if (section !== 'banned-users') return;
+        const timer = setTimeout(() => void loadBannedUsers(), 250);
+        return () => clearTimeout(timer);
+    }, [loadBannedUsers, section]);
 
     const openReport = async (reportId: string) => {
         setError('');
         setMessage('');
+        setSelected(null);
+        setDetailLoading(true);
         try {
-            const detail = await request(`/${encodeURIComponent(reportId)}`);
+            const detail = await request(scopedPath(`/${encodeURIComponent(reportId)}`));
             setSelected(detail);
             setNote(detail.report.resolutionNote || '');
+            setNotifyReporter(true);
+            setDurationDays(7);
         } catch (loadError) {
             setError(loadError instanceof Error ? loadError.message : 'Could not load report details.');
+        } finally {
+            setDetailLoading(false);
         }
+    };
+
+    const closeReport = () => {
+        setSelected(null);
+        setError('');
+        setMessage('');
+        setNote('');
     };
 
     const markUnderReview = async () => {
@@ -121,7 +233,7 @@ export default function ModerationReportsPanel() {
         setActionBusy(true);
         setError('');
         try {
-            await request(`/${encodeURIComponent(selected.report._id)}/review`, { method: 'PATCH' });
+            await request(scopedPath(`/${encodeURIComponent(selected.report._id)}/review`), { method: 'PATCH' });
             await openReport(selected.report._id);
             await loadReports();
             setMessage(t('Report marked as under review.'));
@@ -139,7 +251,7 @@ export default function ModerationReportsPanel() {
         setError('');
         setMessage('');
         try {
-            await request(`/${encodeURIComponent(selected.report._id)}/resolve`, {
+            await request(scopedPath(`/${encodeURIComponent(selected.report._id)}/resolve`), {
                 method: 'PATCH',
                 body: JSON.stringify({
                     action,
@@ -158,169 +270,493 @@ export default function ModerationReportsPanel() {
         }
     };
 
+    const liftBlock = async (user: PlatformUserRecord) => {
+        const isBanned = section === 'banned-users';
+        const confirmed = window.confirm(
+            isBanned
+                ? t(`Lift the platform ban on @${user.username}?`)
+                : t(`End the suspension of @${user.username} now?`),
+        );
+        if (!confirmed) return;
+        setLiftingUsername(user.username);
+        setError('');
+        setMessage('');
+        try {
+            await request(
+                scopedPath(
+                    `/${isBanned ? 'banned-users' : 'suspended-users'}/${encodeURIComponent(user.username)}/${isBanned ? 'unban' : 'unsuspend'}`,
+                ),
+                { method: 'PATCH', body: JSON.stringify({}) },
+            );
+            setMessage(
+                isBanned
+                    ? t(`@${user.username} is no longer banned.`)
+                    : t(`The suspension of @${user.username} ended.`),
+            );
+            if (isBanned) await loadBannedUsers();
+            else await loadSuspendedUsers();
+        } catch (actionError) {
+            setError(actionError instanceof Error ? actionError.message : 'Could not lift the block.');
+        } finally {
+            setLiftingUsername('');
+        }
+    };
+
+    const filteredReports = reports.filter(report => {
+        const query = searchQuery.trim().toLowerCase();
+        if (!query) return true;
+        return [
+            report.reportedUsername,
+            report.reportedUserId?.displayName,
+            report.reporterUsername,
+            REASONS[report.reason] || report.reason,
+            report.details,
+        ].some(value => value?.toLowerCase().includes(query));
+    });
+    const refreshCurrentView = () => {
+        if (section === 'reports') void loadReports();
+        else if (section === 'suspended-users') void loadSuspendedUsers();
+        else void loadBannedUsers();
+    };
+    const currentViewLoading =
+        section === 'reports' ? loading : section === 'suspended-users' ? suspendedUsersLoading : bannedUsersLoading;
+    const canAct = !!selected && selected.report.status !== 'resolved' && selected.report.status !== 'dismissed';
+
     return (
         <div className="space-y-4">
-            <div className="flex items-center gap-2">
-                <label htmlFor="report-status" className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
-                    {t('Queue')}
-                </label>
-                <select
-                    id="report-status"
-                    value={status}
-                    onChange={event => { setStatus(event.target.value as ReportStatus); setSelected(null); }}
-                    className="min-w-0 flex-1 rounded-lg border p-2 text-sm"
-                    style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
-                >
-                    {(['pending', 'under_review', 'resolved', 'dismissed'] as ReportStatus[]).map(value => (
-                        <option key={value} value={value}>{t(value.replace('_', ' '))}</option>
-                    ))}
-                </select>
-                <button type="button" onClick={() => void loadReports()} aria-label={t('Refresh')} className="rounded-lg border p-2" style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
-                    <RefreshCw className="h-4 w-4" />
+            <div role="tablist" aria-label={t('Moderation sections')} className="grid grid-cols-3 gap-1 rounded-xl border p-1" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}>
+                <button type="button" role="tab" aria-selected={section === 'reports'} aria-pressed={section === 'reports'} onClick={() => { setSection('reports'); setSearchQuery(''); setSelected(null); }} className="flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold" style={{ backgroundColor: section === 'reports' ? 'var(--bg-primary)' : 'transparent', color: 'var(--text-primary)' }} title={t('Reports')}>
+                    <Shield className="h-4 w-4 shrink-0" /> <span className="truncate">{t('Reports')}</span>
+                </button>
+                <button type="button" role="tab" aria-selected={section === 'suspended-users'} aria-pressed={section === 'suspended-users'} onClick={() => { setSection('suspended-users'); setSuspendedUsersPage(0); setSearchQuery(''); setSelected(null); }} className="flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold" style={{ backgroundColor: section === 'suspended-users' ? 'var(--bg-primary)' : 'transparent', color: 'var(--text-primary)' }} title={t('Suspended users')}>
+                    <Clock className="h-4 w-4 shrink-0 text-orange-600" /> <span className="truncate">{t('Suspended')}</span>
+                </button>
+                <button type="button" role="tab" aria-selected={section === 'banned-users'} aria-pressed={section === 'banned-users'} onClick={() => { setSection('banned-users'); setBannedUsersPage(0); setSearchQuery(''); setSelected(null); }} className="flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold" style={{ backgroundColor: section === 'banned-users' ? 'var(--bg-primary)' : 'transparent', color: 'var(--text-primary)' }} title={t('Banned users')}>
+                    <Ban className="h-4 w-4 shrink-0 text-red-600" /> <span className="truncate">{t('Banned')}</span>
                 </button>
             </div>
+
+            <div className="flex items-center gap-2">
+                {section === 'reports' ? (
+                    <>
+                        <label htmlFor="report-status" className="shrink-0 text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{t('Queue')}</label>
+                        <select
+                            id="report-status"
+                            value={status}
+                            onChange={event => { setStatus(event.target.value as ReportStatus); setSelected(null); }}
+                            className="min-w-0 flex-1 rounded-lg border p-2 text-sm"
+                            style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+                        >
+                            {(['pending', 'under_review', 'resolved', 'dismissed'] as ReportStatus[]).map(value => (
+                                <option key={value} value={value}>{t(value.replace('_', ' '))}</option>
+                            ))}
+                        </select>
+                    </>
+                ) : section === 'banned-users' ? (
+                    <p className="min-w-0 flex-1 text-sm" style={{ color: 'var(--text-secondary)' }}>
+                        {bannedUsersTotal} {bannedUsersTotal === 1 ? t('banned user') : t('banned users')}
+                    </p>
+                ) : (
+                    <p className="min-w-0 flex-1 text-sm" style={{ color: 'var(--text-secondary)' }}>
+                        {suspendedUsersTotal} {suspendedUsersTotal === 1 ? t('suspended user') : t('suspended users')}
+                    </p>
+                )}
+                <button type="button" disabled={currentViewLoading} onClick={refreshCurrentView} aria-label={t('Refresh')} title={t('Refresh')} className="shrink-0 rounded-lg border p-2 disabled:opacity-50" style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
+                    <RefreshCw className={`h-4 w-4 ${currentViewLoading ? 'animate-spin' : ''}`} />
+                </button>
+            </div>
+
+            {!selected && (
+                <label className="relative block">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+                    <span className="sr-only">{section === 'reports' ? t('Search reports') : section === 'suspended-users' ? t('Search suspended users') : t('Search banned users')}</span>
+                    <input
+                        type="search"
+                        value={searchQuery}
+                        onChange={event => {
+                            setSearchQuery(event.target.value);
+                            if (section === 'banned-users') setBannedUsersPage(0);
+                            if (section === 'suspended-users') setSuspendedUsersPage(0);
+                        }}
+                        placeholder={section === 'reports' ? t('Search username, reporter, or reason') : section === 'suspended-users' ? t('Search suspended users by username') : t('Search banned users by username')}
+                        className="w-full rounded-lg border py-2 pl-9 pr-3 text-sm"
+                        style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+                    />
+                </label>
+            )}
 
             {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">{error}</p>}
             {message && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-700 dark:bg-green-950/30 dark:text-green-300">{message}</p>}
 
-            <div className="grid gap-4 xl:grid-cols-[minmax(230px,0.8fr)_minmax(0,1.2fr)]">
-                <div className="space-y-2">
-                    {loading ? (
-                        <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin" /></div>
-                    ) : reports.length === 0 ? (
-                        <p className="py-8 text-center text-sm" style={{ color: 'var(--text-muted)' }}>{t('No reports in this queue.')}</p>
-                    ) : reports.map(report => (
-                        <button
-                            key={report._id}
-                            type="button"
-                            onClick={() => void openReport(report._id)}
-                            className="w-full rounded-lg border p-3 text-left transition hover:opacity-80"
-                            style={{
-                                borderColor: selected?.report._id === report._id ? 'var(--accent-color)' : 'var(--border-color)',
-                                backgroundColor: 'var(--bg-primary)',
-                            }}
-                        >
-                            <span className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
-                                {report.reportedUserId?.displayName || report.reportedUsername}
-                            </span>
-                            <span className="mt-1 block text-xs" style={{ color: 'var(--text-muted)' }}>
-                                {t(REASONS[report.reason] || report.reason)} · {t('by')} @{report.reporterUsername}
-                            </span>
-                        </button>
-                    ))}
-                </div>
+            {section === 'reports' ? (
+                <div className="space-y-3">
+                    {!selected && (
+                    <div className="max-h-[50vh] space-y-2 overflow-y-auto pr-1">
+                        {loading ? (
+                            <div role="status" className="flex items-center justify-center gap-2 py-8 text-sm" style={{ color: 'var(--text-muted)' }}><Loader2 className="h-5 w-5 animate-spin" />{t('Loading reports…')}</div>
+                        ) : filteredReports.length === 0 ? (
+                            <p className="py-8 text-center text-sm" style={{ color: 'var(--text-muted)' }}>{reports.length ? t('No reports match your search.') : t('No reports in this queue.')}</p>
+                        ) : filteredReports.map(report => (
+                            <button
+                                key={report._id}
+                                type="button"
+                                onClick={() => void openReport(report._id)}
+                                className="block w-full rounded-xl border p-3 text-left transition hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                                style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)', outlineColor: 'var(--accent-color)' }}
+                            >
+                                <span className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+                                    <span className="min-w-0 flex-1 truncate">{report.reportedUserId?.displayName || report.reportedUsername}</span>
+                                    <ChevronRight className="h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                                </span>
+                                <span className="mt-1 block truncate text-xs" style={{ color: 'var(--text-muted)' }}>
+                                    {t(REASONS[report.reason] || report.reason)}
+                                </span>
+                                <span className="mt-1 block truncate text-xs" style={{ color: 'var(--text-muted)' }}>
+                                    @{report.reportedUsername} · {t('Reported by')} @{report.reporterUsername}
+                                </span>
+                                <span className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                                    <span className="rounded-full px-2 py-0.5" style={{ backgroundColor: 'var(--bg-tertiary)' }}>{t(report.status.replace('_', ' '))}</span>
+                                    {report.createdAt && <time dateTime={report.createdAt}>{new Date(report.createdAt).toLocaleString()}</time>}
+                                </span>
+                            </button>
+                        ))}
+                    </div>
+                    )}
 
-                {selected && (
-                    <div className="space-y-4 rounded-xl border p-4" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}>
-                        <section>
-                            <div className="flex items-center gap-3">
-                                {selected.report.reportedUserId?.avatar ? (
-                                    <img src={selected.report.reportedUserId.avatar} alt="" className="h-12 w-12 rounded-full object-cover" />
-                                ) : (
-                                    <span className="flex h-12 w-12 items-center justify-center rounded-full bg-indigo-600 text-lg font-bold text-white">
-                                        {(selected.report.reportedUsername || '?').charAt(0).toUpperCase()}
-                                    </span>
-                                )}
-                                <div className="min-w-0">
-                                    <h3 className="truncate font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                        {selected.report.reportedUserId?.displayName || selected.report.reportedUsername}
-                                    </h3>
-                                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>@{selected.report.reportedUsername}</p>
-                                </div>
-                            </div>
-                            {selected.report.reportedUserId?.bio && (
-                                <p className="mt-3 whitespace-pre-wrap text-sm" style={{ color: 'var(--text-primary)' }}>{selected.report.reportedUserId.bio}</p>
-                            )}
-                            <p className="mt-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-                                {t('Role')}: {selected.report.reportedUserId?.globalRole || 'user'}
-                                {selected.report.reportedUserId?.isPlatformBanned ? ` · ${t('Platform banned')}` : ''}
-                                {selected.report.reportedUserId?.platformSuspendedUntil ? ` · ${t('Suspended until')} ${new Date(selected.report.reportedUserId.platformSuspendedUntil).toLocaleString()}` : ''}
-                            </p>
-                        </section>
+                    {detailLoading && !selected && <div role="status" className="flex items-center justify-center gap-2 rounded-xl border p-8 text-sm" style={{ borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}><Loader2 className="h-5 w-5 animate-spin" />{t('Loading report details…')}</div>}
 
-                        <section className="space-y-1 rounded-lg border p-3" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
-                            <p className="text-xs font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>{t('Report details')}</p>
-                            <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{t(REASONS[selected.report.reason] || selected.report.reason)}</p>
-                            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('Reported by')} @{selected.report.reporterUsername}</p>
-                            {selected.report.details && <p className="whitespace-pre-wrap text-sm" style={{ color: 'var(--text-primary)' }}>{selected.report.details}</p>}
-                            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('Status')}: {t(selected.report.status.replace('_', ' '))}</p>
-                        </section>
+                    {selected && (
+                        <div className="space-y-4 rounded-xl border p-4" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}>
+                            <button
+                                type="button"
+                                onClick={closeReport}
+                                className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-xs font-semibold"
+                                style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+                            >
+                                <ChevronLeft className="h-4 w-4" /> {t('Back to reports')}
+                            </button>
 
-                        <section>
-                            <h4 className="mb-2 flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                <User className="h-4 w-4" /> {t('Previous reports')} ({selected.previousReportsCount ?? selected.previousReports.length})
-                            </h4>
-                            {selected.previousReports.length === 0 ? (
-                                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('No previous reports.')}</p>
-                            ) : selected.previousReports.map(previous => (
-                                <p key={previous._id} className="border-t py-1.5 text-xs" style={{ borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}>
-                                    {t(REASONS[previous.reason] || previous.reason)} · {t(previous.status.replace('_', ' '))}
-                                </p>
-                            ))}
-                        </section>
-
-                        <section>
-                            <h4 className="mb-2 flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                <Shield className="h-4 w-4" /> {t('Moderation history')}
-                            </h4>
-                            {selected.moderationHistory.length === 0 ? (
-                                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('No moderation history.')}</p>
-                            ) : selected.moderationHistory.map((entry, index) => (
-                                <p key={`${entry.action}-${index}`} className="border-t py-1.5 text-xs" style={{ borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}>
-                                    {entry.action} · @{entry.moderator}{entry.reason ? ` · ${entry.reason}` : ''}
-                                </p>
-                            ))}
-                        </section>
-
-                        {selected.report.status !== 'resolved' && selected.report.status !== 'dismissed' && (
-                            <section className="space-y-3 border-t pt-3" style={{ borderColor: 'var(--border-color)' }}>
-                                <label className="block text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
-                                    {t('Moderator note')}
-                                    <textarea
-                                        value={note}
-                                        onChange={event => setNote(event.target.value)}
-                                        maxLength={1000}
-                                        rows={2}
-                                        className="mt-1 w-full resize-y rounded-lg border p-2 text-sm"
-                                        style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
-                                    />
-                                </label>
-                                <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-primary)' }}>
-                                    <input type="checkbox" checked={notifyReporter} onChange={event => setNotifyReporter(event.target.checked)} />
-                                    {t('Notify the reporting user when resolved')}
-                                </label>
-                                <div className="flex flex-wrap gap-2">
-                                    {selected.report.status !== 'under_review' && (
-                                        <button type="button" disabled={actionBusy} onClick={() => void markUnderReview()} className="rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-50" style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
-                                            {t('Mark under review')}
-                                        </button>
+                            <section>
+                                <div className="flex items-center gap-3">
+                                    {selected.report.reportedUserId?.avatar ? (
+                                        <img src={selected.report.reportedUserId.avatar} alt="" className="h-12 w-12 shrink-0 rounded-full object-cover" />
+                                    ) : (
+                                        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-lg font-bold text-white">
+                                            {(selected.report.reportedUsername || '?').charAt(0).toUpperCase()}
+                                        </span>
                                     )}
-                                    <button type="button" disabled={actionBusy} onClick={() => void resolve('dismiss')} className="rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-50" style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
-                                        {t('Dismiss')}
-                                    </button>
-                                    <button type="button" disabled={actionBusy} onClick={() => void resolve('warn')} className="rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
-                                        {t('Issue warning')}
-                                    </button>
-                                    <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-primary)' }}>
-                                        <select value={durationDays} onChange={event => setDurationDays(Number(event.target.value))} className="rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
-                                            <option value={1}>1 {t('day')}</option>
-                                            <option value={7}>7 {t('days')}</option>
-                                            <option value={30}>30 {t('days')}</option>
-                                        </select>
-                                        <button type="button" disabled={actionBusy} onClick={() => void resolve('suspend')} className="rounded-lg bg-orange-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
-                                            {t('Suspend')}
-                                        </button>
-                                    </label>
-                                    <button type="button" disabled={actionBusy} onClick={() => void resolve('ban')} className="rounded-lg bg-red-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
-                                        {t('Permanently ban')}
-                                    </button>
+                                    <div className="min-w-0 flex-1">
+                                        <h3 className="truncate font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                            {selected.report.reportedUserId?.displayName || selected.report.reportedUsername}
+                                        </h3>
+                                        <p className="truncate text-xs" style={{ color: 'var(--text-muted)' }}>@{selected.report.reportedUsername}</p>
+                                    </div>
+                                </div>
+                                {selected.report.reportedUserId?.bio && (
+                                    <p className="mt-3 whitespace-pre-wrap break-words text-sm" style={{ color: 'var(--text-primary)' }}>{selected.report.reportedUserId.bio}</p>
+                                )}
+                                <div className="mt-2 space-y-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                                    <p>
+                                        {t('Role')}: {selected.report.reportedUserId?.globalRole || 'user'}
+                                    </p>
+                                    {selected.report.reportedUserId?.isPlatformBanned && (
+                                        <p className="font-semibold text-red-600 dark:text-red-400">{t('Platform banned')}</p>
+                                    )}
+                                    {!selected.report.reportedUserId?.isPlatformBanned && selected.report.reportedUserId?.platformSuspendedUntil && (
+                                        <p className="font-semibold text-orange-600 dark:text-orange-400">
+                                            {t('Suspended until')} {new Date(selected.report.reportedUserId.platformSuspendedUntil).toLocaleString()}
+                                        </p>
+                                    )}
+                                    <p>
+                                        {selected.report.assignedModerator ? `${t('Assigned to')} @${selected.report.assignedModerator}` : t('Unassigned')}
+                                    </p>
+                                    {selected.report.createdAt && <p>{t('Submitted')} {new Date(selected.report.createdAt).toLocaleString()}</p>}
                                 </div>
                             </section>
-                        )}
+
+                            <section className="space-y-2 rounded-lg border p-3" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
+                                <div className="flex items-start justify-between gap-2">
+                                    <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>{t('Report details')}</p>
+                                    <span className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>{t(selected.report.status.replace('_', ' '))}</span>
+                                </div>
+                                <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{t(REASONS[selected.report.reason] || selected.report.reason)}</p>
+                                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('Reported by')} @{selected.report.reporterUsername}</p>
+                                {selected.report.details && <p className="whitespace-pre-wrap break-words text-sm" style={{ color: 'var(--text-primary)' }}>{selected.report.details}</p>}
+                                {!!selected.report.additionalEvidence?.length && (
+                                    <div className="mt-3 space-y-2 border-t pt-2" style={{ borderColor: 'var(--border-color)' }}>
+                                        <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>{t('Additional evidence')} ({selected.report.additionalEvidence.length}){selected.report.duplicateSubmissions ? ` · ${selected.report.duplicateSubmissions} ${t('additional submissions')}` : ''}</p>
+                                        {selected.report.additionalEvidence.map((evidence, index) => (
+                                            <div key={`${evidence.submittedAt || index}`} className="rounded-md p-2" style={{ backgroundColor: 'var(--bg-secondary)' }}>
+                                                <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>{t(REASONS[evidence.reason] || evidence.reason)}</p>
+                                                {evidence.details && <p className="mt-1 whitespace-pre-wrap break-words text-xs" style={{ color: 'var(--text-secondary)' }}>{evidence.details}</p>}
+                                                {evidence.submittedAt && <time className="mt-1 block text-[11px]" dateTime={evidence.submittedAt} style={{ color: 'var(--text-muted)' }}>{new Date(evidence.submittedAt).toLocaleString()}</time>}
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </section>
+
+                            {(selected.report.resolutionAction || selected.report.resolutionNote) && (
+                                <section className="space-y-1 rounded-lg border p-3" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
+                                    <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>{t('Resolution')}</p>
+                                    {selected.report.resolutionAction && (
+                                        <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                            {t(ACTION_LABELS[selected.report.resolutionAction] || selected.report.resolutionAction)}
+                                        </p>
+                                    )}
+                                    {selected.report.resolvedBy && <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('Reviewed by')} @{selected.report.resolvedBy}</p>}
+                                    {selected.report.resolvedAt && <time className="block text-xs" dateTime={selected.report.resolvedAt} style={{ color: 'var(--text-muted)' }}>{new Date(selected.report.resolvedAt).toLocaleString()}</time>}
+                                    {selected.report.resolutionNote && <p className="whitespace-pre-wrap break-words text-sm" style={{ color: 'var(--text-primary)' }}>{selected.report.resolutionNote}</p>}
+                                </section>
+                            )}
+
+                            <section>
+                                <h4 className="mb-2 flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                    <User className="h-4 w-4 shrink-0" /> {t('Previous reports')} ({selected.previousReportsCount ?? selected.previousReports.length})
+                                </h4>
+                                {selected.previousReports.length === 0 ? (
+                                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('No previous reports.')}</p>
+                                ) : selected.previousReports.map(previous => (
+                                    <p key={previous._id} className="border-t py-1.5 text-xs" style={{ borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}>
+                                        {t(REASONS[previous.reason] || previous.reason)} · {t(previous.status.replace('_', ' '))}
+                                        {previous.createdAt ? ` · ${new Date(previous.createdAt).toLocaleDateString()}` : ''}
+                                    </p>
+                                ))}
+                            </section>
+
+                            <section>
+                                <h4 className="mb-2 flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                    <Shield className="h-4 w-4 shrink-0" /> {t('Moderation history')}
+                                </h4>
+                                {selected.moderationHistory.length === 0 ? (
+                                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('No moderation history.')}</p>
+                                ) : selected.moderationHistory.map((entry, index) => {
+                                    const autoReason = !!entry.reason?.startsWith('Resolved profile report');
+                                    return (
+                                        <div key={`${entry.action}-${index}`} className="border-t py-1.5 text-xs" style={{ borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}>
+                                            <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                                {t(ACTION_LABELS[entry.action] || entry.action.replace(/_/g, ' '))}
+                                            </p>
+                                            <p className="break-words">
+                                                {t('by')} @{entry.moderator}
+                                                {entry.createdAt ? ` · ${new Date(entry.createdAt).toLocaleString()}` : ''}
+                                            </p>
+                                            {entry.reason && !autoReason && <p className="break-words">{entry.reason}</p>}
+                                        </div>
+                                    );
+                                })}
+                            </section>
+
+                            {canAct && (
+                                <section role="group" aria-label={t('Report actions')} className="space-y-3 border-t pt-3" style={{ borderColor: 'var(--border-color)' }}>
+                                    <label className="block text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                                        {t('Moderator note')}
+                                        <textarea
+                                            value={note}
+                                            onChange={event => setNote(event.target.value)}
+                                            maxLength={1000}
+                                            rows={3}
+                                            placeholder={t('Add a note for the record')}
+                                            className="mt-1 w-full resize-y rounded-lg border p-2 text-sm"
+                                            style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+                                        />
+                                    </label>
+                                    <label className="flex items-start gap-2 text-xs" style={{ color: 'var(--text-primary)' }}>
+                                        <input type="checkbox" checked={notifyReporter} onChange={event => setNotifyReporter(event.target.checked)} className="mt-0.5 shrink-0" />
+                                        <span className="min-w-0">{t('Notify the reporting user when resolved')}</span>
+                                    </label>
+
+                                    <div className="space-y-2 border-t pt-3" style={{ borderColor: 'var(--border-color)' }}>
+                                        {selected.report.status !== 'under_review' && (
+                                            <button type="button" disabled={actionBusy} onClick={() => void markUnderReview()} className="w-full rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50" style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
+                                                {t('Mark under review')}
+                                            </button>
+                                        )}
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <button type="button" disabled={actionBusy} onClick={() => void resolve('dismiss')} className="rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50" style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
+                                                {t('Dismiss')}
+                                            </button>
+                                            <button type="button" disabled={actionBusy} onClick={() => void resolve('warn')} className="rounded-lg bg-amber-500 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                                                {t('Issue warning')}
+                                            </button>
+                                        </div>
+                                        <div className="grid grid-cols-[5.5rem_1fr] gap-2">
+                                            <select
+                                                aria-label={t('Suspension length')}
+                                                value={durationDays}
+                                                onChange={event => setDurationDays(Number(event.target.value))}
+                                                className="min-w-0 rounded-lg border p-2 text-sm"
+                                                style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+                                            >
+                                                <option value={1}>1 {t('day')}</option>
+                                                <option value={7}>7 {t('days')}</option>
+                                                <option value={30}>30 {t('days')}</option>
+                                            </select>
+                                            <button type="button" disabled={actionBusy} onClick={() => void resolve('suspend')} className="rounded-lg bg-orange-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                                                {t('Suspend')}
+                                            </button>
+                                        </div>
+                                        <button type="button" disabled={actionBusy} onClick={() => void resolve('ban')} className="w-full rounded-lg bg-red-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                                            {t('Permanently ban')}
+                                        </button>
+                                    </div>
+                                    {actionBusy && (
+                                        <p role="status" className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                                            <Loader2 className="h-4 w-4 animate-spin" /> {t('Applying action…')}
+                                        </p>
+                                    )}
+                                </section>
+                            )}
+                        </div>
+                    )}
+
+                    {!selected && !detailLoading && !loading && (
+                        <div className="rounded-xl border border-dashed p-6 text-center" style={{ borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}>
+                            <Shield className="mx-auto mb-2 h-6 w-6" />
+                            <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{t('Select a report to review')}</p>
+                            <p className="mt-1 text-xs">{t('Review the details and history, then choose an action.')}</p>
+                        </div>
+                    )}
+                </div>
+            ) : (
+                <PlatformUserList
+                    kind={section === 'banned-users' ? 'banned' : 'suspended'}
+                    users={section === 'banned-users' ? bannedUsers : suspendedUsers}
+                    total={section === 'banned-users' ? bannedUsersTotal : suspendedUsersTotal}
+                    page={section === 'banned-users' ? bannedUsersPage : suspendedUsersPage}
+                    loading={section === 'banned-users' ? bannedUsersLoading : suspendedUsersLoading}
+                    searchQuery={searchQuery}
+                    onPageChange={nextPage => {
+                        if (section === 'banned-users') setBannedUsersPage(nextPage);
+                        else setSuspendedUsersPage(nextPage);
+                    }}
+                    onLift={user => void liftBlock(user)}
+                    liftingUsername={liftingUsername}
+                    t={t}
+                />
+            )}
+        </div>
+    );
+}
+
+function PlatformUserList({
+    kind,
+    users,
+    total,
+    page,
+    loading,
+    searchQuery,
+    onPageChange,
+    onLift,
+    liftingUsername,
+    t,
+}: {
+    kind: 'banned' | 'suspended';
+    users: PlatformUserRecord[];
+    total: number;
+    page: number;
+    loading: boolean;
+    searchQuery: string;
+    onPageChange: (page: number) => void;
+    onLift: (user: PlatformUserRecord) => void;
+    liftingUsername: string;
+    t: (text: string) => string;
+}) {
+    const isBanned = kind === 'banned';
+    const listLabel = isBanned ? t('banned users') : t('suspended users');
+
+    const reasonOf = (user: PlatformUserRecord) => {
+        const entry = isBanned ? user.ban : user.suspension;
+        const text = entry?.reason?.trim();
+        if (!text || text.startsWith('Resolved profile report')) return null;
+        return text;
+    };
+
+    return (
+        <div className="space-y-3">
+            <div className="max-h-[55vh] space-y-2 overflow-y-auto pr-1">
+                {loading ? (
+                    <div role="status" className="flex items-center justify-center gap-2 py-8 text-sm" style={{ color: 'var(--text-muted)' }}>
+                        <Loader2 className="h-5 w-5 animate-spin" /> {isBanned ? t('Loading banned users…') : t('Loading suspended users…')}
                     </div>
-                )}
+                ) : users.length === 0 ? (
+                    <div className="rounded-xl border border-dashed p-6 text-center" style={{ borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}>
+                        {isBanned ? <Ban className="mx-auto mb-2 h-6 w-6" /> : <Clock className="mx-auto mb-2 h-6 w-6" />}
+                        <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+                            {searchQuery.trim()
+                                ? isBanned ? t('No banned users match your search.') : t('No suspended users match your search.')
+                                : isBanned ? t('No platform-banned users.') : t('No suspended users right now.')}
+                        </p>
+                    </div>
+                ) : users.map(user => (
+                    <article key={user._id} className="rounded-xl border p-3" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
+                        <div className="flex items-start gap-3">
+                            {user.avatar ? (
+                                <img src={user.avatar} alt="" className="h-10 w-10 shrink-0 rounded-full object-cover" />
+                            ) : (
+                                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white ${isBanned ? 'bg-red-700' : 'bg-orange-600'}`}>{(user.username || '?').charAt(0).toUpperCase()}</span>
+                            )}
+                            <div className="min-w-0 flex-1">
+                                <p className="truncate text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{user.displayName || user.username}</p>
+                                <p className="truncate text-xs" style={{ color: 'var(--text-muted)' }}>@{user.username}{user.globalRole && user.globalRole !== 'user' ? ` · ${user.globalRole}` : ''}</p>
+                                {!isBanned && user.platformSuspendedUntil && (
+                                    <p className="mt-2 text-xs font-semibold text-orange-600 dark:text-orange-400">
+                                        {t('Suspended until')} {new Date(user.platformSuspendedUntil).toLocaleString()}
+                                    </p>
+                                )}
+                                <p className="mt-2 break-words text-xs" style={{ color: 'var(--text-secondary)' }}>
+                                    {reasonOf(user) || (isBanned ? t('Ban reason not recorded') : t('Suspension reason not recorded'))}
+                                </p>
+                                <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                                    {(() => {
+                                        const entry = isBanned ? user.ban : user.suspension;
+                                        return (
+                                            <>
+                                                {entry?.moderator
+                                                    ? `${isBanned ? t('Banned by') : t('Suspended by')} @${entry.moderator}`
+                                                    : t('Moderator not recorded')}
+                                                {entry?.createdAt ? ` · ${new Date(entry.createdAt).toLocaleString()}` : ''}
+                                            </>
+                                        );
+                                    })()}
+                                </p>
+                                <button
+                                    type="button"
+                                    disabled={!!liftingUsername}
+                                    onClick={() => onLift(user)}
+                                    className={`mt-2 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 ${isBanned ? 'bg-green-700' : 'bg-orange-600'}`}
+                                >
+                                    {liftingUsername === user.username ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                        <Unlock className="h-3.5 w-3.5" />
+                                    )}
+                                    {isBanned ? t('Unban') : t('Unsuspend')}
+                                </button>
+                            </div>
+                            <span
+                                className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-semibold ${isBanned ? 'bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-200' : 'bg-orange-100 text-orange-800 dark:bg-orange-950/50 dark:text-orange-200'}`}
+                            >
+                                {isBanned ? t('Banned') : t('Suspended')}
+                            </span>
+                        </div>
+                    </article>
+                ))}
             </div>
+            {total > USER_PAGE_SIZE && (
+                <div className="flex items-center justify-between gap-2 border-t pt-3" style={{ borderColor: 'var(--border-color)' }}>
+                    <button type="button" disabled={loading || page === 0} onClick={() => onPageChange(Math.max(0, page - 1))} className="flex items-center gap-1 rounded-lg border px-3 py-2 text-xs font-medium disabled:opacity-50" style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
+                        <ChevronLeft className="h-4 w-4" /> {t('Previous')}
+                    </button>
+                    <span className="text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                        {page * USER_PAGE_SIZE + 1}–{Math.min((page + 1) * USER_PAGE_SIZE, total)} {t('of')} {total} {listLabel}
+                    </span>
+                    <button type="button" disabled={loading || (page + 1) * USER_PAGE_SIZE >= total} onClick={() => onPageChange(page + 1)} className="flex items-center gap-1 rounded-lg border px-3 py-2 text-xs font-medium disabled:opacity-50" style={{ borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
+                        {t('Next')} <ChevronRight className="h-4 w-4" />
+                    </button>
+                </div>
+            )}
         </div>
     );
 }

@@ -361,7 +361,12 @@ export class NotificationService {
 
     async createPlatformModerationNotification(
         recipientUsername: string,
-        type: 'platform_banned' | 'platform_suspended' | 'platform_warning',
+        type:
+            | 'platform_banned'
+            | 'platform_suspended'
+            | 'platform_warning'
+            | 'platform_unbanned'
+            | 'platform_unsuspended',
         moderator: string,
         reason: string,
         suspendedUntil?: Date,
@@ -371,12 +376,20 @@ export class NotificationService {
             ? 'Platform account banned'
             : type === 'platform_suspended'
                 ? 'Platform account suspended'
-                : 'Platform warning';
+                : type === 'platform_unbanned'
+                    ? 'Platform ban lifted'
+                    : type === 'platform_unsuspended'
+                        ? 'Platform suspension lifted'
+                        : 'Platform warning';
         const message = type === 'platform_suspended' && suspendedUntil
             ? `Your account was suspended by ${moderator} until ${suspendedUntil.toISOString()}.${reason ? ` Reason: ${reason}` : ''}`
             : type === 'platform_banned'
                 ? `Your account was permanently banned by ${moderator}.${reason ? ` Reason: ${reason}` : ''}`
-                : `You received a warning from ${moderator}.${reason ? ` Reason: ${reason}` : ''}`;
+                : type === 'platform_unbanned'
+                    ? `Your platform ban was lifted by ${moderator}.${reason ? ` Reason: ${reason}` : ''}`
+                    : type === 'platform_unsuspended'
+                        ? `Your platform suspension was lifted by ${moderator}.${reason ? ` Reason: ${reason}` : ''}`
+                        : `You received a warning from ${moderator}.${reason ? ` Reason: ${reason}` : ''}`;
 
         return this.createNotification({
             recipientUsername,

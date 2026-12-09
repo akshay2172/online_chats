@@ -57,11 +57,70 @@ test('normal users receive HTTP 403 when accessing the report dashboard', async 
   service.userModel = {
     findOne: async () => ({ globalRole: 'user' }),
   };
+  service.chatService = { getUserHierarchyWeight: async () => 0 };
 
   await assert.rejects(
     service.listReports('regular'),
     error => error.getStatus() === 403,
   );
+});
+
+test('room moderators can access the reports dashboard for rooms they moderate', async () => {
+  const service = Object.create(ReportService.prototype);
+  service.userModel = {
+    findOne: async () => ({ globalRole: 'user' }),
+  };
+  service.chatService = {
+    getUserHierarchyWeight: async (username, roomName) =>
+      username === 'room-mod' && roomName === 'lobby' ? 20 : 0,
+  };
+
+  await assert.doesNotReject(service.requireModerator('room-mod', 'lobby'));
+  await assert.rejects(
+    service.requireModerator('room-mod'),
+    error => error.getStatus() === 403,
+  );
+});
+
+test('banned users view returns only active platform bans and their latest ban record', async () => {
+  const service = Object.create(ReportService.prototype);
+  const users = [{ _id: 'user-id', username: 'banned-user', displayName: 'Banned User' }];
+  const banLogs = [{ targetUser: 'banned-user', moderator: 'room-mod', reason: 'Repeated spam', createdAt: new Date('2026-10-01T00:00:00Z') }];
+  let userFilter;
+  let logFilter;
+  service.userModel = {
+    findOne: async () => ({ globalRole: 'user' }),
+    find: filter => {
+      userFilter = filter;
+      return {
+        select() { return this; },
+        sort() { return this; },
+        skip() { return this; },
+        limit() { return this; },
+        lean: async () => users,
+      };
+    },
+    countDocuments: async () => 1,
+  };
+  service.moderationLogModel = {
+    find: filter => {
+      logFilter = filter;
+      return {
+        select() { return this; },
+        sort() { return this; },
+        lean: async () => banLogs,
+      };
+    },
+  };
+  service.chatService = { getUserHierarchyWeight: async () => 20 };
+
+  const result = await service.listBannedUsers('room-mod', 0, 'banned', 'lobby');
+
+  assert.equal(userFilter.isPlatformBanned, true);
+  assert.equal(userFilter.$or[0].username.$regex, 'banned');
+  assert.deepEqual(logFilter.action.$in, ['platform_ban', 'platform_banned']);
+  assert.equal(result.total, 1);
+  assert.equal(result.users[0].ban.reason, 'Repeated spam');
 });
 
 test('only one moderator can resolve a report at a time', async () => {
@@ -119,6 +178,7 @@ test('only one moderator can resolve a report at a time', async () => {
     emitNotificationToUser: async () => undefined,
     disconnectUserSockets: async () => undefined,
   };
+  service.chatService = { getUserHierarchyWeight: async () => 80 };
 
   const outcomes = await Promise.allSettled([
     service.resolveReport('moderator-a', reportId.toString(), 'warn'),

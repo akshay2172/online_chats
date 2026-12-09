@@ -373,7 +373,10 @@ export default function ProfileCard({
         return 0;
     };
     const currentWeight = getHierarchyWeight(roomModeration?.currentUserRole, roomModeration?.currentUserGlobalRole);
-    const targetWeight = getHierarchyWeight(moderationTarget?.role, displayProfile.globalRole || moderationTarget?.globalRole);
+    // The room user list marks the platform owner as 'owner'. The profile API returns the
+    // stored DB role, so prefer the room list value; otherwise the owner looks like a member.
+    const targetGlobalRole = roomUser?.globalRole || displayProfile.globalRole || moderationTarget?.globalRole;
+    const targetWeight = getHierarchyWeight(moderationTarget?.role || roomUser?.role, targetGlobalRole);
     const canModerateTarget = !!roomModeration
         && displayProfile.username !== roomModeration.currentUser
         && currentWeight > 0
@@ -397,11 +400,22 @@ export default function ProfileCard({
     );
 
     const roleBadge: Record<string, { label: string; color: string }> = {
+        owner: { label: t('Owner'), color: '#f59e0b' },
         admin: { label: t('Admin'), color: '#ef4444' },
         global_mod: { label: t('Moderator'), color: '#a855f7' },
         user: { label: t('Member'), color: '#3b82f6' },
     };
-    const badge = roleBadge[displayProfile.globalRole] || { label: displayProfile.globalRole, color: '#6b7280' };
+    // The room creator has the room role 'owner'. The Owner title belongs to the platform
+    // developer only, so a room creator shows as Admin.
+    const roomRole = moderationTarget?.role || roomUser?.role;
+    const displayRole = targetGlobalRole === 'owner'
+        ? 'owner'
+        : targetGlobalRole === 'admin' || roomRole === 'owner'
+            ? 'admin'
+            : targetGlobalRole === 'global_mod' || roomRole === 'moderator'
+                ? 'global_mod'
+                : 'user';
+    const badge = roleBadge[displayRole] || { label: displayRole, color: '#6b7280' };
 
     const genderLabel: Record<string, string> = { male: `♂ ${t('Male')}`, female: `♀ ${t('Female')}`, other: `⚧ ${t('Other')}` };
     const gDisplay = genderLabel[displayProfile.gender || 'other'] || displayProfile.gender || t('Not specified');

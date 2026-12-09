@@ -44,6 +44,20 @@ export class AuthController {
     return data;
   }
 
+  // 🔧 Developer owner login. Disabled unless DEV_LOGIN_ENABLED=true on the server.
+  @Post('dev-owner-login')
+  async devOwnerLogin(
+    @Body() body: { secret?: string },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const data = await this.authService.devOwnerLogin(body?.secret);
+
+    res.cookie('accessToken', data.accessToken, ACCESS_TOKEN_COOKIE_OPTIONS);
+    res.cookie('refreshToken', data.refreshToken, REFRESH_TOKEN_COOKIE_OPTIONS);
+
+    return data;
+  }
+
   @Post('refresh')
   async refreshAccessToken(
     @Req() req: Request,
@@ -203,6 +217,16 @@ export class AuthController {
   @Post('resend-otp')
   async resendOtp(@Body() body: { userId: string }) {
     return await this.authService.resendOtp(body.userId);
+  }
+
+  @Post('forgot-password')
+  async requestPasswordReset(@Body() body: { email: string }) {
+    return await this.authService.requestPasswordReset(body.email);
+  }
+
+  @Post('reset-password')
+  async resetPasswordWithOtp(@Body() body: { email: string; otp: string; newPassword: string }) {
+    return await this.authService.resetPasswordWithOtp(body.email, body.otp, body.newPassword);
   }
 
   @Get('email-verification/status')

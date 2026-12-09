@@ -534,6 +534,16 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
       }
 
       const isPlatformOwner = this.chatService.isOwner(moderator);
+      if (this.chatService.isOwner(data.username) && !isPlatformOwner) {
+        client.emit('error', { message: 'You cannot change the platform owner\'s role.' });
+        SecurityLogger.logSuspiciousActivity(
+          moderator,
+          client.handshake.address,
+          'Attempted role change on Owner',
+          { room: data.room, targetUser: data.username, targetRole: data.role },
+        );
+        return;
+      }
       const isGlobalMod = await this.chatService.isGlobalModOrAdmin(moderator);
       const isRoomOwner = room.createdBy === moderator;
       let targetUserDoc;

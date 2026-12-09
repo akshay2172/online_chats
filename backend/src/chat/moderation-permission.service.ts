@@ -124,6 +124,10 @@ export class ModerationPermissionService {
       return this.deny('You do not have permission to change user roles.', 'insufficient_rank');
     }
 
+    if (this.chatService.isOwner(target)) {
+      return this.deny('You cannot change the platform owner\'s role.', 'target_not_eligible');
+    }
+
     const targetUser = await this.chatService.getUserByUsername(target);
     if (!targetUser) return this.deny('Target user not found.', 'invalid_target');
     if (!room.members?.includes(target)) {

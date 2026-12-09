@@ -2,14 +2,25 @@
 import {
     CanActivate,
     ExecutionContext,
+    ForbiddenException,
     Injectable,
     UnauthorizedException,
 } from '@nestjs/common';
 import * as jwt from 'jsonwebtoken';
+import { AccountStatusService } from './account-status.service';
+
+// Routes a blocked account must still be able to use
+const SKIP_STATUS_CHECK = [
+    '/api/auth/logout',
+    '/api/auth/refresh',
+    '/api/auth/refresh-token',
+];
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-    canActivate(context: ExecutionContext): boolean {
+    constructor(private readonly accountStatus: AccountStatusService) {}
+
+    async canActivate(context: ExecutionContext): Promise<boolean> {
         const request = context.switchToHttp().getRequest();
         let token: string | undefined = request.cookies?.accessToken;
 
@@ -38,8 +49,19 @@ export class JwtAuthGuard implements CanActivate {
                 username: payload.username,
                 isOwner: payload.isOwner ?? false,
             };
+
+            // 🚫 A token issued before a ban or a suspension must not keep working
+            const path: string = (request.originalUrl || request.url || '').split('?')[0];
+            if (!request.user.isOwner && !SKIP_STATUS_CHECK.includes(path)) {
+                const blockMessage = await this.accountStatus.getBlockMessage(request.user.username);
+                if (blockMessage) {
+                    throw new ForbiddenException(blockMessage);
+                }
+            }
+
             return true;
-        } catch {
+        } catch (error) {
+            if (error instanceof ForbiddenException) throw error;
             throw new UnauthorizedException('Invalid or expired token.');
         }
     }

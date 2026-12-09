@@ -1480,7 +1480,7 @@ export class ChatService {
       status: user.preferences?.showOnlineStatus === false ? 'offline' : user.status || 'offline',
       lastSeen: user.preferences?.lastSeenVisibility === 'nobody' ? undefined : user.lastSeen,
       canViewLastSeen: user.preferences?.lastSeenVisibility !== 'nobody',
-      globalRole: user.globalRole || 'user',
+      globalRole: this.isOwner(user.username) ? 'owner' : (user.globalRole || 'user'),
       createdAt: (user as any).createdAt,
       isFollowing: !!viewerUsername && (user.following || []).includes(viewerUsername),
       followersCount,

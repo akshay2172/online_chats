@@ -12,6 +12,7 @@ interface User {
   avatar?: string;
   status?: 'online' | 'away' | 'busy' | 'offline';
   role?: 'owner' | 'admin' | 'moderator' | 'member';
+  globalRole?: string;
   bio?: string;
 }
 
@@ -117,6 +118,15 @@ const getRoleIcon = (role?: string) => {
   }
 };
 
+// The room creator has the room role 'owner'. Only the platform developer is Owner,
+// so a room creator shows as Admin.
+const getDisplayRole = (user: { role?: string; globalRole?: string }) => {
+  if (user.globalRole === 'owner') return 'owner';
+  if (user.globalRole === 'admin' || user.role === 'owner' || user.role === 'admin') return 'admin';
+  if (user.globalRole === 'global_mod' || user.role === 'moderator') return 'moderator';
+  return 'member';
+};
+
 const getRoleLabel = (role?: string) => {
   switch (role) {
     case 'owner':
@@ -206,7 +216,7 @@ const UserList: React.FC<Props> = ({
               >
                 {user.displayName || user.name || 'Unknown'}
               </span>
-              {getRoleIcon(user.role)}
+              {getRoleIcon(getDisplayRole(user))}
               {user.name === currentUser && (
                 <span
                   className="text-xs px-2 py-0.5 rounded-full"
@@ -457,7 +467,7 @@ const UserList: React.FC<Props> = ({
                     >
                       t(selectedUser.status || 'offline')
                     </span>
-                    {selectedUser.role && selectedUser.role !== 'member' && (
+                    {getDisplayRole(selectedUser) !== 'member' && (
                       <span
                         className="text-xs px-2 py-0.5 rounded-full"
                         style={{
@@ -465,7 +475,7 @@ const UserList: React.FC<Props> = ({
                           color: 'white'
                         }}
                       >
-                        {getRoleLabel(selectedUser.role)}
+                        {getRoleLabel(getDisplayRole(selectedUser))}
                       </span>
                     )}
                   </div>

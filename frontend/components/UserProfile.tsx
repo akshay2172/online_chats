@@ -27,6 +27,7 @@ interface User {
   country?: string;
   status?: 'online' | 'away' | 'busy' | 'offline';
   role?: 'owner' | 'admin' | 'moderator' | 'member';
+  globalRole?: string;
   gender?: 'male' | 'female' | 'other';
   createdAt?: string;
   lastSeen?: string;
@@ -79,6 +80,15 @@ const getRoleIcon = (role?: string) => {
     default:
       return <UserIcon className="w-5 h-5 text-gray-400" />;
   }
+};
+
+// The room creator has the room role 'owner'. Only the platform developer is Owner,
+// so a room creator shows as Admin.
+const getDisplayRole = (user: { role?: string; globalRole?: string }) => {
+  if (user.globalRole === 'owner') return 'owner';
+  if (user.globalRole === 'admin' || user.role === 'owner' || user.role === 'admin') return 'admin';
+  if (user.globalRole === 'global_mod' || user.role === 'moderator') return 'moderator';
+  return 'member';
 };
 
 const getRoleLabel = (role?: string) => {
@@ -256,7 +266,7 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
               >
                 {user.username}
               </h2>
-              {getRoleIcon(user.role)}
+              {getRoleIcon(getDisplayRole(user))}
             </div>
             <div className="flex items-center space-x-2 mt-1">
               <span
@@ -266,7 +276,7 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
                   color: 'var(--text-secondary)'
                 }}
               >
-                {getRoleLabel(user.role)}
+                {getRoleLabel(getDisplayRole(user))}
               </span>
               <span style={{ color: 'var(--text-muted)' }}>•</span>
               <span style={{ color: 'var(--text-secondary)' }}>

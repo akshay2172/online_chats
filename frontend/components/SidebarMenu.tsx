@@ -122,6 +122,10 @@ export default function SidebarMenu(props: SidebarMenuProps) {
     const [friendsTab, setFriendsTab] = useState<'list' | 'requests'>('list');
     const { darkMode, toggleDarkMode } = useDarkMode();
     const { t } = useLanguageRegion();
+    const canAccessModerationReports = !props.isGuest && (
+        ['owner', 'admin', 'global_mod'].includes(props.currentUserGlobalRole || '') ||
+        ['owner', 'moderator'].includes(props.currentUserRole)
+    );
 
     const handleStartDM = (username: string) => {
         if (props.isGuest) return;
@@ -206,7 +210,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
             { icon: <AlertTriangle className="w-5 h-5" />, label: t('Report a Problem'), panel: 'report' },
             { icon: <Shield className="w-5 h-5" />, label: t('Terms & Privacy Policy'), panel: 'terms' },
             { icon: <Info className="w-5 h-5" />, label: t('About'), panel: 'about', dividerAfter: true },
-            ...(!props.isGuest && ['owner', 'admin', 'global_mod'].includes(props.currentUserGlobalRole || props.currentUserRole)
+            ...(canAccessModerationReports
                 ? [{ icon: <Shield className="w-5 h-5" />, label: t('Moderation Reports'), panel: 'moderationReports' as PanelType }]
                 : []),
             { icon: <LogOut className="w-5 h-5" />, label: t('Logout'), action: handleLogout, danger: true },
@@ -279,7 +283,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                 );
 
             case 'moderationReports':
-                return <ModerationReportsPanel />;
+                return <ModerationReportsPanel roomName={props.currentRoom} />;
 
             case 'siteUsers':
                 return renderSiteUsersPanel();

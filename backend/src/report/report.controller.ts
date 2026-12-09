@@ -40,18 +40,72 @@ export class ReportController {
   }
 
   @Get()
-  listReports(@Req() req: any, @Query('status') status?: string) {
-    return this.reportService.listReports(req.user.username, status);
+  listReports(
+    @Req() req: any,
+    @Query('status') status?: string,
+    @Query('room') roomName?: string,
+  ) {
+    return this.reportService.listReports(req.user.username, status, roomName);
+  }
+
+  @Get('banned-users')
+  listBannedUsers(
+    @Req() req: any,
+    @Query('page') page?: string,
+    @Query('search') search?: string,
+    @Query('room') roomName?: string,
+  ) {
+    return this.reportService.listBannedUsers(
+      req.user.username,
+      page === undefined ? 0 : Number(page),
+      search,
+      roomName,
+    );
+  }
+
+  @Get('suspended-users')
+  listSuspendedUsers(
+    @Req() req: any,
+    @Query('page') page?: string,
+    @Query('search') search?: string,
+    @Query('room') roomName?: string,
+  ) {
+    return this.reportService.listSuspendedUsers(
+      req.user.username,
+      page === undefined ? 0 : Number(page),
+      search,
+      roomName,
+    );
+  }
+
+  @Patch('banned-users/:username/unban')
+  unbanUser(
+    @Req() req: any,
+    @Param('username') username: string,
+    @Body() body: { note?: string },
+    @Query('room') roomName?: string,
+  ) {
+    return this.reportService.liftBan(req.user.username, username, body?.note, roomName);
+  }
+
+  @Patch('suspended-users/:username/unsuspend')
+  unsuspendUser(
+    @Req() req: any,
+    @Param('username') username: string,
+    @Body() body: { note?: string },
+    @Query('room') roomName?: string,
+  ) {
+    return this.reportService.liftSuspension(req.user.username, username, body?.note, roomName);
   }
 
   @Get(':id')
-  getReport(@Req() req: any, @Param('id') id: string) {
-    return this.reportService.getReportDetail(req.user.username, id);
+  getReport(@Req() req: any, @Param('id') id: string, @Query('room') roomName?: string) {
+    return this.reportService.getReportDetail(req.user.username, id, roomName);
   }
 
   @Patch(':id/review')
-  markUnderReview(@Req() req: any, @Param('id') id: string) {
-    return this.reportService.markUnderReview(req.user.username, id);
+  markUnderReview(@Req() req: any, @Param('id') id: string, @Query('room') roomName?: string) {
+    return this.reportService.markUnderReview(req.user.username, id, roomName);
   }
 
   @Patch(':id/resolve')
@@ -65,12 +119,14 @@ export class ReportController {
       note?: string;
       notifyReporter?: boolean;
     },
+    @Query('room') roomName?: string,
   ) {
     return this.reportService.resolveReport(
       req.user.username,
       id,
       body.action,
       body,
+      roomName,
     );
   }
 }

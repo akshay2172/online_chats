@@ -48,4 +48,29 @@ export class EmailService {
       return false;
     }
   }
+
+  async sendPasswordResetOtpEmail(to: string, otp: string): Promise<boolean> {
+    try {
+      await this.transporter.sendMail({
+        from: process.env.SMTP_FROM || '"Global Chat" <noreply@globalchat.com>',
+        to,
+        subject: 'Your Global Chat password reset code',
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e0e0e0; border-radius: 10px;">
+            <h2 style="color: #4f46e5;">Reset your password</h2>
+            <p style="font-size: 16px; color: #333;">Enter this 6-digit code in Global Chat to choose a new password. It expires in 10 minutes.</p>
+            <div style="background-color: #f3f4f6; padding: 15px; border-radius: 8px; text-align: center; margin: 20px 0;">
+              <span style="font-size: 32px; font-weight: bold; letter-spacing: 5px; color: #111827;">${otp}</span>
+            </div>
+            <p style="font-size: 14px; color: #6b7280;">If you didn't request a password reset, you can ignore this email.</p>
+          </div>
+        `,
+      });
+      this.logger.log(`Password reset email sent to ${to}`);
+      return true;
+    } catch (error) {
+      this.logger.error(`Failed to send password reset email to ${to}: ${error.message}`, error.stack);
+      return false;
+    }
+  }
 }

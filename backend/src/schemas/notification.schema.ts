@@ -24,6 +24,8 @@ export type NotificationType =
   | 'platform_banned'    // Banned from the entire platform
   | 'platform_suspended'
   | 'platform_warning'
+  | 'platform_unbanned'
+  | 'platform_unsuspended'
   | 'report_resolved';
 
 @Schema({ timestamps: true })
