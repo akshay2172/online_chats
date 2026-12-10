@@ -35,7 +35,7 @@ export interface RoomModerationContext {
     bans: Array<{ username: string; expiresAt?: string | Date }>;
     mutes: Array<{ username: string; expiresAt?: string | Date }>;
     onKickUser?: (username: string) => void;
-    onBanUser?: (username: string) => void;
+    onBanUser?: (username: string, roomName: string, reason: string, duration: number) => void;
     onUnbanUser?: (username: string) => void;
     onPlatformBanUser?: (username: string) => void;
     onMuteUser?: (username: string, durationMinutes: number, reason: string) => void;
@@ -91,6 +91,8 @@ export default function ProfileCard({
     const { formatDate: formatLocalizedDate, t } = useLanguageRegion();
     const [profile, setProfile] = useState<ProfileData | null>(null);
     const [loading, setLoading] = useState(true);
+    const [targetRoomContext, setTargetRoomContext] = useState<{ globalRole?: string; verified?: boolean; canPromoteAdmin?: boolean; rooms: Array<{ name: string; targetRole: string; canPromote: boolean }> } | null>(null);
+    const [targetRoomsLoading, setTargetRoomsLoading] = useState(false);
 
     // Edit states
     const [isEditing, setIsEditing] = useState(false);
@@ -118,6 +120,10 @@ export default function ProfileCard({
     const [showMuteDialog, setShowMuteDialog] = useState(false);
     const [muteDuration, setMuteDuration] = useState(5);
     const [muteReason, setMuteReason] = useState('');
+    const [showBanDialog, setShowBanDialog] = useState(false);
+    const [selectedBanRoom, setSelectedBanRoom] = useState('');
+    const [banDuration, setBanDuration] = useState(0);
+    const [banReason, setBanReason] = useState('');
     const [emailVerified, setEmailVerified] = useState<boolean | null>(null);
     const [verificationRequested, setVerificationRequested] = useState(false);
     const [verificationCode, setVerificationCode] = useState('');
@@ -129,6 +135,28 @@ export default function ProfileCard({
 
     const fileInputRef = useRef<HTMLInputElement>(null);
     const coverInputRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+        if (!roomModeration || isGuest || username === roomModeration.currentUser) {
+            setTargetRoomContext(null);
+            return;
+        }
+        let current = true;
+        setTargetRoomContext(null);
+        setTargetRoomsLoading(true);
+        const apiUrl = (process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_SOCKET_URL || 'http://localhost:3001').replace(/\/+$/, '');
+        const token = localStorage.getItem('accessToken');
+        fetch(`${apiUrl}/api/chat/moderation/targets/${encodeURIComponent(username)}/rooms`, {
+            credentials: 'include', cache: 'no-store',
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }).then(async response => {
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || 'Could not load room membership.');
+            if (current) setTargetRoomContext(data);
+        }).catch(() => { if (current) setTargetRoomContext(null); })
+            .finally(() => { if (current) setTargetRoomsLoading(false); });
+        return () => { current = false; };
+    }, [username, roomModeration?.roomName, roomModeration?.currentUser, roomModeration?.currentUserRole, roomModeration?.currentUserGlobalRole, isGuest]);
 
     useEffect(() => {
         let isActive = true;
@@ -375,8 +403,10 @@ export default function ProfileCard({
     const currentWeight = getHierarchyWeight(roomModeration?.currentUserRole, roomModeration?.currentUserGlobalRole);
     // The room user list marks the platform owner as 'owner'. The profile API returns the
     // stored DB role, so prefer the room list value; otherwise the owner looks like a member.
-    const targetGlobalRole = roomUser?.globalRole || displayProfile.globalRole || moderationTarget?.globalRole;
-    const targetWeight = getHierarchyWeight(moderationTarget?.role || roomUser?.role, targetGlobalRole);
+    const currentRoomTarget = targetRoomContext?.rooms.find(room => room.name === roomModeration?.roomName);
+    const targetGlobalRole = roomUser?.globalRole || targetRoomContext?.globalRole || displayProfile.globalRole || moderationTarget?.globalRole;
+    const targetRoomRole = currentRoomTarget?.targetRole || moderationTarget?.role || roomUser?.role;
+    const targetWeight = getHierarchyWeight(targetRoomRole, targetGlobalRole);
     const canModerateTarget = !!roomModeration
         && displayProfile.username !== roomModeration.currentUser
         && currentWeight > 0
@@ -392,12 +422,9 @@ export default function ProfileCard({
     const isRoomMuted = roomModeration?.mutes.some(mute =>
         mute.username === displayProfile.username && isActiveModerationRecord(mute)
     ) || false;
-    const canPromoteTarget = canModerateTarget && !!moderationTarget && (
-        roomModeration?.currentUserGlobalRole === 'owner'
-        || roomModeration?.currentUserGlobalRole === 'admin'
-        || roomModeration?.currentUserGlobalRole === 'global_mod'
-        || roomModeration?.currentUserRole === 'owner'
-    );
+    // This eligibility comes from persistent membership plus the server's hierarchy check.
+    // The live room user list is only presence data and must not gate offline promotions.
+    const canPromoteTarget = !!currentRoomTarget?.canPromote && !!targetRoomContext?.verified;
 
     const roleBadge: Record<string, { label: string; color: string }> = {
         owner: { label: t('Owner'), color: '#f59e0b' },
@@ -407,7 +434,7 @@ export default function ProfileCard({
     };
     // The room creator has the room role 'owner'. The Owner title belongs to the platform
     // developer only, so a room creator shows as Admin.
-    const roomRole = moderationTarget?.role || roomUser?.role;
+    const roomRole = targetRoomRole;
     const displayRole = targetGlobalRole === 'owner'
         ? 'owner'
         : targetGlobalRole === 'admin' || roomRole === 'owner'
@@ -733,10 +760,10 @@ export default function ProfileCard({
                                         {t('Report Profile')}
                                     </button>
                                 )}
-                                {roomModeration && canModerateTarget && (
+                                {roomModeration && (canModerateTarget || !!targetRoomContext?.rooms.length) && (
                                     <>
                                         <div className="my-1 border-t" style={{ borderColor: 'var(--border-color)' }} />
-                                        {moderationTarget && (
+                                        {canModerateTarget && moderationTarget && (
                                             <button
                                                 onClick={() => {
                                                     setShowOptionsPopup(false);
@@ -748,23 +775,26 @@ export default function ProfileCard({
                                                 {t('Kick from room')}
                                             </button>
                                         )}
-                                        {(roomModeration.onBanUser || roomModeration.onUnbanUser) && (
+                                        {((roomModeration.onBanUser && !!targetRoomContext?.rooms.length) || (roomModeration.onUnbanUser && isRoomBanned)) && (
                                             <button
                                                 onClick={() => {
                                                     setShowOptionsPopup(false);
                                                     if (isRoomBanned) {
                                                         roomModeration.onUnbanUser?.(displayProfile.username);
                                                     } else {
-                                                        roomModeration.onBanUser?.(displayProfile.username);
+                                                        setSelectedBanRoom('');
+                                                        setBanReason('');
+                                                        setBanDuration(0);
+                                                        setShowBanDialog(true);
                                                     }
                                                 }}
                                                 className={`w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 ${isRoomBanned ? 'text-green-600' : 'text-red-600'}`}
                                             >
                                                 <Ban className="w-4 h-4" />
-                                                {isRoomBanned ? t('Unban from room') : t('Ban from room')}
+                                                {isRoomBanned ? t('Unban from room') : targetRoomsLoading ? t('Loading rooms…') : t('Ban from room')}
                                             </button>
                                         )}
-                                        {(roomModeration.currentUserGlobalRole === 'admin'
+                                        {canModerateTarget && (roomModeration.currentUserGlobalRole === 'admin'
                                             || roomModeration.currentUserGlobalRole === 'global_mod'
                                             || roomModeration.currentUserGlobalRole === 'owner') && roomModeration.onPlatformBanUser && (
                                             <button
@@ -780,7 +810,7 @@ export default function ProfileCard({
                                         )}
                                         {canPromoteTarget && roomModeration.onPromoteUser && (
                                             <>
-                                                {moderationTarget?.globalRole === 'admin' && roomModeration.currentUserGlobalRole === 'owner' && (
+                                                {targetGlobalRole === 'admin' && targetRoomContext?.canPromoteAdmin && (
                                                     <button
                                                         onClick={() => {
                                                             setShowOptionsPopup(false);
@@ -792,7 +822,7 @@ export default function ProfileCard({
                                                         {t('Remove Admin')}
                                                     </button>
                                                 )}
-                                                {moderationTarget?.globalRole !== 'admin' && roomModeration.currentUserGlobalRole === 'owner' && (
+                                                {targetGlobalRole !== 'admin' && targetRoomContext?.canPromoteAdmin && (
                                                     <button
                                                         onClick={() => {
                                                             setShowOptionsPopup(false);
@@ -804,7 +834,7 @@ export default function ProfileCard({
                                                         {t('Promote to Admin')}
                                                     </button>
                                                 )}
-                                                {moderationTarget?.role !== 'moderator' && moderationTarget?.role !== 'owner' && (
+                                                {targetRoomRole !== 'moderator' && targetRoomRole !== 'owner' && (
                                                     <button
                                                         onClick={() => {
                                                             setShowOptionsPopup(false);
@@ -816,7 +846,7 @@ export default function ProfileCard({
                                                         {t('Promote to Mod')}
                                                     </button>
                                                 )}
-                                                {moderationTarget?.role === 'moderator' && (
+                                                {targetRoomRole === 'moderator' && (
                                                     <button
                                                         onClick={() => {
                                                             setShowOptionsPopup(false);
@@ -831,7 +861,7 @@ export default function ProfileCard({
                                                 )}
                                             </>
                                         )}
-                                        {moderationTarget && (roomModeration.onMuteUser || roomModeration.onUnmuteUser) && (
+                                        {canModerateTarget && currentRoomTarget && (roomModeration.onMuteUser || roomModeration.onUnmuteUser) && (
                                             isRoomMuted ? (
                                                 <button
                                                     onClick={() => {
@@ -1096,6 +1126,35 @@ export default function ProfileCard({
                             <InfoRow icon={<Clock className="w-4 h-4" />} label={t('Last Seen')} value={displayProfile.status === 'online' ? t('Now') : formatLastSeen(displayProfile.lastSeen)} />
                         )}
                         <InfoRow icon={<UsersIcon className="w-4 h-4" />} label={t('Friends')} value={String(displayProfile.friendsCount ?? 0)} />
+                    </div>
+                </div>
+            )}
+
+            {showBanDialog && roomModeration && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" onClick={() => setShowBanDialog(false)}>
+                    <div role="dialog" aria-modal="true" aria-labelledby="profile-ban-user-title" className="w-full max-w-md rounded-xl border p-5 shadow-xl" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }} onClick={event => event.stopPropagation()}>
+                        <h3 id="profile-ban-user-title" className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Ban user from a room')}</h3>
+                        {!selectedBanRoom ? <>
+                            <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>{t('Select a room where this user is currently a member.')}</p>
+                            <div className="mt-4 max-h-56 space-y-2 overflow-y-auto rounded-lg border p-2" style={{ borderColor: 'var(--border-color)' }}>
+                                {targetRoomContext?.rooms.length ? targetRoomContext.rooms.map(room => <button key={room.name} onClick={() => setSelectedBanRoom(room.name)} className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left hover-bg-secondary" style={{ color: 'var(--text-primary)' }}><span className="font-medium">{room.name}</span><span className="rounded-full bg-emerald-500/10 px-2 py-1 text-xs font-semibold text-emerald-600">{room.targetRole === 'owner' ? t('Owner') : room.targetRole === 'moderator' ? t('Moderator') : t('Member')}</span></button>) : <p className="p-3 text-sm" style={{ color: 'var(--text-muted)' }}>{targetRoomsLoading ? t('Loading rooms…') : t('No rooms available for moderation.')}</p>}
+                            </div>
+                        </> : <>
+                            <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>{t('Selected room')}: <strong style={{ color: 'var(--text-primary)' }}>{selectedBanRoom}</strong></p>
+                            <label className="mt-4 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>{t('Duration')}
+                                <select value={banDuration} onChange={event => setBanDuration(Number(event.target.value))} className="mt-1 w-full rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
+                                    <option value={0}>{t('Permanent')}</option><option value={60}>1 {t('hour')}</option><option value={1440}>24 {t('hours')}</option><option value={10080}>7 {t('days')}</option>
+                                </select>
+                            </label>
+                            <label className="mt-3 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>{t('Reason')}
+                                <textarea value={banReason} onChange={event => setBanReason(event.target.value)} maxLength={1000} rows={3} className="mt-1 w-full resize-none rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }} placeholder={t('Reason for the ban')} />
+                            </label>
+                            <div className="mt-4 flex gap-2">
+                                <button onClick={() => setSelectedBanRoom('')} className="flex-1 rounded-lg py-2 text-sm" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>{t('Choose another room')}</button>
+                                <button disabled={!banReason.trim()} onClick={() => { if (!banReason.trim()) return; roomModeration.onBanUser?.(displayProfile.username, selectedBanRoom, banReason.trim(), banDuration); setShowBanDialog(false); }} className="flex-1 rounded-lg bg-red-600 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50">{t('Ban user')}</button>
+                            </div>
+                        </>}
+                        {!selectedBanRoom && <button onClick={() => setShowBanDialog(false)} className="mt-3 w-full rounded-lg py-2 text-sm" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>{t('Cancel')}</button>}
                     </div>
                 </div>
             )}

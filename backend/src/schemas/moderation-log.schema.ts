@@ -26,6 +26,12 @@ export class ModerationLog {
 
   @Prop({ type: String })
   relatedReportId?: string;
+
+  @Prop({ type: String })
+  actorRole?: string;
+
+  @Prop({ type: String, enum: ['room', 'platform', 'report'] })
+  scope?: 'room' | 'platform' | 'report';
 }
 
 export const ModerationLogSchema = SchemaFactory.createForClass(ModerationLog);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Ban, ChevronLeft, ChevronRight, Clock, Loader2, RefreshCw, Search, Shield, Unlock, User } from 'lucide-react';
+import { AlertTriangle, Ban, ChevronLeft, ChevronRight, Clock, EyeOff, Loader2, RefreshCw, Search, Shield, Unlock, User } from 'lucide-react';
 import { useLanguageRegion } from '../pages/_app';
 
 type ReportStatus = 'pending' | 'under_review' | 'resolved' | 'dismissed' | 'withdrawn';
@@ -37,7 +37,6 @@ interface ReportDetail {
     report: ReportRecord;
     previousReports: ReportRecord[];
     previousReportsCount?: number;
-    moderationHistory: Array<{ action: string; moderator: string; reason?: string; createdAt?: string }>;
 }
 
 interface PlatformUserRecord {
@@ -50,6 +49,9 @@ interface PlatformUserRecord {
     platformSuspendedUntil?: string;
     ban?: { moderator?: string; reason?: string; createdAt?: string } | null;
     suspension?: { moderator?: string; reason?: string; createdAt?: string } | null;
+    recordKind?: 'platform' | 'room';
+    roomName?: string;
+    roomBanId?: string;
 }
 
 const USER_PAGE_SIZE = 25;
@@ -129,6 +131,7 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
     const [message, setMessage] = useState('');
     const [searchQuery, setSearchQuery] = useState('');
     const [liftingUsername, setLiftingUsername] = useState('');
+    const [hidingPreviousId, setHidingPreviousId] = useState('');
     const scopedPath = useCallback((path: string) => {
         if (!roomName) return path;
         return `${path}${path.includes('?') ? '&' : '?'}room=${encodeURIComponent(roomName)}`;
@@ -274,7 +277,9 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
         const isBanned = section === 'banned-users';
         const confirmed = window.confirm(
             isBanned
-                ? t(`Lift the platform ban on @${user.username}?`)
+                ? user.recordKind === 'room'
+                    ? t(`Lift the room ban on @${user.username} from ${user.roomName}?`)
+                    : t(`Lift the platform ban on @${user.username}?`)
                 : t(`End the suspension of @${user.username} now?`),
         );
         if (!confirmed) return;
@@ -284,13 +289,17 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
         try {
             await request(
                 scopedPath(
-                    `/${isBanned ? 'banned-users' : 'suspended-users'}/${encodeURIComponent(user.username)}/${isBanned ? 'unban' : 'unsuspend'}`,
+                    isBanned && user.recordKind === 'room'
+                        ? `/room-bans/${encodeURIComponent(user.roomName || '')}/${encodeURIComponent(user.username)}/unban`
+                        : `/${isBanned ? 'banned-users' : 'suspended-users'}/${encodeURIComponent(user.username)}/${isBanned ? 'unban' : 'unsuspend'}`,
                 ),
                 { method: 'PATCH', body: JSON.stringify({}) },
             );
             setMessage(
                 isBanned
-                    ? t(`@${user.username} is no longer banned.`)
+                    ? user.recordKind === 'room'
+                        ? t(`@${user.username} is no longer banned from ${user.roomName}.`)
+                        : t(`@${user.username} is no longer banned.`)
                     : t(`The suspension of @${user.username} ended.`),
             );
             if (isBanned) await loadBannedUsers();
@@ -300,6 +309,23 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
         } finally {
             setLiftingUsername('');
         }
+    };
+
+    const hidePreviousReport = async (previousReport: ReportRecord) => {
+        if (!selected) return;
+        setHidingPreviousId(previousReport._id);
+        setError('');
+        try {
+            await request(scopedPath(`/${encodeURIComponent(selected.report._id)}/previous-reports/${encodeURIComponent(previousReport._id)}/hide`), { method: 'PATCH' });
+            setSelected(current => current ? {
+                ...current,
+                previousReports: current.previousReports.filter(report => report._id !== previousReport._id),
+                previousReportsCount: Math.max(0, (current.previousReportsCount ?? current.previousReports.length) - 1),
+            } : current);
+            setMessage(t('Previous report hidden from your history.'));
+        } catch (hideError) {
+            setError(hideError instanceof Error ? hideError.message : 'Could not hide previous report.');
+        } finally { setHidingPreviousId(''); }
     };
 
     const filteredReports = reports.filter(report => {
@@ -518,34 +544,16 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
                                 {selected.previousReports.length === 0 ? (
                                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('No previous reports.')}</p>
                                 ) : selected.previousReports.map(previous => (
-                                    <p key={previous._id} className="border-t py-1.5 text-xs" style={{ borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}>
-                                        {t(REASONS[previous.reason] || previous.reason)} · {t(previous.status.replace('_', ' '))}
-                                        {previous.createdAt ? ` · ${new Date(previous.createdAt).toLocaleDateString()}` : ''}
-                                    </p>
+                                    <div key={previous._id} className="flex items-center gap-2 border-t py-2 text-xs" style={{ borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}>
+                                        <span className="min-w-0 flex-1 break-words">
+                                            {t(REASONS[previous.reason] || previous.reason)} · {t(previous.status.replace('_', ' '))}
+                                            {previous.createdAt ? ` · ${new Date(previous.createdAt).toLocaleDateString()}` : ''}
+                                        </span>
+                                        <button type="button" disabled={!!hidingPreviousId} onClick={() => void hidePreviousReport(previous)} aria-label={t('Hide previous report')} title={t('Hide from my history')} className="shrink-0 rounded p-1.5 hover:bg-red-500/10 disabled:opacity-50" style={{ color: 'var(--text-muted)' }}>
+                                            {hidingPreviousId === previous._id ? <Loader2 className="h-4 w-4 animate-spin" /> : <EyeOff className="h-4 w-4" />}
+                                        </button>
+                                    </div>
                                 ))}
-                            </section>
-
-                            <section>
-                                <h4 className="mb-2 flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                    <Shield className="h-4 w-4 shrink-0" /> {t('Moderation history')}
-                                </h4>
-                                {selected.moderationHistory.length === 0 ? (
-                                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('No moderation history.')}</p>
-                                ) : selected.moderationHistory.map((entry, index) => {
-                                    const autoReason = !!entry.reason?.startsWith('Resolved profile report');
-                                    return (
-                                        <div key={`${entry.action}-${index}`} className="border-t py-1.5 text-xs" style={{ borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}>
-                                            <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                                {t(ACTION_LABELS[entry.action] || entry.action.replace(/_/g, ' '))}
-                                            </p>
-                                            <p className="break-words">
-                                                {t('by')} @{entry.moderator}
-                                                {entry.createdAt ? ` · ${new Date(entry.createdAt).toLocaleString()}` : ''}
-                                            </p>
-                                            {entry.reason && !autoReason && <p className="break-words">{entry.reason}</p>}
-                                        </div>
-                                    );
-                                })}
                             </section>
 
                             {canAct && (
@@ -700,6 +708,9 @@ function PlatformUserList({
                             <div className="min-w-0 flex-1">
                                 <p className="truncate text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{user.displayName || user.username}</p>
                                 <p className="truncate text-xs" style={{ color: 'var(--text-muted)' }}>@{user.username}{user.globalRole && user.globalRole !== 'user' ? ` · ${user.globalRole}` : ''}</p>
+                                {isBanned && user.recordKind === 'room' && user.roomName && (
+                                    <p className="mt-1 text-xs" style={{ color: 'var(--text-secondary)' }}>{t('Room')}: {user.roomName}</p>
+                                )}
                                 {!isBanned && user.platformSuspendedUntil && (
                                     <p className="mt-2 text-xs font-semibold text-orange-600 dark:text-orange-400">
                                         {t('Suspended until')} {new Date(user.platformSuspendedUntil).toLocaleString()}
@@ -725,7 +736,7 @@ function PlatformUserList({
                                     type="button"
                                     disabled={!!liftingUsername}
                                     onClick={() => onLift(user)}
-                                    className={`mt-2 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 ${isBanned ? 'bg-green-700' : 'bg-orange-600'}`}
+                                    className={`mt-3 flex w-full items-center justify-center gap-1.5 rounded-full border px-3 py-2 text-sm font-semibold disabled:opacity-50 ${isBanned ? 'border-green-600 text-green-600' : 'border-orange-600 text-orange-600'}`}
                                 >
                                     {liftingUsername === user.username ? (
                                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -738,7 +749,7 @@ function PlatformUserList({
                             <span
                                 className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-semibold ${isBanned ? 'bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-200' : 'bg-orange-100 text-orange-800 dark:bg-orange-950/50 dark:text-orange-200'}`}
                             >
-                                {isBanned ? t('Banned') : t('Suspended')}
+                                {isBanned ? user.recordKind === 'room' ? t('Room ban') : t('Platform ban') : t('Suspended')}
                             </span>
                         </div>
                     </article>

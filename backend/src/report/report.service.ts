@@ -20,6 +20,8 @@ import {
 } from '../schemas/profile-report.schema';
 import { User, UserDocument } from '../schemas/user.schema';
 import { ModerationLog, ModerationLogDocument } from '../schemas/moderation-log.schema';
+import { ModerationHide, ModerationHideDocument } from '../schemas/moderation-hide.schema';
+import { RoomBan, RoomBanDocument } from '../schemas/room-ban.schema';
 import { NotificationService } from '../notification/notification.service';
 import { CHAT_GATEWAY, ChatNotificationGateway } from '../chat/chat-gateway.token';
 import { ChatService } from '../chat/chat.service';
@@ -53,6 +55,10 @@ export class ReportService {
     private readonly userModel: Model<UserDocument>,
     @InjectModel(ModerationLog.name)
     private readonly moderationLogModel: Model<ModerationLogDocument>,
+    @InjectModel(ModerationHide.name)
+    private readonly moderationHideModel: Model<ModerationHideDocument>,
+    @InjectModel(RoomBan.name)
+    private readonly roomBanModel: Model<RoomBanDocument>,
     private readonly notificationService: NotificationService,
     @Inject(CHAT_GATEWAY)
     private readonly chatGateway: ChatNotificationGateway,
@@ -310,29 +316,39 @@ export class ReportService {
   }
 
   async listBannedUsers(moderatorUsername: string, page = 0, search = '', roomName?: string) {
-    await this.requireModerator(moderatorUsername, roomName);
+    const actor = await this.requireModerator(moderatorUsername, roomName);
     if (!Number.isInteger(page) || page < 0) {
       throw new BadRequestException('Invalid banned-users page.');
     }
 
-    const filters: Record<string, unknown> = { isPlatformBanned: true };
+    const platformFilters: Record<string, unknown> = { isPlatformBanned: true };
+    const roomBanFilters: Record<string, unknown> = {
+      isActive: true,
+      $or: [
+        { banType: 'permanent' },
+        { banType: 'temporary', expiresAt: { $gt: new Date() } },
+      ],
+    };
+    const canViewAllRooms = this.chatService.isOwner(moderatorUsername) ||
+      actor.globalRole === 'admin' || actor.globalRole === 'global_mod';
+    if (roomName && !canViewAllRooms) roomBanFilters.roomName = roomName;
     const normalizedSearch = typeof search === 'string' ? search.trim().slice(0, 100) : '';
     if (normalizedSearch) {
       const escapedSearch = normalizedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const searchExpression = { $regex: escapedSearch, $options: 'i' };
-      filters.$or = [{ username: searchExpression }, { displayName: searchExpression }];
+      platformFilters.$or = [{ username: searchExpression }, { displayName: searchExpression }];
+      roomBanFilters.$and = [{ $or: [{ username: searchExpression }, { roomName: searchExpression }] }];
     }
 
     const pageSize = 25;
-    const [users, total] = await Promise.all([
+    const [users, platformTotal, roomBans, roomBanTotal] = await Promise.all([
       this.userModel
-        .find(filters)
+        .find(platformFilters)
         .select('username displayName avatar globalRole createdAt')
-        .sort({ username: 1 })
-        .skip(page * pageSize)
-        .limit(pageSize)
         .lean(),
-      this.userModel.countDocuments(filters),
+      this.userModel.countDocuments(platformFilters),
+      this.roomBanModel.find(roomBanFilters).sort({ createdAt: -1 }).lean(),
+      this.roomBanModel.countDocuments(roomBanFilters),
     ]);
 
     const usernames = users.map(user => user.username);
@@ -348,12 +364,131 @@ export class ReportService {
       if (!latestBanByUsername.has(log.targetUser)) latestBanByUsername.set(log.targetUser, log);
     }
 
+    const roomUsernames = [...new Set(roomBans.map(ban => ban.username))];
+    const roomUsers = roomUsernames.length
+      ? await this.userModel.find({ username: { $in: roomUsernames } })
+          .select('username displayName avatar globalRole createdAt').lean()
+      : [];
+    const userByUsername = new Map(roomUsers.map(user => [user.username, user]));
+    const combined: Array<Record<string, any>> = [
+      ...users.map(user => ({
+        ...user,
+        recordKind: 'platform' as const,
+        ban: latestBanByUsername.get(user.username) || null,
+        createdAt: (latestBanByUsername.get(user.username) as any)?.createdAt,
+      })),
+      ...roomBans.map(ban => ({
+        _id: ban._id.toString(),
+        ...userByUsername.get(ban.username),
+        username: ban.username,
+        recordKind: 'room' as const,
+        roomName: ban.roomName,
+        roomBanId: ban._id.toString(),
+        createdAt: (ban as any).createdAt,
+        ban: { moderator: ban.bannedBy, reason: ban.reason, createdAt: (ban as any).createdAt, expiresAt: ban.expiresAt },
+      })),
+    ];
+    combined.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+
     return {
-      users: users.map(user => ({ ...user, ban: latestBanByUsername.get(user.username) || null })),
-      total,
+      users: combined.slice(page * pageSize, (page + 1) * pageSize),
+      total: platformTotal + roomBanTotal,
       page,
       pageSize,
     };
+  }
+
+  async listModerationLogs(moderatorUsername: string, page = 0, search = '', roomName?: string) {
+    const actor = await this.requireModerator(moderatorUsername, roomName);
+    if (!Number.isInteger(page) || page < 0) throw new BadRequestException('Invalid moderation-log page.');
+    const broadAccess = this.chatService.isOwner(moderatorUsername) || actor.globalRole === 'admin';
+    const filters: Record<string, unknown> = {};
+    if (!broadAccess) filters.moderator = moderatorUsername;
+    const normalizedSearch = typeof search === 'string' ? search.trim().slice(0, 100) : '';
+    if (normalizedSearch) {
+      const escapedSearch = normalizedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const expression = { $regex: escapedSearch, $options: 'i' };
+      filters.$or = [
+        { action: expression }, { moderator: expression }, { targetUser: expression },
+        { roomName: expression }, { reason: expression },
+      ];
+    }
+    const hidden = await this.moderationHideModel.find({ itemType: 'moderation_log', moderator: moderatorUsername }).select('itemId').lean();
+    filters._id = { $nin: hidden.map(item => item.itemId) };
+    const pageSize = 50;
+    const [logs, total] = await Promise.all([
+      this.moderationLogModel.find(filters).sort({ createdAt: -1 }).skip(page * pageSize).limit(pageSize).lean(),
+      this.moderationLogModel.countDocuments(filters),
+    ]);
+    return { logs, total, page, pageSize, scope: broadAccess ? 'all' : 'personal' };
+  }
+
+  async hideModerationLog(moderatorUsername: string, logId: string, roomName?: string) {
+    const actor = await this.requireModerator(moderatorUsername, roomName);
+    if (!Types.ObjectId.isValid(logId)) throw new BadRequestException('Invalid moderation log ID.');
+    const log = await this.moderationLogModel.findById(logId).select('_id moderator');
+    if (!log) throw new NotFoundException('Moderation log not found.');
+    const broadAccess = this.chatService.isOwner(moderatorUsername) || actor.globalRole === 'admin';
+    if (!broadAccess && log.moderator !== moderatorUsername) {
+      throw new NotFoundException('Moderation log not found.');
+    }
+    await this.moderationHideModel.updateOne(
+      { itemType: 'moderation_log', itemId: logId, moderator: moderatorUsername },
+      { $setOnInsert: { itemType: 'moderation_log', itemId: logId, moderator: moderatorUsername } },
+      { upsert: true },
+    );
+    return { success: true, hidden: true };
+  }
+
+  async hidePreviousReport(moderatorUsername: string, reportId: string, previousReportId: string, roomName?: string) {
+    await this.requireModerator(moderatorUsername, roomName);
+    if (!Types.ObjectId.isValid(reportId) || !Types.ObjectId.isValid(previousReportId)) {
+      throw new BadRequestException('Invalid report ID.');
+    }
+    const parent = await this.reportModel.findById(reportId).select('reportedUserId');
+    const previous = await this.reportModel.findById(previousReportId).select('reportedUserId');
+    if (!parent || !previous || parent._id.toString() === previous._id.toString() ||
+        parent.reportedUserId.toString() !== previous.reportedUserId.toString()) {
+      throw new NotFoundException('Previous report not found.');
+    }
+    await this.moderationHideModel.updateOne(
+      { itemType: 'previous_report', itemId: previousReportId, moderator: moderatorUsername },
+      { $setOnInsert: { itemType: 'previous_report', itemId: previousReportId, moderator: moderatorUsername } },
+      { upsert: true },
+    );
+    return { success: true, hidden: true };
+  }
+
+  async unbanRoomUser(moderatorUsername: string, roomName: string, targetUsername: string) {
+    if (typeof roomName !== 'string' || roomName.trim().length < 3 || roomName.trim().length > 50 || !/^[a-zA-Z0-9\s_-]+$/.test(roomName)) {
+      throw new BadRequestException('Enter a valid room name.');
+    }
+    if (typeof targetUsername !== 'string' || !/^[a-zA-Z0-9_-]{3,30}$/.test(targetUsername)) {
+      throw new BadRequestException('Enter a valid username.');
+    }
+    const room = await this.chatService.getRoomByName(roomName);
+    if (!room) throw new NotFoundException('Room not found.');
+    await this.requireModerator(moderatorUsername, roomName);
+    const permission = await this.chatService.getRoomBans(roomName).then(bans => {
+      const ban = bans.find(item => item.username === targetUsername);
+      if (!ban) return null;
+      return { ban };
+    });
+    if (!permission) throw new BadRequestException('This user is not currently banned from the room.');
+    const [actorWeight, targetWeight] = await Promise.all([
+      this.chatService.getUserHierarchyWeight(moderatorUsername, roomName),
+      this.chatService.getUserHierarchyWeight(targetUsername, roomName),
+    ]);
+    const issuerWeight = permission.ban.bannedByWeight ?? await this.chatService.getUserHierarchyWeight(permission.ban.bannedBy, roomName);
+    if (actorWeight <= targetWeight || (permission.ban.bannedBy !== moderatorUsername && actorWeight <= issuerWeight)) {
+      throw new ForbiddenException('You cannot reverse this room ban.');
+    }
+    await this.chatService.unbanUserFromRoom(roomName, targetUsername);
+    await this.chatService.logModerationAction('room_unban', moderatorUsername, targetUsername, roomName, 'Room ban lifted', permission.ban._id.toString());
+    await this.chatGateway.emitRoomEvent(roomName, 'userUnbanned', { username: targetUsername, by: moderatorUsername });
+    const notification = await this.notificationService.createUnbannedNotification(targetUsername, roomName, moderatorUsername);
+    await this.chatGateway.emitNotificationToUser(targetUsername, notification);
+    return { success: true, username: targetUsername, roomName };
   }
 
   async listSuspendedUsers(moderatorUsername: string, page = 0, search = '', roomName?: string) {
@@ -473,12 +608,15 @@ export class ReportService {
     }
 
     const reason = note?.trim() || (kind === 'ban' ? 'Platform ban lifted' : 'Platform suspension lifted');
-    await this.moderationLogModel.create({
-      action: kind === 'ban' ? 'platform_unbanned' : 'platform_unsuspended',
-      moderator: moderatorUsername,
-      targetUser: target.username,
+    await this.chatService.logModerationAction(
+      kind === 'ban' ? 'platform_unbanned' : 'platform_unsuspended',
+      moderatorUsername,
+      target.username,
+      'PLATFORM',
       reason,
-    });
+      undefined,
+      'platform',
+    );
 
     const notification = await this.notificationService.createPlatformModerationNotification(
       target.username,
@@ -494,7 +632,15 @@ export class ReportService {
   async getReportDetail(moderatorUsername: string, reportId: string, roomName?: string) {
     await this.requireModerator(moderatorUsername, roomName);
     const reportRecord = await this.findReport(reportId);
-    const [report, previousReports, previousReportsCount, moderationHistory] = await Promise.all([
+    const hiddenPrevious = await this.moderationHideModel
+      .find({ itemType: 'previous_report', moderator: moderatorUsername })
+      .select('itemId').lean();
+    const hiddenIds = hiddenPrevious.map(item => item.itemId);
+    const previousFilter = {
+      reportedUserId: reportRecord.reportedUserId,
+      _id: { $ne: reportRecord._id, $nin: hiddenIds },
+    };
+    const [report, previousReports, previousReportsCount] = await Promise.all([
       this.reportModel
         .findById(reportRecord._id)
         .populate('reporterUserId', 'username displayName avatar')
@@ -504,27 +650,16 @@ export class ReportService {
         )
         .lean(),
       this.reportModel
-        .find({
-          reportedUserId: reportRecord.reportedUserId,
-          _id: { $ne: reportRecord._id },
-        })
+        .find(previousFilter)
         .populate('reporterUserId', 'username')
         .sort({ createdAt: -1 })
         .limit(20)
         .lean(),
-      this.reportModel.countDocuments({
-        reportedUserId: reportRecord.reportedUserId,
-        _id: { $ne: reportRecord._id },
-      }),
-      this.moderationLogModel
-        .find({ targetUser: reportRecord.reportedUsername })
-        .sort({ createdAt: -1 })
-        .limit(20)
-        .lean(),
+      this.reportModel.countDocuments(previousFilter),
     ]);
     if (!report) throw new NotFoundException('Report not found.');
 
-    return { report, previousReports, previousReportsCount, moderationHistory };
+    return { report, previousReports, previousReportsCount };
   }
 
   async markUnderReview(moderatorUsername: string, reportId: string, roomName?: string) {
@@ -686,6 +821,7 @@ export class ReportService {
       }
 
       actionSideEffectsStarted = true;
+      const actorRole = await this.chatService.getModerationActorRole(actionModerator, roomName);
       await this.moderationLogModel.updateOne(
         { relatedReportId: claimedReport._id.toString() },
         {
@@ -695,6 +831,8 @@ export class ReportService {
             targetUser: target.username,
             reason: note || `Resolved profile report ${claimedReport._id.toString()}`,
             relatedReportId: claimedReport._id.toString(),
+            actorRole,
+            scope: 'report',
           },
         },
         { upsert: true },

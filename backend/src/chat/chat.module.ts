@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { MulterModule } from '@nestjs/platform-express';
 import { ChatGateway } from './chat.gateway';
+import { ChatModerationController } from './chat-moderation.controller';
 import { ChatService } from './chat.service';
 import { ModerationPermissionService } from './moderation-permission.service';
 import { CHAT_GATEWAY } from './chat-gateway.token';
@@ -22,6 +23,7 @@ import { diskStorage } from 'multer';
 import { extname } from 'path';
 
 @Module({
+  controllers: [ChatModerationController],
   imports: [
     MongooseModule.forFeature([
       { name: Message.name, schema: MessageSchema },

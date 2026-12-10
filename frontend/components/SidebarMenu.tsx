@@ -4,7 +4,7 @@ import {
     User, Users, Bell, MessageCircle, Home, Settings, FileText, Pin,
     HelpCircle, AlertTriangle, Shield, Info, LogOut, X, ChevronRight,
     ChevronLeft, Moon, Sun, Eye, Lock, Palette, Globe,
-    UserPlus, Ban, Search, ExternalLink
+    UserPlus, Ban, Search, ExternalLink, ScrollText
 } from 'lucide-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import NotificationCenter from './NotificationCenter';
@@ -17,6 +17,7 @@ import NotificationSettings, { type MessageNotificationMode } from './Notificati
 import LanguageRegionSettings from './LanguageRegionSettings';
 import FollowingPanel from './FollowingPanel';
 import ModerationReportsPanel from './ModerationReportsPanel';
+import ModerationLogsPanel from './ModerationLogsPanel';
 import MyComplaintsPanel from './MyComplaintsPanel';
 import { disconnectSocket } from '../utils/socket';
 
@@ -95,6 +96,7 @@ type PanelType =
     | 'friends'
     | 'following'
     | 'moderationReports'
+    | 'moderationLogs'
     | 'myComplaints'
     | 'siteUsers'
     | 'notifications'
@@ -214,7 +216,10 @@ export default function SidebarMenu(props: SidebarMenuProps) {
             { icon: <Shield className="w-5 h-5" />, label: t('Terms & Privacy Policy'), panel: 'terms' },
             { icon: <Info className="w-5 h-5" />, label: t('About'), panel: 'about', dividerAfter: true },
             ...(canAccessModerationReports
-                ? [{ icon: <Shield className="w-5 h-5" />, label: t('Moderation Reports'), panel: 'moderationReports' as PanelType }]
+                ? [
+                    { icon: <Shield className="w-5 h-5" />, label: t('Moderation Reports'), panel: 'moderationReports' as PanelType },
+                    { icon: <ScrollText className="w-5 h-5" />, label: t('Moderation Logs'), panel: 'moderationLogs' as PanelType },
+                ]
                 : []),
             { icon: <LogOut className="w-5 h-5" />, label: t('Logout'), action: handleLogout, danger: true },
         ];
@@ -287,6 +292,9 @@ export default function SidebarMenu(props: SidebarMenuProps) {
 
             case 'moderationReports':
                 return <ModerationReportsPanel roomName={props.currentRoom} />;
+
+            case 'moderationLogs':
+                return <ModerationLogsPanel roomName={props.currentRoom} />;
 
             case 'myComplaints':
                 return <MyComplaintsPanel />;

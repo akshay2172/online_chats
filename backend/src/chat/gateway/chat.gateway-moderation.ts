@@ -58,7 +58,7 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
       this.server.to(room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room));
 
       await this.notificationService.createKickedNotification(targetUsername, moderator, room);
-      await this.chatService.logModerationAction('kick', moderator, targetUsername, room);
+      await this.chatService.logModerationAction('kick', moderator, targetUsername, room, data.reason);
 
     } catch (error) {
       SecurityLogger.logError(error, { event: 'kickUser', user: client.data.user?.username });
@@ -92,8 +92,16 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         return;
       }
       if (!await this.authorizeRoomAccess(client, room)) {
-        client.emit('error', { status: 403, message: 'You must be an active room member.' });
-        return;
+        const actorWeight = await this.chatService.getUserHierarchyWeight(moderator, room);
+        const targetWeight = await this.chatService.getUserHierarchyWeight(username, room);
+        const actorIsBanned = await this.chatService.isUserBanned(room, moderator);
+        const actorIsPlatformBanned = await this.chatService.isPlatformBanned(moderator);
+        const actorIsGlobalStaff = this.chatService.isOwner(moderator) || await this.chatService.isGlobalModOrAdmin(moderator);
+        const actorIsRoomMember = roomDoc.members?.includes(moderator) || roomDoc.createdBy === moderator;
+        if (!roomDoc.isActive || actorWeight <= 0 || actorWeight <= targetWeight || actorIsBanned || actorIsPlatformBanned || (!actorIsGlobalStaff && !actorIsRoomMember)) {
+          client.emit('error', { status: 403, message: 'You are not authorized to moderate this room.' });
+          return;
+        }
       }
 
       const permission = await this.moderationPermissionService.canBan(moderator, username, roomDoc);
@@ -344,13 +352,21 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         permission.relatedRecordId,
       );
 
-      await this.notificationService.createUnbannedNotification(
+      this.server.to(room).emit('userUnbanned', { username, by: moderator });
+
+      const notification = await this.notificationService.createUnbannedNotification(
         username,
         room,
         moderator
       );
+      const targetSocketIds = await this.chatService.getUserSocketIds(username);
+      const notificationPayload = typeof notification.toObject === 'function'
+        ? notification.toObject()
+        : notification;
+      for (const socketId of targetSocketIds) {
+        this.server.to(socketId).emit('notificationCreated', notificationPayload);
+      }
 
-      this.server.to(room).emit('userUnbanned', { username, by: moderator });
       client.emit('unbanSuccess', { username, room });
     } catch (error) {
       SecurityLogger.logError(error, { event: 'unbanUser', user: client.data.user?.username });
@@ -529,8 +545,16 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         return;
       }
       if (!await this.authorizeRoomAccess(client, room.name)) {
-        client.emit('error', { status: 403, message: 'You must be an active room member.' });
-        return;
+        const actorWeight = await this.chatService.getUserHierarchyWeight(moderator, room.name);
+        const targetWeight = await this.chatService.getUserHierarchyWeight(data.username, room.name);
+        const actorIsBanned = await this.chatService.isUserBanned(room.name, moderator);
+        const actorIsPlatformBanned = await this.chatService.isPlatformBanned(moderator);
+        const actorIsGlobalStaff = this.chatService.isOwner(moderator) || await this.chatService.isGlobalModOrAdmin(moderator);
+        const actorIsRoomMember = room.members?.includes(moderator) || room.createdBy === moderator;
+        if (!room.isActive || actorWeight <= 0 || actorWeight <= targetWeight || actorIsBanned || actorIsPlatformBanned || (!actorIsGlobalStaff && !actorIsRoomMember)) {
+          client.emit('error', { status: 403, message: 'You are not authorized to moderate this room.' });
+          return;
+        }
       }
 
       const isPlatformOwner = this.chatService.isOwner(moderator);
@@ -608,6 +632,7 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
 
         // Set globalRole: 'admin'
         await this.chatService.updateUserProfile(data.username, { globalRole: 'admin' });
+        await this.chatService.logModerationAction('promote_admin', moderator, data.username, 'PLATFORM', undefined, undefined, 'platform');
 
         await this.notificationService.createPromotedNotification(
           data.username,
@@ -635,6 +660,7 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         }
 
         await this.chatService.updateUserProfile(data.username, { globalRole: 'user' });
+        await this.chatService.logModerationAction('demote_admin', moderator, data.username, 'PLATFORM', undefined, undefined, 'platform');
 
         await this.notificationService.createPromotedNotification(
           data.username,
@@ -660,6 +686,7 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
           client.emit('error', { message: 'User must be a room member before promotion.' });
           return;
         }
+        await this.chatService.logModerationAction('promote_moderator', moderator, data.username, room.name);
 
         await this.notificationService.createPromotedNotification(
           data.username,
@@ -681,6 +708,7 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
       if (data.role === 'member') {
         // handle removal of moderator role in room (if exists)
         await this.chatService.promoteUser(room.name, data.username, 'member');
+        await this.chatService.logModerationAction('demote_moderator', moderator, data.username, room.name);
 
         await this.notificationService.createPromotedNotification(
           data.username,

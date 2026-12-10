@@ -13,6 +13,7 @@ redis.createClient = () => ({
   connect() { return Promise.resolve(); },
 });
 const { ChatGatewayMessageHandlers } = require('../src/chat/gateway/chat.gateway-messages');
+const { ChatGatewayRoomHandlers } = require('../src/chat/gateway/chat.gateway-rooms');
 redis.createClient = createRedisClient;
 const { ChatService } = require('../src/chat/chat.service');
 const { ReportService } = require('../src/report/report.service');
@@ -52,6 +53,44 @@ test('muted users are rejected by the Socket.IO message handler', async () => {
   ), true);
 });
 
+test('room deletion follows creator, global moderator, admin, and owner permissions', async () => {
+  const cases = [
+    { username: 'creator', createdBy: 'creator', role: 'user', allowed: true },
+    { username: 'regular-user', createdBy: 'someone-else', role: 'user', allowed: false },
+    { username: 'global-moderator', createdBy: 'someone-else', role: 'global_mod', allowed: true },
+    { username: 'admin', createdBy: 'someone-else', role: 'admin', allowed: true },
+    { username: 'owner', createdBy: 'someone-else', role: 'owner', allowed: true },
+  ];
+
+  for (const scenario of cases) {
+    const gateway = Object.create(ChatGatewayRoomHandlers.prototype);
+    let deleted = false;
+    const events = [];
+    gateway.chatService = {
+      getRoomById: async () => ({ _id: 'room-id', name: 'project-room', createdBy: scenario.createdBy, members: [] }),
+      isOwner: username => username === 'owner',
+      isGlobalModOrAdmin: async username => ['global-moderator', 'admin'].includes(username),
+      deleteRoom: async () => { deleted = true; },
+      getAllPublicRooms: async () => [],
+      getUserSocketIds: async () => [],
+      getUserRoomCount: async () => ({ created: 0, limit: 3 }),
+    };
+    gateway.server = {
+      to: () => ({ emit: (event, payload) => events.push({ event, payload }) }),
+      emit: (event, payload) => events.push({ event, payload }),
+    };
+    const client = {
+      data: { user: { username: scenario.username } },
+      emit: (event, payload) => events.push({ event, payload }),
+    };
+
+    await gateway.handleDeleteRoom({ roomId: 'room-id' }, client);
+
+    assert.equal(deleted, scenario.allowed, `${scenario.role} deletion permission`);
+    assert.equal(events.some(event => event.event === 'error'), !scenario.allowed);
+  }
+});
+
 test('normal users receive HTTP 403 when accessing the report dashboard', async () => {
   const service = Object.create(ReportService.prototype);
   service.userModel = {
@@ -88,6 +127,7 @@ test('banned users view returns only active platform bans and their latest ban r
   const banLogs = [{ targetUser: 'banned-user', moderator: 'room-mod', reason: 'Repeated spam', createdAt: new Date('2026-10-01T00:00:00Z') }];
   let userFilter;
   let logFilter;
+  let roomBanFilter;
   service.userModel = {
     findOne: async () => ({ globalRole: 'user' }),
     find: filter => {
@@ -112,14 +152,24 @@ test('banned users view returns only active platform bans and their latest ban r
       };
     },
   };
-  service.chatService = { getUserHierarchyWeight: async () => 20 };
+  service.roomBanModel = {
+    find: filter => {
+      roomBanFilter = filter;
+      return { sort() { return this; }, lean: async () => [] };
+    },
+    countDocuments: async () => 0,
+  };
+  service.chatService = { getUserHierarchyWeight: async () => 20, isOwner: () => false };
 
   const result = await service.listBannedUsers('room-mod', 0, 'banned', 'lobby');
 
   assert.equal(userFilter.isPlatformBanned, true);
   assert.equal(userFilter.$or[0].username.$regex, 'banned');
   assert.deepEqual(logFilter.action.$in, ['platform_ban', 'platform_banned']);
+  assert.equal(roomBanFilter.roomName, 'lobby');
+  assert.equal(roomBanFilter.isActive, true);
   assert.equal(result.total, 1);
+  assert.equal(result.users[0].recordKind, 'platform');
   assert.equal(result.users[0].ban.reason, 'Repeated spam');
 });
 
@@ -178,7 +228,10 @@ test('only one moderator can resolve a report at a time', async () => {
     emitNotificationToUser: async () => undefined,
     disconnectUserSockets: async () => undefined,
   };
-  service.chatService = { getUserHierarchyWeight: async () => 80 };
+  service.chatService = {
+    getUserHierarchyWeight: async () => 80,
+    getModerationActorRole: async () => 'admin',
+  };
 
   const outcomes = await Promise.allSettled([
     service.resolveReport('moderator-a', reportId.toString(), 'warn'),

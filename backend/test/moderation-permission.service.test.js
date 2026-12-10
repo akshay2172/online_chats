@@ -89,6 +89,39 @@ test('room moderators can mute regular users', async () => {
   assert.equal(result.allowed, true);
 });
 
+test('room owners can ban a member who is offline', async () => {
+  const { service } = createPermissionService({
+    chatService: { getUsersInRoom: async () => [{ name: 'roomOwner' }] },
+  });
+  const result = await service.canBan('roomOwner', 'target', room);
+  assert.equal(result.allowed, true);
+});
+
+test('room moderators can mute a member who is offline', async () => {
+  const { service } = createPermissionService({
+    chatService: { getUsersInRoom: async () => [{ name: 'roomMod' }] },
+  });
+  const result = await service.canMute('roomMod', 'target', room);
+  assert.equal(result.allowed, true);
+});
+
+test('room owners can promote a verified member who is offline', async () => {
+  const { service } = createPermissionService({
+    chatService: { getUsersInRoom: async () => [{ name: 'roomOwner' }] },
+  });
+  const result = await service.canPromote('roomOwner', 'target', room);
+  assert.equal(result.allowed, true);
+});
+
+test('offline users cannot be kicked from a room', async () => {
+  const { service } = createPermissionService({
+    chatService: { getUsersInRoom: async () => [{ name: 'roomMod' }] },
+  });
+  const result = await service.canKick('roomMod', 'target', room);
+  assert.equal(result.allowed, false);
+  assert.equal(result.code, 'target_not_eligible');
+});
+
 test('room moderators cannot reverse a room owner ban', async () => {
   const { service } = createPermissionService({
     chatService: {

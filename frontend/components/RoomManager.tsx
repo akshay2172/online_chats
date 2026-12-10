@@ -164,9 +164,15 @@ export default function RoomManager({
     room.description?.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
+  // Keep ownership, membership, and discoverability as separate categories:
+  // a public room the user already joined belongs in Joined Rooms, not twice.
   const myRooms = filteredRooms.filter(r => currentUser && r.owner === currentUser);
-  const publicRooms = filteredRooms.filter(r => r.type === 'public' && r.owner !== currentUser);
-  const privateRooms = filteredRooms.filter(r => r.type === 'private' && r.owner !== currentUser && r.members?.includes(currentUser || ''));
+  const joinedRooms = filteredRooms.filter(
+    r => currentUser && r.owner !== currentUser && r.members?.includes(currentUser),
+  );
+  const publicRooms = filteredRooms.filter(
+    r => r.type === 'public' && r.owner !== currentUser && !r.members?.includes(currentUser || ''),
+  );
 
   const getRoomTypeIcon = (type: string) => {
     switch (type) {
@@ -338,10 +344,6 @@ export default function RoomManager({
 
   const renderRoomSection = (title: string, roomList: Room[], showJoin = false) => {
     if (roomList.length === 0) return null;
-    const displayRooms = showJoin
-      ? roomList.filter(r => !r.members?.includes(currentUser || ''))
-      : roomList;
-    if (displayRooms.length === 0) return null;
 
     return (
       <div>
@@ -349,10 +351,10 @@ export default function RoomManager({
           className="text-xs font-semibold uppercase tracking-wider mb-2"
           style={{ color: 'var(--text-muted)' }}
         >
-          {t(title)} — {displayRooms.length}
+          {t(title)} — {roomList.length}
         </h4>
         <div className="space-y-2">
-          {displayRooms.map(room => renderRoomCard(room, showJoin))}
+          {roomList.map(room => renderRoomCard(room, showJoin))}
         </div>
       </div>
     );
@@ -421,8 +423,8 @@ export default function RoomManager({
       {/* Room List */}
       <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-4">
         {renderRoomSection('My Rooms', myRooms)}
+        {renderRoomSection('Joined Rooms', joinedRooms)}
         {renderRoomSection('Public Rooms', publicRooms, true)}
-        {renderRoomSection('Private Rooms', privateRooms, true)}
 
         {filteredRooms.length === 0 && (
           <div className="text-center text-gray-500 dark:text-gray-400 py-8">

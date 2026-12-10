@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test test/moderation-permission.service.test.js test/moderation-flow.test.js test/my-complaints.test.js",
+    "test": "node --test test/moderation-permission.service.test.js test/moderation-flow.test.js test/my-complaints.test.js test/moderation-logs.test.js",
     "start": "nest start",
     "start:dev": "nest start --watch"
   },

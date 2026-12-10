@@ -96,6 +96,10 @@ export class ChatGateway extends ChatGatewaySocialHandlers implements OnModuleDe
     }
   }
 
+  async emitRoomEvent(roomName: string, event: string, payload: unknown): Promise<void> {
+    this.server?.to(roomName).emit(event, payload);
+  }
+
   onModuleDestroy(): void {
     clearInterval(this.muteExpiryInterval);
   }

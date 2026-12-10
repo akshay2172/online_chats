@@ -1097,8 +1097,10 @@ export class ChatService {
     roomName?: string,
     reason?: string,
     relatedRecordId?: string,
+    scope?: 'room' | 'platform' | 'report',
   ) {
     try {
+      const resolvedScope = scope || (roomName === 'PLATFORM' ? 'platform' : roomName ? 'room' : 'report');
       await this.moderationLogModel.create({
         action,
         moderator,
@@ -1106,6 +1108,8 @@ export class ChatService {
         roomName,
         reason,
         relatedRecordId,
+        actorRole: await this.getModerationActorRole(moderator, roomName === 'PLATFORM' ? undefined : roomName),
+        scope: resolvedScope,
       });
     } catch (error) {
       SecurityLogger.logError(error, {
@@ -1117,6 +1121,19 @@ export class ChatService {
       });
       throw error;
     }
+  }
+
+  async getModerationActorRole(username: string, roomName?: string): Promise<string> {
+    if (this.isOwner(username)) return 'owner';
+    const user = await this.userModel.findOne({ username }).select('globalRole').lean();
+    if (user?.globalRole === 'admin') return 'admin';
+    if (user?.globalRole === 'global_mod') return 'global_mod';
+    if (roomName) {
+      const room = await this.roomModel.findOne({ name: roomName }).select('createdBy moderators').lean();
+      if (room?.createdBy === username) return 'room_owner';
+      if (room?.moderators?.includes(username)) return 'moderator';
+    }
+    return 'member';
   }
 
   // --- 🗑️ AUTO-DELETE INACTIVE ROOMS ---

@@ -133,6 +133,13 @@ export class ModerationPermissionService {
     if (!room.members?.includes(target)) {
       return this.deny('User must be a room member before promotion.', 'target_not_eligible');
     }
+    const [actorWeight, targetWeight] = await Promise.all([
+      this.chatService.getUserHierarchyWeight(actor, room.name),
+      this.chatService.getUserHierarchyWeight(target, room.name),
+    ]);
+    if (actorWeight <= targetWeight) {
+      return this.deny('Hierarchy violation: You cannot change the role of someone at or above your level.', 'hierarchy_violation');
+    }
     if (!targetUser.isVerified) {
       return this.deny(
         'Only users with verified emails can be promoted to moderator or admin.',

@@ -126,6 +126,41 @@ export class ReportController {
     return this.reportService.liftSuspension(req.user.username, username, body?.note, roomName);
   }
 
+  @Get('moderation-logs')
+  listModerationLogs(
+    @Req() req: any,
+    @Query('page') page?: string,
+    @Query('search') search?: string,
+    @Query('room') roomName?: string,
+  ) {
+    return this.reportService.listModerationLogs(
+      req.user.username,
+      page === undefined ? 0 : Number(page),
+      search,
+      roomName,
+    );
+  }
+
+  @Patch('moderation-logs/:id/hide')
+  hideModerationLog(@Req() req: any, @Param('id') id: string, @Query('room') roomName?: string) {
+    return this.reportService.hideModerationLog(req.user.username, id, roomName);
+  }
+
+  @Patch('room-bans/:roomName/:username/unban')
+  unbanRoomUser(@Req() req: any, @Param('roomName') roomName: string, @Param('username') username: string) {
+    return this.reportService.unbanRoomUser(req.user.username, roomName, username);
+  }
+
+  @Patch(':id/previous-reports/:previousId/hide')
+  hidePreviousReport(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Param('previousId') previousId: string,
+    @Query('room') roomName?: string,
+  ) {
+    return this.reportService.hidePreviousReport(req.user.username, id, previousId, roomName);
+  }
+
   @Get(':id')
   getReport(@Req() req: any, @Param('id') id: string, @Query('room') roomName?: string) {
     return this.reportService.getReportDetail(req.user.username, id, roomName);

@@ -1411,7 +1411,7 @@ export default function Room() {
                     bans: roomBans,
                     mutes: roomMutes,
                     onKickUser: (username) => socket.emit('kickUser', { room: id, username }),
-                    onBanUser: (username) => socket.emit('banUser', { room: id, username }),
+                    onBanUser: (username, room, reason, duration) => socket.emit('banUser', { room, username, reason, duration }),
                     onUnbanUser: (username) => socket.emit('unbanUser', { room: id, username }),
                     onPlatformBanUser: (username) => socket.emit('platformBan', { username }),
                     onMuteUser: (username, duration, reason) => socket.emit('muteUser', {
