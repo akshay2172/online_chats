@@ -1,7 +1,8 @@
 // frontend/components/UserList.tsx - ENHANCED WITH THEME & RESPONSIVENESS
 import React, { useState } from 'react';
-import { Users, X, ChevronLeft, MessageCircle, Shield, Crown, UserCheck } from 'lucide-react';
+import { Users, X, ChevronLeft, MessageCircle, Shield, Crown, UserCheck, ShieldCheck } from 'lucide-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
+import { getUserRoleBadges } from '../utils/roleLabels';
 
 interface User {
   name: string;
@@ -11,7 +12,7 @@ interface User {
   isActive?: boolean;
   avatar?: string;
   status?: 'online' | 'away' | 'busy' | 'offline';
-  role?: 'owner' | 'admin' | 'moderator' | 'member';
+  role?: 'owner' | 'moderator' | 'member';
   globalRole?: string;
   bio?: string;
 }
@@ -105,41 +106,6 @@ const getStatusColor = (status?: string) => {
   }
 };
 
-const getRoleIcon = (role?: string) => {
-  switch (role) {
-    case 'owner':
-      return <Crown className="w-3 h-3 text-yellow-500" />;
-    case 'admin':
-      return <Shield className="w-3 h-3 text-red-500" />;
-    case 'moderator':
-      return <UserCheck className="w-3 h-3 text-blue-500" />;
-    default:
-      return null;
-  }
-};
-
-// The room creator has the room role 'owner'. Only the platform developer is Owner,
-// so a room creator shows as Admin.
-const getDisplayRole = (user: { role?: string; globalRole?: string }) => {
-  if (user.globalRole === 'owner') return 'owner';
-  if (user.globalRole === 'admin' || user.role === 'owner' || user.role === 'admin') return 'admin';
-  if (user.globalRole === 'global_mod' || user.role === 'moderator') return 'moderator';
-  return 'member';
-};
-
-const getRoleLabel = (role?: string) => {
-  switch (role) {
-    case 'owner':
-      return 'Owner';
-    case 'admin':
-      return 'Admin';
-    case 'moderator':
-      return 'Mod';
-    default:
-      return '';
-  }
-};
-
 const UserList: React.FC<Props> = ({
   users,
   currentUser,
@@ -157,6 +123,20 @@ const UserList: React.FC<Props> = ({
   // Use controlled or uncontrolled state
   const isOpen = controlledIsOpen !== undefined ? controlledIsOpen : internalIsOpen;
   const handleToggle = onToggle || (() => setInternalIsOpen(!internalIsOpen));
+  const roleSymbols: Record<string, { Icon: typeof Shield; color: string }> = {
+    'platform-owner': { Icon: Crown, color: '#d97706' },
+    'global-admin': { Icon: Shield, color: '#dc2626' },
+    'global-moderator': { Icon: ShieldCheck, color: '#9333ea' },
+    'room-admin': { Icon: Crown, color: '#2563eb' },
+    'room-moderator': { Icon: UserCheck, color: '#0891b2' },
+  };
+  const renderRoleBadges = (user: User) => getUserRoleBadges(user.globalRole, user.role).map(badge => (
+    roleSymbols[badge.key] ? (
+      <span key={badge.key} title={t(badge.label)} aria-label={t(badge.label)} className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
+        {React.createElement(roleSymbols[badge.key].Icon, { className: 'h-3.5 w-3.5', style: { color: roleSymbols[badge.key].color } })}
+      </span>
+    ) : null
+  ));
 
   const onlineUsers = users.filter(u => u.status === 'online' || u.isActive);
   const awayUsers = users.filter(u => u.status === 'away');
@@ -216,7 +196,7 @@ const UserList: React.FC<Props> = ({
               >
                 {user.displayName || user.name || 'Unknown'}
               </span>
-              {getRoleIcon(getDisplayRole(user))}
+              <span className="flex flex-wrap items-center gap-1">{renderRoleBadges(user)}</span>
               {user.name === currentUser && (
                 <span
                   className="text-xs px-2 py-0.5 rounded-full"
@@ -467,17 +447,7 @@ const UserList: React.FC<Props> = ({
                     >
                       t(selectedUser.status || 'offline')
                     </span>
-                    {getDisplayRole(selectedUser) !== 'member' && (
-                      <span
-                        className="text-xs px-2 py-0.5 rounded-full"
-                        style={{
-                          backgroundColor: 'var(--accent-color)',
-                          color: 'white'
-                        }}
-                      >
-                        {getRoleLabel(getDisplayRole(selectedUser))}
-                      </span>
-                    )}
+                    <span className="flex flex-wrap items-center gap-1">{renderRoleBadges(selectedUser)}</span>
                   </div>
                 </div>
               </div>

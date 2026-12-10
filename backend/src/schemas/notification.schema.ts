@@ -61,7 +61,7 @@ export class Notification {
     reason?: string;
 
     // For promotions
-    newRole?: 'admin' | 'moderator' | 'member' | 'admin_removed';
+    newRole?: 'admin' | 'global_mod' | 'moderator' | 'member' | 'admin_removed' | 'global_mod_removed';
     promotedBy?: string;
 
     // For mutes

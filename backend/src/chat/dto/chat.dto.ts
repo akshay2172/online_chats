@@ -72,7 +72,11 @@ export class MuteUserDto extends RoomDto {
   @IsString() @IsNotEmpty() @MaxLength(1000) reason: string;
 }
 export class BanUserDto extends ModerationDto {}
-export class PromoteUserDto extends RoomDto { @IsString() @MaxLength(50) @Matches(USER) username: string; @IsEnum(['admin','moderator','member']) role: 'admin'|'moderator'|'member'; }
+export class PromoteUserDto extends RoomDto { @IsString() @MaxLength(50) @Matches(USER) username: string; @IsEnum(['moderator','member']) role: 'moderator'|'member'; }
+export class SetGlobalRoleDto {
+  @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) username: string;
+  @IsEnum(['user', 'global_mod', 'admin']) globalRole: 'user' | 'global_mod' | 'admin';
+}
 export class StartDmDto { @IsString() @MaxLength(50) @Matches(USER) targetUsername: string; }
 export class SendDmMessageDto extends ConversationDto { @IsString() @IsNotEmpty() @MaxLength(10000) message: string; @IsString() @MaxLength(50) @Matches(USER) receiver: string; @IsOptional() @IsString() @MaxLength(30) messageType?: string; @IsOptional() @ValidateNested() @Type(() => FileDataDto) fileData?: FileDataDto; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; }
 export class LoadDmMessagesDto extends ConversationDto { @IsOptional() @IsInt() @Min(0) @Max(100000) skip?: number; }

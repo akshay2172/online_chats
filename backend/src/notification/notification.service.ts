@@ -234,14 +234,20 @@ export class NotificationService {
         recipientUsername: string,
         promotedBy: string,
         room: string,
-        newRole: 'admin' | 'moderator' | 'member' | 'admin_removed'
+        newRole: 'admin' | 'global_mod' | 'moderator' | 'member' | 'admin_removed' | 'global_mod_removed'
     ): Promise<NotificationDocument> {
         let title = 'You were promoted';
         let message = `You were promoted to ${newRole} in ${room} by ${promotedBy}`;
-        
+
         if (newRole === 'admin_removed') {
             title = 'Admin Status Removed';
             message = `Your global admin status was removed by ${promotedBy}`;
+        } else if (newRole === 'global_mod_removed') {
+            title = 'Global Moderator Status Removed';
+            message = `Your global moderator status was removed by ${promotedBy}`;
+        } else if (newRole === 'admin' || newRole === 'global_mod') {
+            title = newRole === 'admin' ? 'Global Admin Role Granted' : 'Global Moderator Role Granted';
+            message = `You were granted the ${newRole === 'admin' ? 'Global Admin' : 'Global Moderator'} role by ${promotedBy}`;
         } else if (newRole === 'member') {
             title = 'Role Changed';
             message = `Your role in ${room} was changed to member by ${promotedBy}`;
@@ -253,7 +259,7 @@ export class NotificationService {
             title,
             message,
             data: { room, promotedBy, newRole },
-            actionUrl: `/room/${room}`,
+            actionUrl: room === 'PLATFORM' ? undefined : `/room/${room}`,
             expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         });
     }

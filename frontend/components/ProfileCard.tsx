@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import socket, { handleAuthExpiry } from '../utils/socket';
 import { useLanguageRegion } from '../pages/_app';
+import { getUserRoleBadges } from '../utils/roleLabels';
 
 type ProfileReportReason =
     | 'impersonation'
@@ -40,7 +41,8 @@ export interface RoomModerationContext {
     onPlatformBanUser?: (username: string) => void;
     onMuteUser?: (username: string, durationMinutes: number, reason: string) => void;
     onUnmuteUser?: (username: string) => void;
-    onPromoteUser?: (username: string, role: 'admin' | 'moderator' | 'member') => void;
+    onPromoteUser?: (username: string, role: 'moderator' | 'member') => void;
+    onSetGlobalRole?: (username: string, role: 'user' | 'global_mod' | 'admin') => Promise<void>;
 }
 
 interface ProfileCardProps {
@@ -91,7 +93,7 @@ export default function ProfileCard({
     const { formatDate: formatLocalizedDate, t } = useLanguageRegion();
     const [profile, setProfile] = useState<ProfileData | null>(null);
     const [loading, setLoading] = useState(true);
-    const [targetRoomContext, setTargetRoomContext] = useState<{ globalRole?: string; verified?: boolean; canPromoteAdmin?: boolean; rooms: Array<{ name: string; targetRole: string; canPromote: boolean }> } | null>(null);
+    const [targetRoomContext, setTargetRoomContext] = useState<{ globalRole?: string; verified?: boolean; canManageGlobalRoles?: boolean; rooms: Array<{ name: string; targetRole: string; canPromote: boolean }> } | null>(null);
     const [targetRoomsLoading, setTargetRoomsLoading] = useState(false);
 
     // Edit states
@@ -105,6 +107,7 @@ export default function ProfileCard({
     const [isUploadingCover, setIsUploadingCover] = useState(false);
     const [previewCover, setPreviewCover] = useState<string | null>(null);
     const [showOptionsPopup, setShowOptionsPopup] = useState(false);
+    const [globalRoleActionError, setGlobalRoleActionError] = useState('');
     const [profileBlocked, setProfileBlocked] = useState(false);
     const [isFollowing, setIsFollowing] = useState(false);
     const [followersCount, setFollowersCount] = useState(0);
@@ -404,7 +407,7 @@ export default function ProfileCard({
     // The room user list marks the platform owner as 'owner'. The profile API returns the
     // stored DB role, so prefer the room list value; otherwise the owner looks like a member.
     const currentRoomTarget = targetRoomContext?.rooms.find(room => room.name === roomModeration?.roomName);
-    const targetGlobalRole = roomUser?.globalRole || targetRoomContext?.globalRole || displayProfile.globalRole || moderationTarget?.globalRole;
+    const targetGlobalRole = targetRoomContext?.globalRole || roomUser?.globalRole || displayProfile.globalRole || moderationTarget?.globalRole;
     const targetRoomRole = currentRoomTarget?.targetRole || moderationTarget?.role || roomUser?.role;
     const targetWeight = getHierarchyWeight(targetRoomRole, targetGlobalRole);
     const canModerateTarget = !!roomModeration
@@ -426,23 +429,25 @@ export default function ProfileCard({
     // The live room user list is only presence data and must not gate offline promotions.
     const canPromoteTarget = !!currentRoomTarget?.canPromote && !!targetRoomContext?.verified;
 
-    const roleBadge: Record<string, { label: string; color: string }> = {
-        owner: { label: t('Owner'), color: '#f59e0b' },
-        admin: { label: t('Admin'), color: '#ef4444' },
-        global_mod: { label: t('Moderator'), color: '#a855f7' },
-        user: { label: t('Member'), color: '#3b82f6' },
+    const roleBadges = getUserRoleBadges(targetGlobalRole, targetRoomRole);
+    const roleBadgeColors: Record<string, string> = {
+        'platform-owner': '#f59e0b',
+        'global-admin': '#ef4444',
+        'global-moderator': '#a855f7',
+        'room-admin': '#2563eb',
+        'room-moderator': '#0891b2',
+        member: '#64748b',
     };
-    // The room creator has the room role 'owner'. The Owner title belongs to the platform
-    // developer only, so a room creator shows as Admin.
-    const roomRole = targetRoomRole;
-    const displayRole = targetGlobalRole === 'owner'
-        ? 'owner'
-        : targetGlobalRole === 'admin' || roomRole === 'owner'
-            ? 'admin'
-            : targetGlobalRole === 'global_mod' || roomRole === 'moderator'
-                ? 'global_mod'
-                : 'user';
-    const badge = roleBadge[displayRole] || { label: displayRole, color: '#6b7280' };
+    const applyGlobalRole = async (globalRole: 'user' | 'global_mod' | 'admin') => {
+        if (!roomModeration?.onSetGlobalRole) return;
+        setGlobalRoleActionError('');
+        try {
+            await roomModeration.onSetGlobalRole(displayProfile.username, globalRole);
+            setTargetRoomContext(previous => previous ? { ...previous, globalRole } : previous);
+        } catch (error) {
+            setGlobalRoleActionError(error instanceof Error ? error.message : t('Failed to update the global role.'));
+        }
+    };
 
     const genderLabel: Record<string, string> = { male: `♂ ${t('Male')}`, female: `♀ ${t('Female')}`, other: `⚧ ${t('Other')}` };
     const gDisplay = genderLabel[displayProfile.gender || 'other'] || displayProfile.gender || t('Not specified');
@@ -687,9 +692,12 @@ export default function ProfileCard({
                     <Activity className="w-3 h-3" />
                     <span className="capitalize">{displayProfile.status}</span>
                 </div>
-                <div className="flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold" style={{ backgroundColor: badge.color + '18', color: badge.color }}>
-                    <Shield className="w-3 h-3" />
-                    {badge.label}
+                <div className="flex flex-wrap items-center gap-1">
+                    {roleBadges.map(role => (
+                        <span key={role.key} className="rounded-full px-2.5 py-1 text-xs font-semibold text-white" style={{ backgroundColor: roleBadgeColors[role.key] }}>
+                            {t(role.label)}
+                        </span>
+                    ))}
                 </div>
 
                 {/* 3-dots Menu for Other Users */}
@@ -760,9 +768,29 @@ export default function ProfileCard({
                                         {t('Report Profile')}
                                     </button>
                                 )}
-                                {roomModeration && (canModerateTarget || !!targetRoomContext?.rooms.length) && (
+                                {roomModeration && (canModerateTarget || !!targetRoomContext?.rooms.length || !!targetRoomContext?.canManageGlobalRoles) && (
                                     <>
                                         <div className="my-1 border-t" style={{ borderColor: 'var(--border-color)' }} />
+                                        {targetRoomContext?.canManageGlobalRoles && targetGlobalRole !== 'owner' && roomModeration.onSetGlobalRole && (
+                                            <>
+                                                {globalRoleActionError && <p role="alert" className="px-4 py-1 text-xs text-red-500">{globalRoleActionError}</p>}
+                                                {targetGlobalRole !== 'admin' && (
+                                                    <button type="button" onClick={() => void applyGlobalRole('admin')} className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-red-600">
+                                                        <Shield className="w-4 h-4" />{t('Set Global Admin')}
+                                                    </button>
+                                                )}
+                                                {targetGlobalRole !== 'global_mod' && (
+                                                    <button type="button" onClick={() => void applyGlobalRole('global_mod')} className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-purple-600">
+                                                        <Shield className="w-4 h-4" />{t('Set Global Moderator')}
+                                                    </button>
+                                                )}
+                                                {(targetGlobalRole === 'admin' || targetGlobalRole === 'global_mod') && (
+                                                    <button type="button" onClick={() => void applyGlobalRole('user')} className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2" style={{ color: 'var(--text-secondary)' }}>
+                                                        <UserX className="w-4 h-4" />{t('Remove Global Role')}
+                                                    </button>
+                                                )}
+                                            </>
+                                        )}
                                         {canModerateTarget && moderationTarget && (
                                             <button
                                                 onClick={() => {
@@ -810,30 +838,6 @@ export default function ProfileCard({
                                         )}
                                         {canPromoteTarget && roomModeration.onPromoteUser && (
                                             <>
-                                                {targetGlobalRole === 'admin' && targetRoomContext?.canPromoteAdmin && (
-                                                    <button
-                                                        onClick={() => {
-                                                            setShowOptionsPopup(false);
-                                                            roomModeration.onPromoteUser?.(displayProfile.username, 'member');
-                                                        }}
-                                                        className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-red-700"
-                                                    >
-                                                        <Shield className="w-4 h-4" />
-                                                        {t('Remove Admin')}
-                                                    </button>
-                                                )}
-                                                {targetGlobalRole !== 'admin' && targetRoomContext?.canPromoteAdmin && (
-                                                    <button
-                                                        onClick={() => {
-                                                            setShowOptionsPopup(false);
-                                                            roomModeration.onPromoteUser?.(displayProfile.username, 'admin');
-                                                        }}
-                                                        className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-purple-600"
-                                                    >
-                                                        <Shield className="w-4 h-4" />
-                                                        {t('Promote to Admin')}
-                                                    </button>
-                                                )}
                                                 {targetRoomRole !== 'moderator' && targetRoomRole !== 'owner' && (
                                                     <button
                                                         onClick={() => {
@@ -1112,7 +1116,7 @@ export default function ProfileCard({
                     <div className="space-y-0.5">
                         <InfoRow icon={<User className="w-4 h-4" />} label={t('Username')} value={`@${displayProfile.username}`} />
                         <InfoRow icon={<UserCheck className="w-4 h-4" />} label={t('Display Name')} value={displayProfile.displayName} />
-                        <InfoRow icon={<Shield className="w-4 h-4" />} label={t('Role')} value={badge.label} />
+                        <InfoRow icon={<Shield className="w-4 h-4" />} label={t('Role')} value={roleBadges.map(role => t(role.label)).join(' • ')} />
                         <InfoRow icon={<Cake className="w-4 h-4" />} label={t('Age')} value={displayProfile.age ? `${displayProfile.age} ${t('years')}` : t('Not set')} />
                         <InfoRow icon={<Globe className="w-4 h-4" />} label={t('Gender')} value={gDisplay} />
                         <InfoRow icon={<MapPin className="w-4 h-4" />} label={t('Country')} value={displayProfile.country || t('Not set')} />
@@ -1134,7 +1138,7 @@ export default function ProfileCard({
                         {!selectedBanRoom ? <>
                             <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>{t('Select a room where this user is currently a member.')}</p>
                             <div className="mt-4 max-h-56 space-y-2 overflow-y-auto rounded-lg border p-2" style={{ borderColor: 'var(--border-color)' }}>
-                                {targetRoomContext?.rooms.length ? targetRoomContext.rooms.map(room => <button key={room.name} onClick={() => setSelectedBanRoom(room.name)} className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left hover-bg-secondary" style={{ color: 'var(--text-primary)' }}><span className="font-medium">{room.name}</span><span className="rounded-full bg-emerald-500/10 px-2 py-1 text-xs font-semibold text-emerald-600">{room.targetRole === 'owner' ? t('Owner') : room.targetRole === 'moderator' ? t('Moderator') : t('Member')}</span></button>) : <p className="p-3 text-sm" style={{ color: 'var(--text-muted)' }}>{targetRoomsLoading ? t('Loading rooms…') : t('No rooms available for moderation.')}</p>}
+                                {targetRoomContext?.rooms.length ? targetRoomContext.rooms.map(room => <button key={room.name} onClick={() => setSelectedBanRoom(room.name)} className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left hover-bg-secondary" style={{ color: 'var(--text-primary)' }}><span className="font-medium">{room.name}</span><span className="rounded-full bg-emerald-500/10 px-2 py-1 text-xs font-semibold text-emerald-600">{room.targetRole === 'owner' ? t('Room Admin') : room.targetRole === 'moderator' ? t('Room Moderator') : t('Member')}</span></button>) : <p className="p-3 text-sm" style={{ color: 'var(--text-muted)' }}>{targetRoomsLoading ? t('Loading rooms…') : t('No rooms available for moderation.')}</p>}
                             </div>
                         </> : <>
                             <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>{t('Selected room')}: <strong style={{ color: 'var(--text-primary)' }}>{selectedBanRoom}</strong></p>

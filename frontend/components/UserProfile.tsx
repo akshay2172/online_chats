@@ -11,12 +11,10 @@ import {
   Loader2,
   Upload,
   Globe,
-  Shield,
-  Crown,
-  UserCheck,
   Calendar
 } from 'lucide-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
+import { getUserRoleBadges } from '../utils/roleLabels';
 
 interface User {
   username: string;
@@ -26,7 +24,7 @@ interface User {
   bio?: string;
   country?: string;
   status?: 'online' | 'away' | 'busy' | 'offline';
-  role?: 'owner' | 'admin' | 'moderator' | 'member';
+  role?: 'owner' | 'moderator' | 'member';
   globalRole?: string;
   gender?: 'male' | 'female' | 'other';
   createdAt?: string;
@@ -69,41 +67,6 @@ const getStatusLabel = (status?: string) => {
   }
 };
 
-const getRoleIcon = (role?: string) => {
-  switch (role) {
-    case 'owner':
-      return <Crown className="w-5 h-5 text-yellow-500" />;
-    case 'admin':
-      return <Shield className="w-5 h-5 text-red-500" />;
-    case 'moderator':
-      return <UserCheck className="w-5 h-5 text-blue-500" />;
-    default:
-      return <UserIcon className="w-5 h-5 text-gray-400" />;
-  }
-};
-
-// The room creator has the room role 'owner'. Only the platform developer is Owner,
-// so a room creator shows as Admin.
-const getDisplayRole = (user: { role?: string; globalRole?: string }) => {
-  if (user.globalRole === 'owner') return 'owner';
-  if (user.globalRole === 'admin' || user.role === 'owner' || user.role === 'admin') return 'admin';
-  if (user.globalRole === 'global_mod' || user.role === 'moderator') return 'moderator';
-  return 'member';
-};
-
-const getRoleLabel = (role?: string) => {
-  switch (role) {
-    case 'owner':
-      return 'Owner';
-    case 'admin':
-      return 'Admin';
-    case 'moderator':
-      return 'Moderator';
-    default:
-      return 'Member';
-  }
-};
-
 const getCountryFlag = (countryName?: string): string => {
   const countryMap: Record<string, string> = {
     'usa': '🇺🇸', 'us': '🇺🇸', 'united states': '🇺🇸',
@@ -132,6 +95,14 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { darkMode } = useDarkMode();
   const { formatDate: formatLocalizedDate, t } = useLanguageRegion();
+  const roleColors: Record<string, string> = {
+    'platform-owner': 'bg-amber-500/15 text-amber-600',
+    'global-admin': 'bg-red-500/15 text-red-600',
+    'global-moderator': 'bg-purple-500/15 text-purple-600',
+    'room-admin': 'bg-blue-500/15 text-blue-600',
+    'room-moderator': 'bg-cyan-500/15 text-cyan-700',
+    member: 'bg-slate-500/15 text-slate-600',
+  };
 
   const handleSave = () => {
     onUpdate?.({ bio, status, displayName, age: age !== '' ? Number(age) : undefined } as any);
@@ -266,18 +237,15 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
               >
                 {user.username}
               </h2>
-              {getRoleIcon(getDisplayRole(user))}
             </div>
             <div className="flex items-center space-x-2 mt-1">
-              <span
-                className="text-sm px-2 py-0.5 rounded-full"
-                style={{
-                  backgroundColor: 'var(--bg-secondary)',
-                  color: 'var(--text-secondary)'
-                }}
-              >
-                {getRoleLabel(getDisplayRole(user))}
-              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {getUserRoleBadges(user.globalRole, user.role).map(badge => (
+                  <span key={badge.key} className={`text-xs px-2 py-0.5 rounded-full font-medium ${roleColors[badge.key]}`}>
+                    {t(badge.label)}
+                  </span>
+                ))}
+              </div>
               <span style={{ color: 'var(--text-muted)' }}>•</span>
               <span style={{ color: 'var(--text-secondary)' }}>
                 {getStatusLabel(user.status)}

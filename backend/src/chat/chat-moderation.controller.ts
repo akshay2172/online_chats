@@ -35,13 +35,11 @@ export class ChatModerationController {
       });
     }
 
-    if (!availableRooms.length) return { username, rooms: [] };
-
     return {
       username,
       globalRole: target.globalRole || 'user',
       verified: !!target.isVerified,
-      canPromoteAdmin: this.chatService.isOwner(req.user.username),
+      canManageGlobalRoles: this.chatService.isOwner(req.user.username),
       rooms: availableRooms.sort((a, b) => a.name.localeCompare(b.name)),
     };
   }

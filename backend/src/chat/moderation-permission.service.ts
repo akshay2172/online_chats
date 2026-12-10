@@ -5,6 +5,7 @@ import { ChatService } from './chat.service';
 export interface ModerationRoom {
   name: string;
   members?: string[];
+  moderators?: string[];
   createdBy?: string;
 }
 
@@ -154,6 +155,27 @@ export class ModerationPermissionService {
     }
 
     return this.allow({ targetUser });
+  }
+
+  async canDemote(actor: string, target: string, room: ModerationRoom): Promise<ModerationPermission> {
+    if (!this.chatService.isOwner(actor) && room.createdBy !== actor && !await this.chatService.isGlobalModOrAdmin(actor)) {
+      return this.deny('You do not have permission to change user roles.', 'insufficient_rank');
+    }
+    if (this.chatService.isOwner(target)) {
+      return this.deny('You cannot change the platform owner\'s role.', 'target_not_eligible');
+    }
+    if (!room.moderators?.includes(target)) {
+      return this.deny('The user is not a moderator in this room.', 'target_not_eligible');
+    }
+
+    const [actorWeight, targetWeight] = await Promise.all([
+      this.chatService.getUserHierarchyWeight(actor, room.name),
+      this.chatService.getUserHierarchyWeight(target, room.name),
+    ]);
+    if (actorWeight <= targetWeight) {
+      return this.deny('Hierarchy violation: You cannot change the role of someone at or above your level.', 'hierarchy_violation');
+    }
+    return this.allow();
   }
 
   private async getTargetEligibility(target: string, room: ModerationRoom) {

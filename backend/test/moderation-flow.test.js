@@ -53,12 +53,15 @@ test('muted users are rejected by the Socket.IO message handler', async () => {
   ), true);
 });
 
-test('room deletion follows creator, global moderator, admin, and owner permissions', async () => {
+test('room deletion is scoped to creator, room staff membership, and platform owner', async () => {
   const cases = [
     { username: 'creator', createdBy: 'creator', role: 'user', allowed: true },
-    { username: 'regular-user', createdBy: 'someone-else', role: 'user', allowed: false },
-    { username: 'global-moderator', createdBy: 'someone-else', role: 'global_mod', allowed: true },
-    { username: 'admin', createdBy: 'someone-else', role: 'admin', allowed: true },
+    { username: 'regular-user', createdBy: 'someone-else', role: 'user', members: ['regular-user'], allowed: false },
+    { username: 'global-moderator-member', createdBy: 'someone-else', role: 'global_mod', members: ['global-moderator-member'], allowed: true },
+    { username: 'global-moderator-outsider', createdBy: 'someone-else', role: 'global_mod', members: [], allowed: false },
+    { username: 'admin-member', createdBy: 'someone-else', role: 'admin', members: ['admin-member'], allowed: true },
+    { username: 'admin-outsider', createdBy: 'someone-else', role: 'admin', members: [], allowed: false },
+    { username: 'promoted-room-moderator', createdBy: 'someone-else', role: 'user', members: ['promoted-room-moderator'], moderators: ['promoted-room-moderator'], allowed: true },
     { username: 'owner', createdBy: 'someone-else', role: 'owner', allowed: true },
   ];
 
@@ -67,9 +70,9 @@ test('room deletion follows creator, global moderator, admin, and owner permissi
     let deleted = false;
     const events = [];
     gateway.chatService = {
-      getRoomById: async () => ({ _id: 'room-id', name: 'project-room', createdBy: scenario.createdBy, members: [] }),
+      getRoomById: async () => ({ _id: 'room-id', name: 'project-room', createdBy: scenario.createdBy, members: scenario.members || [], moderators: scenario.moderators || [] }),
+      getUserById: async () => ({ username: scenario.username, globalRole: scenario.role === 'owner' ? 'user' : scenario.role }),
       isOwner: username => username === 'owner',
-      isGlobalModOrAdmin: async username => ['global-moderator', 'admin'].includes(username),
       deleteRoom: async () => { deleted = true; },
       getAllPublicRooms: async () => [],
       getUserSocketIds: async () => [],
@@ -80,13 +83,13 @@ test('room deletion follows creator, global moderator, admin, and owner permissi
       emit: (event, payload) => events.push({ event, payload }),
     };
     const client = {
-      data: { user: { username: scenario.username } },
+      data: { user: { type: 'access', userId: 'actor-id', username: scenario.username } },
       emit: (event, payload) => events.push({ event, payload }),
     };
 
     await gateway.handleDeleteRoom({ roomId: 'room-id' }, client);
 
-    assert.equal(deleted, scenario.allowed, `${scenario.role} deletion permission`);
+    assert.equal(deleted, scenario.allowed, `${scenario.username} deletion permission`);
     assert.equal(events.some(event => event.event === 'error'), !scenario.allowed);
   }
 });

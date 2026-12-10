@@ -43,7 +43,7 @@ interface User {
     isActive?: boolean;
     avatar?: string;
     status?: 'online' | 'away' | 'busy' | 'offline';
-    role?: 'owner' | 'admin' | 'moderator' | 'member';
+    role?: 'owner' | 'moderator' | 'member';
     globalRole?: 'admin' | 'global_mod' | 'user';
     bio?: string;
 }
@@ -1442,6 +1442,12 @@ export default function Room() {
                     }),
                     onUnmuteUser: (username) => socket.emit('unmuteUser', { room: id, username }),
                     onPromoteUser: (username, role) => socket.emit('promoteUser', { room: id, username, role }),
+                    onSetGlobalRole: (username, globalRole) => new Promise((resolve, reject) => {
+                        socket.emit('setGlobalRole', { username, globalRole }, (response: { success: boolean; message?: string }) => {
+                            if (response?.success) resolve();
+                            else reject(new Error(response?.message || t('Failed to update the global role.')));
+                        });
+                    }),
                 }}
                 blockedUsers={blockedUsers}
             />

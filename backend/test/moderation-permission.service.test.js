@@ -6,7 +6,9 @@ const { ModerationPermissionService } = require('../src/chat/moderation-permissi
 const { SecurityLogger } = require('../src/utils/security-logger');
 
 after(() => {
-  SecurityLogger.getLogger().close();
+  const logger = SecurityLogger.getLogger();
+  logger.close();
+  for (const transport of logger.transports) transport.close?.();
 });
 
 function createPermissionService(overrides = {}) {
@@ -111,6 +113,28 @@ test('room owners can promote a verified member who is offline', async () => {
   });
   const result = await service.canPromote('roomOwner', 'target', room);
   assert.equal(result.allowed, true);
+});
+
+test('room admins can demote a lower-ranked room moderator', async () => {
+  const { service, weights } = createPermissionService();
+  weights.target = 20;
+  const result = await service.canDemote('roomOwner', 'target', {
+    ...room,
+    moderators: ['target'],
+  });
+  assert.equal(result.allowed, true);
+});
+
+test('room moderators cannot demote another moderator at the same level', async () => {
+  const { service, weights } = createPermissionService();
+  weights.otherMod = 20;
+  weights.target = 20;
+  const result = await service.canDemote('otherMod', 'target', {
+    ...room,
+    moderators: ['otherMod', 'target'],
+  });
+  assert.equal(result.allowed, false);
+  assert.equal(result.code, 'insufficient_rank');
 });
 
 test('offline users cannot be kicked from a room', async () => {

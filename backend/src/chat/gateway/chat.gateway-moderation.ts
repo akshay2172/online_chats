@@ -1,4 +1,4 @@
-import { SubscribeMessage, MessageBody, ConnectedSocket } from '@nestjs/websockets';
+import { SubscribeMessage, MessageBody, ConnectedSocket, Ack } from '@nestjs/websockets';
 import { AuthenticatedSocket } from '../../../middleware/socket-auth.middleware';
 import { InputSanitizer } from '../../utils/input-sanitizer';
 import { SecurityLogger } from '../../utils/security-logger';
@@ -10,6 +10,65 @@ import * as Dto from '../dto/chat.dto';
 import { ChatGatewayMessageHandlers } from './chat.gateway-messages';
 
 export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHandlers {
+  @SubscribeMessage('setGlobalRole')
+  async handleSetGlobalRole(
+    @MessageBody() data: Dto.SetGlobalRoleDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @Ack() ack?: (response: { success: boolean; message?: string }) => void,
+  ) {
+    const fail = (message: string, status = 403) => {
+      if (ack) ack({ success: false, message });
+      else client.emit('error', { status, message });
+    };
+
+    try {
+      const identity = client.data.user;
+      if (identity?.type !== 'access' || !identity.userId || !identity.username) {
+        return fail('Authentication required.', 401);
+      }
+      const actor = await this.chatService.getUserById(identity.userId);
+      if (!actor || actor.username !== identity.username) return fail('Authentication required.', 401);
+      if (!this.chatService.isOwner(actor.username)) return fail('Only the platform owner can change global roles.');
+
+      const target = await this.chatService.getUserByUsername(data.username);
+      if (!target) return fail('Target user not found.', 404);
+      if (this.chatService.isOwner(target.username)) return fail('The platform owner role cannot be changed.');
+      if (data.globalRole !== 'user' && !target.isVerified) {
+        return fail('Only users with verified emails can receive global roles.');
+      }
+
+      const previousRole = target.globalRole || 'user';
+      if (previousRole === data.globalRole) {
+        ack?.({ success: true });
+        return;
+      }
+
+      await this.chatService.updateUserProfile(target.username, { globalRole: data.globalRole });
+      const action = data.globalRole === 'user'
+        ? `demote_${previousRole === 'admin' ? 'global_admin' : 'global_mod'}`
+        : `promote_${data.globalRole === 'admin' ? 'global_admin' : 'global_mod'}`;
+      await this.chatService.logModerationAction(action, actor.username, target.username, 'PLATFORM', undefined, undefined, 'platform');
+      const notificationRole = data.globalRole === 'user'
+        ? previousRole === 'admin' ? 'admin_removed' : 'global_mod_removed'
+        : data.globalRole;
+      await this.notificationService.createPromotedNotification(target.username, actor.username, 'PLATFORM', notificationRole);
+
+      for (const room of await this.chatService.getRoomsByUser(target.username)) {
+        this.server.to(room.name).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room.name));
+      }
+      this.server.emit('userPromoted', {
+        username: target.username,
+        role: data.globalRole,
+        globalRole: data.globalRole,
+        by: actor.username,
+      });
+      ack?.({ success: true });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'setGlobalRole', user: client.data.user?.username });
+      fail(error instanceof Error ? error.message : 'Failed to change global role.', 500);
+    }
+  }
+
   @SubscribeMessage('kickUser')
   async handleKickUser(
     @MessageBody() data: Dto.ModerationDto,
@@ -557,20 +616,6 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         }
       }
 
-      const isPlatformOwner = this.chatService.isOwner(moderator);
-      if (this.chatService.isOwner(data.username) && !isPlatformOwner) {
-        client.emit('error', { message: 'You cannot change the platform owner\'s role.' });
-        SecurityLogger.logSuspiciousActivity(
-          moderator,
-          client.handshake.address,
-          'Attempted role change on Owner',
-          { room: data.room, targetUser: data.username, targetRole: data.role },
-        );
-        return;
-      }
-      const isGlobalMod = await this.chatService.isGlobalModOrAdmin(moderator);
-      const isRoomOwner = room.createdBy === moderator;
-      let targetUserDoc;
       if (data.role === 'moderator') {
         const permission = await this.moderationPermissionService.canPromote(
           moderator,
@@ -589,94 +634,20 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
           }
           return;
         }
-        targetUserDoc = permission.targetUser;
       } else {
-        if (!isPlatformOwner && !isRoomOwner && !isGlobalMod) {
-          client.emit('error', { message: 'You do not have permission to change user roles.' });
-          SecurityLogger.logSuspiciousActivity(moderator, client.handshake.address, 'Unauthorized promote attempt', {
-            room: data.room,
-            targetUser: data.username,
-            targetRole: data.role,
-          });
+        const permission = await this.moderationPermissionService.canDemote(moderator, data.username, room);
+        if (!permission.allowed) {
+          client.emit('error', { message: permission.reason });
+          if (permission.code === 'insufficient_rank' || permission.code === 'hierarchy_violation') {
+            SecurityLogger.logSuspiciousActivity(
+              moderator,
+              client.handshake.address,
+              'Unauthorized role demotion attempt',
+              { room: data.room, targetUser: data.username, targetRole: data.role },
+            );
+          }
           return;
         }
-        targetUserDoc = await this.chatService.getUserByUsername(data.username);
-        if (!targetUserDoc) {
-          client.emit('error', { message: 'Target user not found' });
-          return;
-        }
-        if (!targetUserDoc.isVerified) {
-          client.emit('error', { message: 'Only users with verified emails can be promoted to moderator or admin.' });
-          return;
-        }
-        if (
-          data.role !== 'member' &&
-          await this.chatService.isPlatformBanned(data.username)
-        ) {
-          client.emit('error', { message: 'Cannot promote a banned or suspended user.' });
-          return;
-        }
-        if (await this.chatService.isUserBanned(room.name, data.username)) {
-          client.emit('error', { message: 'Target user is banned from the room.' });
-          return;
-        }
-      }
-
-      // Handle global admin promotion/demotion
-      if (data.role === 'admin') {
-        // Only platform owner can grant global admin
-        if (!isPlatformOwner) {
-          client.emit('error', { message: 'Only the platform owner can promote users to admin.' });
-          return;
-        }
-
-        // Set globalRole: 'admin'
-        await this.chatService.updateUserProfile(data.username, { globalRole: 'admin' });
-        await this.chatService.logModerationAction('promote_admin', moderator, data.username, 'PLATFORM', undefined, undefined, 'platform');
-
-        await this.notificationService.createPromotedNotification(
-          data.username,
-          moderator,
-          room.name,
-          'admin'
-        );
-
-        this.server.emit('userPromoted', {
-          username: data.username,
-          role: 'admin',
-          by: moderator,
-        });
-
-        // Broadcast updated users/roles for the room so clients refresh
-        this.server.to(room.name).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room.name));
-        return;
-      }
-
-      // If data.role === 'member' and target is global admin -> treat as demote from admin (only owner allowed)
-      if (data.role === 'member' && targetUserDoc.globalRole === 'admin') {
-        if (!isPlatformOwner) {
-          client.emit('error', { message: 'Only the platform owner can remove global admin status.' });
-          return;
-        }
-
-        await this.chatService.updateUserProfile(data.username, { globalRole: 'user' });
-        await this.chatService.logModerationAction('demote_admin', moderator, data.username, 'PLATFORM', undefined, undefined, 'platform');
-
-        await this.notificationService.createPromotedNotification(
-          data.username,
-          moderator,
-          room.name,
-          'admin_removed'
-        );
-
-        this.server.emit('userPromoted', {
-          username: data.username,
-          role: 'admin_removed',
-          by: moderator,
-        });
-
-        this.server.to(room.name).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room.name));
-        return;
       }
 
       // Room-level promotions/demotions: moderator/member
