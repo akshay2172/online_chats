@@ -1594,6 +1594,7 @@ export default function Room() {
                         currentUserRole={currentUserRole}
                         currentUserGlobalRole={currentUserData?.globalRole}
                         users={users}
+                        profileUsers={siteUsers}
                         onDeleteMessage={(messageId) => socket.emit('deleteMessage', { room: id, messageId })}
                         onReportMessage={(msgId) => socket.emit('reportMessage', { room: id, messageId: msgId })}
                         onReplyToMessage={setReplyingTo}

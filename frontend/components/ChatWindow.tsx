@@ -84,6 +84,7 @@ interface Props {
   onAtBottomChange?: (atBottom: boolean) => void;
   highlightedMessageId?: string | null;
   users?: Array<{ name: string; displayName?: string; status?: string; avatar?: string; role?: string; globalRole?: string }>;
+  profileUsers?: Array<{ name?: string; username?: string; avatar?: string }>;
 }
 
 const ChatWindow: React.FC<Props> = ({
@@ -111,6 +112,7 @@ const ChatWindow: React.FC<Props> = ({
   onAtBottomChange,
   highlightedMessageId,
   users = [],
+  profileUsers = [],
 }) => {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<HTMLDivElement | null>(null);
@@ -125,7 +127,7 @@ const ChatWindow: React.FC<Props> = ({
   const [tempHighlight, setTempHighlight] = useState<string | null>(null);
   const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const { darkMode } = useDarkMode();
-  const { formatTime: formatLocalizedTime, formatDateSeparator: formatLocalizedDateSeparator, t } = useLanguageRegion();
+  const { formatTime: formatLocalizedTime, formatDate: formatLocalizedDate, formatDateSeparator: formatLocalizedDateSeparator, t } = useLanguageRegion();
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -291,11 +293,9 @@ const ChatWindow: React.FC<Props> = ({
     if (!currentDate) return false;
     if (!prevDate) return true;
 
-    const d1 = new Date(currentDate);
-    const d2 = new Date(prevDate);
-    return d1.getFullYear() !== d2.getFullYear() ||
-      d1.getMonth() !== d2.getMonth() ||
-      d1.getDate() !== d2.getDate();
+    const currentDay = formatLocalizedDate(currentDate);
+    const previousDay = formatLocalizedDate(prevDate);
+    return !!currentDay && !!previousDay && currentDay !== previousDay;
   };
 
   const quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🎉'];
@@ -319,7 +319,8 @@ const ChatWindow: React.FC<Props> = ({
 
   const getUserAvatar = (username: string): string | undefined => {
     const user = users.find(u => u.name === username);
-    return user?.avatar;
+    const profileUser = profileUsers.find(candidate => (candidate.name || candidate.username) === username);
+    return user?.avatar || profileUser?.avatar;
   };
 
   const getUserRole = (username: string): string | undefined => {
@@ -601,7 +602,7 @@ const ChatWindow: React.FC<Props> = ({
             const repliedMsg = getRepliedMessage(msg.replyTo);
             const isHighlighted = msgId === highlightedMessageId || msgId === tempHighlight;
             const userStatus = getUserStatus(msg.sender);
-            const userAvatar = getUserAvatar(msg.sender);
+            const userAvatar = getUserAvatar(msg.sender) || msg.avatar;
             const prevMsg = index > 0 ? messages[index - 1] : undefined;
 
 
@@ -628,7 +629,7 @@ const ChatWindow: React.FC<Props> = ({
                   <div className="flex items-center gap-3 my-4">
                     <div className="flex-1 h-px bg-red-400"></div>
                     <span className="text-xs font-medium text-red-500 bg-red-50 dark:bg-red-900/20 px-3 py-1 rounded-full">
-                      New Messages
+                      {t('New Messages')}
                     </span>
                     <div className="flex-1 h-px bg-red-400"></div>
                   </div>

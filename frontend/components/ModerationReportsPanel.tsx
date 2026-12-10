@@ -106,7 +106,7 @@ async function request(path: string, init?: RequestInit) {
 }
 
 export default function ModerationReportsPanel({ roomName }: { roomName?: string }) {
-    const { t } = useLanguageRegion();
+    const { t, formatDate, formatDateTime } = useLanguageRegion();
     const [section, setSection] = useState<'reports' | 'suspended-users' | 'banned-users'>('reports');
     const [status, setStatus] = useState<ReportStatus>('pending');
     const [reports, setReports] = useState<ReportRecord[]>([]);
@@ -443,7 +443,7 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
                                 </span>
                                 <span className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
                                     <span className="rounded-full px-2 py-0.5" style={{ backgroundColor: 'var(--bg-tertiary)' }}>{t(report.status.replace('_', ' '))}</span>
-                                    {report.createdAt && <time dateTime={report.createdAt}>{new Date(report.createdAt).toLocaleString()}</time>}
+                                    {report.createdAt && <time dateTime={report.createdAt}>{formatDateTime(report.createdAt)}</time>}
                                 </span>
                             </button>
                         ))}
@@ -491,13 +491,13 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
                                     )}
                                     {!selected.report.reportedUserId?.isPlatformBanned && selected.report.reportedUserId?.platformSuspendedUntil && (
                                         <p className="font-semibold text-orange-600 dark:text-orange-400">
-                                            {t('Suspended until')} {new Date(selected.report.reportedUserId.platformSuspendedUntil).toLocaleString()}
+                                            {t('Suspended until')} {formatDateTime(selected.report.reportedUserId.platformSuspendedUntil)}
                                         </p>
                                     )}
                                     <p>
                                         {selected.report.assignedModerator ? `${t('Assigned to')} @${selected.report.assignedModerator}` : t('Unassigned')}
                                     </p>
-                                    {selected.report.createdAt && <p>{t('Submitted')} {new Date(selected.report.createdAt).toLocaleString()}</p>}
+                                    {selected.report.createdAt && <p>{t('Submitted')} {formatDateTime(selected.report.createdAt)}</p>}
                                 </div>
                             </section>
 
@@ -516,7 +516,7 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
                                             <div key={`${evidence.submittedAt || index}`} className="rounded-md p-2" style={{ backgroundColor: 'var(--bg-secondary)' }}>
                                                 <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>{t(REASONS[evidence.reason] || evidence.reason)}</p>
                                                 {evidence.details && <p className="mt-1 whitespace-pre-wrap break-words text-xs" style={{ color: 'var(--text-secondary)' }}>{evidence.details}</p>}
-                                                {evidence.submittedAt && <time className="mt-1 block text-[11px]" dateTime={evidence.submittedAt} style={{ color: 'var(--text-muted)' }}>{new Date(evidence.submittedAt).toLocaleString()}</time>}
+                                                {evidence.submittedAt && <time className="mt-1 block text-[11px]" dateTime={evidence.submittedAt} style={{ color: 'var(--text-muted)' }}>{formatDateTime(evidence.submittedAt)}</time>}
                                             </div>
                                         ))}
                                     </div>
@@ -532,7 +532,7 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
                                         </p>
                                     )}
                                     {selected.report.resolvedBy && <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('Reviewed by')} @{selected.report.resolvedBy}</p>}
-                                    {selected.report.resolvedAt && <time className="block text-xs" dateTime={selected.report.resolvedAt} style={{ color: 'var(--text-muted)' }}>{new Date(selected.report.resolvedAt).toLocaleString()}</time>}
+                                    {selected.report.resolvedAt && <time className="block text-xs" dateTime={selected.report.resolvedAt} style={{ color: 'var(--text-muted)' }}>{formatDateTime(selected.report.resolvedAt)}</time>}
                                     {selected.report.resolutionNote && <p className="whitespace-pre-wrap break-words text-sm" style={{ color: 'var(--text-primary)' }}>{selected.report.resolutionNote}</p>}
                                 </section>
                             )}
@@ -547,7 +547,7 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
                                     <div key={previous._id} className="flex items-center gap-2 border-t py-2 text-xs" style={{ borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}>
                                         <span className="min-w-0 flex-1 break-words">
                                             {t(REASONS[previous.reason] || previous.reason)} · {t(previous.status.replace('_', ' '))}
-                                            {previous.createdAt ? ` · ${new Date(previous.createdAt).toLocaleDateString()}` : ''}
+                                            {previous.createdAt ? ` · ${formatDate(previous.createdAt)}` : ''}
                                         </span>
                                         <button type="button" disabled={!!hidingPreviousId} onClick={() => void hidePreviousReport(previous)} aria-label={t('Hide previous report')} title={t('Hide from my history')} className="shrink-0 rounded p-1.5 hover:bg-red-500/10 disabled:opacity-50" style={{ color: 'var(--text-muted)' }}>
                                             {hidingPreviousId === previous._id ? <Loader2 className="h-4 w-4 animate-spin" /> : <EyeOff className="h-4 w-4" />}
@@ -642,6 +642,7 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
                     onLift={user => void liftBlock(user)}
                     liftingUsername={liftingUsername}
                     t={t}
+                    formatDateTime={formatDateTime}
                 />
             )}
         </div>
@@ -659,6 +660,7 @@ function PlatformUserList({
     onLift,
     liftingUsername,
     t,
+    formatDateTime,
 }: {
     kind: 'banned' | 'suspended';
     users: PlatformUserRecord[];
@@ -670,6 +672,7 @@ function PlatformUserList({
     onLift: (user: PlatformUserRecord) => void;
     liftingUsername: string;
     t: (text: string) => string;
+    formatDateTime: (date: Date | string | number) => string;
 }) {
     const isBanned = kind === 'banned';
     const listLabel = isBanned ? t('banned users') : t('suspended users');
@@ -713,7 +716,7 @@ function PlatformUserList({
                                 )}
                                 {!isBanned && user.platformSuspendedUntil && (
                                     <p className="mt-2 text-xs font-semibold text-orange-600 dark:text-orange-400">
-                                        {t('Suspended until')} {new Date(user.platformSuspendedUntil).toLocaleString()}
+                                        {t('Suspended until')} {formatDateTime(user.platformSuspendedUntil)}
                                     </p>
                                 )}
                                 <p className="mt-2 break-words text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -727,7 +730,7 @@ function PlatformUserList({
                                                 {entry?.moderator
                                                     ? `${isBanned ? t('Banned by') : t('Suspended by')} @${entry.moderator}`
                                                     : t('Moderator not recorded')}
-                                                {entry?.createdAt ? ` · ${new Date(entry.createdAt).toLocaleString()}` : ''}
+                                                {entry?.createdAt ? ` · ${formatDateTime(entry.createdAt)}` : ''}
                                             </>
                                         );
                                     })()}

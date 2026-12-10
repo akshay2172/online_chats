@@ -131,7 +131,7 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
   const [previewAvatar, setPreviewAvatar] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { darkMode } = useDarkMode();
-  const { formatDate: formatLocalizedDate } = useLanguageRegion();
+  const { formatDate: formatLocalizedDate, t } = useLanguageRegion();
 
   const handleSave = () => {
     onUpdate?.({ bio, status, displayName, age: age !== '' ? Number(age) : undefined } as any);
@@ -461,7 +461,7 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
                 <div className="flex items-center space-x-2">
                   <Calendar className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
                   <span style={{ color: 'var(--text-secondary)' }}>
-                    Joined {formatDate(user.createdAt)}
+                    {t('Joined')} {formatDate(user.createdAt)}
                   </span>
                 </div>
               )}
@@ -470,7 +470,7 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
                 <div className="flex items-center space-x-2">
                   <span className="w-4 h-4 flex items-center justify-center" style={{ color: 'var(--text-muted)' }}>🕐</span>
                   <span style={{ color: 'var(--text-muted)' }}>
-                    Last seen {formatDate(user.lastSeen)}
+                    {t('Last seen')} {formatDate(user.lastSeen)}
                   </span>
                 </div>
               )}

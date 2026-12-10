@@ -1112,10 +1112,7 @@ export default function ProfileCard({
                     <div className="space-y-0.5">
                         <InfoRow icon={<User className="w-4 h-4" />} label={t('Username')} value={`@${displayProfile.username}`} />
                         <InfoRow icon={<UserCheck className="w-4 h-4" />} label={t('Display Name')} value={displayProfile.displayName} />
-                        {/* Show both global role and room role (if present) */}
-                        <InfoRow icon={<Shield className="w-4 h-4" />} label={t('Role')} value={
-                          displayProfile.role ? `${displayProfile.role}${displayProfile.globalRole ? ` • ${displayProfile.globalRole}` : ''}` : (displayProfile.globalRole || 'user')
-                        } />
+                        <InfoRow icon={<Shield className="w-4 h-4" />} label={t('Role')} value={badge.label} />
                         <InfoRow icon={<Cake className="w-4 h-4" />} label={t('Age')} value={displayProfile.age ? `${displayProfile.age} ${t('years')}` : t('Not set')} />
                         <InfoRow icon={<Globe className="w-4 h-4" />} label={t('Gender')} value={gDisplay} />
                         <InfoRow icon={<MapPin className="w-4 h-4" />} label={t('Country')} value={displayProfile.country || t('Not set')} />

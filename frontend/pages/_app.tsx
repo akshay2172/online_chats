@@ -32,12 +32,12 @@ export const LanguageRegionContext = createContext<LanguageRegionContextType>({
   preferences: DEFAULT_LANGUAGE_REGION_PREFERENCES,
   updatePreferences: () => { },
   t: text => text,
-  formatDate: date => new Date(date).toLocaleDateString(),
-  formatTime: date => new Date(date).toLocaleTimeString(),
-  formatDateTime: date => new Date(date).toLocaleString(),
-  formatDateSeparator: date => new Date(date).toLocaleDateString(),
-  formatRelativeTimestamp: date => new Date(date).toLocaleString(),
-  formatTimeAgo: date => new Date(date).toLocaleString(),
+  formatDate: date => formatDate(date, DEFAULT_LANGUAGE_REGION_PREFERENCES),
+  formatTime: date => formatTime(date, DEFAULT_LANGUAGE_REGION_PREFERENCES),
+  formatDateTime: date => formatDateTime(date, DEFAULT_LANGUAGE_REGION_PREFERENCES),
+  formatDateSeparator: date => formatDateSeparator(date, DEFAULT_LANGUAGE_REGION_PREFERENCES, text => translate(DEFAULT_LANGUAGE_REGION_PREFERENCES.language, text)),
+  formatRelativeTimestamp: date => formatRelativeTimestamp(date, DEFAULT_LANGUAGE_REGION_PREFERENCES, text => translate(DEFAULT_LANGUAGE_REGION_PREFERENCES.language, text)),
+  formatTimeAgo: date => formatTimeAgo(date, DEFAULT_LANGUAGE_REGION_PREFERENCES, text => translate(DEFAULT_LANGUAGE_REGION_PREFERENCES.language, text)),
 });
 
 export const useLanguageRegion = () => useContext(LanguageRegionContext);
