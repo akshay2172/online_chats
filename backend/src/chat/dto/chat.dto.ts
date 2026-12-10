@@ -53,6 +53,12 @@ export class CreateRoomDto {
   @IsEnum(['public', 'private']) type: 'public' | 'private';
   @IsOptional() @IsBoolean() isPrivate?: boolean;
 }
+export class UpdateRoomDto {
+  @IsString() @IsNotEmpty() @MaxLength(128) @Matches(ID) roomId: string;
+  @IsOptional() @IsString() @MaxLength(50) @Matches(ROOM) displayName?: string;
+  @IsOptional() @IsString() @MaxLength(500) description?: string;
+  @IsOptional() @IsString() @MaxLength(2048) avatar?: string;
+}
 export class JoinRoomByIdDto extends RoomIdDto { @IsOptional() @IsString() @MaxLength(100) displayName?: string; @IsOptional() @IsString() @MaxLength(50) country?: string; @IsOptional() @IsEnum(['male','female','other']) gender?: 'male'|'female'|'other'; @IsOptional() @IsString() @MaxLength(2048) avatar?: string; }
 export class TargetUserDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) usernameToBlock: string; }
 export class TargetUnblockUserDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) usernameToUnblock: string; }

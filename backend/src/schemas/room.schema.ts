@@ -22,7 +22,13 @@ export class Room {
   description?: string;
 
   @Prop({ type: String })
-  createdBy: string;
+  createdBy?: string;
+
+  @Prop({ type: String, trim: true, maxlength: 50 })
+  displayName?: string;
+
+  @Prop({ type: Boolean, default: false, index: true })
+  isSystemRoom: boolean;
 
   @Prop({ type: [String], default: [] })
   members: string[];

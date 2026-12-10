@@ -23,19 +23,22 @@ import {
   Ban,
   UserX,
   Clock,
-  AlertTriangle
+  AlertTriangle,
+  Pencil,
 } from 'lucide-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 
 interface Room {
   id: string;
   name: string;
+  displayName?: string;
   description?: string;
   isPrivate: boolean;
   type: 'public' | 'private' | 'direct';
   members: string[];
   moderators: string[];
-  owner: string;
+  owner?: string;
+  isSystemRoom?: boolean;
   memberCount: number;
   createdAt?: string;
   avatar?: string;
@@ -62,7 +65,7 @@ interface Props {
   onLeaveRoom: (roomId: string) => void;
   onDeleteRoom: (roomId: string) => void;
   onCreateInvite?: (roomName: string) => Promise<string | null>;
-  onUpdateRoom?: (roomId: string, updates: Partial<Room>) => void;
+  onUpdateRoom?: (roomId: string, updates: { displayName?: string; description?: string; avatar?: string }) => Promise<void>;
   onAddMember?: (roomId: string, username: string) => void;
   onRemoveMember?: (roomId: string, username: string) => void;
   onPromoteMember?: (roomId: string, username: string, role: 'moderator' | 'admin') => void;
@@ -98,6 +101,12 @@ export default function RoomManager({
   const [showCreate, setShowCreate] = useState(false);
   const [showBanManager, setShowBanManager] = useState<string | null>(null);
   const [deleteConfirmRoom, setDeleteConfirmRoom] = useState<Room | null>(null);
+  const [editingRoom, setEditingRoom] = useState<Room | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editAvatar, setEditAvatar] = useState('');
+  const [editError, setEditError] = useState('');
+  const [isSavingRoom, setIsSavingRoom] = useState(false);
   const [isDeletingRoom, setIsDeletingRoom] = useState(false);
   const [roomName, setRoomName] = useState('');
   const [roomDescription, setRoomDescription] = useState('');
@@ -145,33 +154,79 @@ export default function RoomManager({
     setIsDeletingRoom(false);
   };
 
+  const openEditRoom = (room: Room) => {
+    setEditingRoom(room);
+    setEditName(room.displayName || room.name);
+    setEditDescription(room.description || '');
+    setEditAvatar(room.avatar || '');
+    setEditError('');
+  };
+
+  const handleUpdateRoom = async () => {
+    if (!editingRoom || !onUpdateRoom || isSavingRoom) return;
+    if (!/^[a-zA-Z0-9\s_-]{3,50}$/.test(editName.trim())) {
+      setEditError(t('Room names must be 3-50 characters and use only letters, numbers, spaces, hyphens, or underscores.'));
+      return;
+    }
+
+    setIsSavingRoom(true);
+    setEditError('');
+    try {
+      await onUpdateRoom(editingRoom.id, {
+        displayName: editName.trim(),
+        description: editDescription.trim(),
+        avatar: editAvatar.trim(),
+      });
+      setEditingRoom(null);
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : t('Failed to update room. Please try again.'));
+    } finally {
+      setIsSavingRoom(false);
+    }
+  };
+
   const canDeleteRoom = (room: Room) => {
     if (!currentUser || isGuest) return false;
-    const isPlatformStaff = userRole === 'admin' || userRole === 'owner' || userRole === 'global_mod';
-    return room.owner === currentUser || isPlatformStaff;
+    if (room.isSystemRoom || /^general$/i.test(room.name)) return false;
+    if (userRole === 'owner' || room.owner === currentUser) return true;
+    const isMember = room.members?.includes(currentUser);
+    const hasRoomAdminRole = room.moderators?.includes(currentUser);
+    const isPlatformStaff = userRole === 'admin' || userRole === 'global_mod';
+    return !!isMember && (hasRoomAdminRole || isPlatformStaff);
+  };
+
+  const canEditRoom = (room: Room) => {
+    if (!currentUser || isGuest || !onUpdateRoom) return false;
+    if (room.isSystemRoom || /^general$/i.test(room.name)) return userRole === 'admin' || userRole === 'owner';
+    return canDeleteRoom(room);
   };
 
   const canManageRoom = (room: Room) => {
     if (!currentUser) return false;
-    if (userRole === 'admin' || userRole === 'owner' || userRole === 'global_mod') return true;
+    if (userRole === 'owner') return true;
     if (room.owner === currentUser) return true;
-    if (room.moderators?.includes(currentUser)) return true;
-    return false;
+    const isMember = room.members?.includes(currentUser);
+    const hasRoomAdminRole = room.moderators?.includes(currentUser);
+    const isPlatformStaff = userRole === 'admin' || userRole === 'global_mod';
+    return !!isMember && (hasRoomAdminRole || isPlatformStaff);
   };
 
   const filteredRooms = rooms.filter(room =>
+    (room.displayName || room.name).toLowerCase().includes(searchQuery.toLowerCase()) ||
     room.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
     room.description?.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   // Keep ownership, membership, and discoverability as separate categories:
   // a public room the user already joined belongs in Joined Rooms, not twice.
-  const myRooms = filteredRooms.filter(r => currentUser && r.owner === currentUser);
+  const isSystemRoom = (room: Room) => !!room.isSystemRoom || /^general$/i.test(room.name);
+  const defaultRooms = filteredRooms.filter(isSystemRoom);
+  const myRooms = filteredRooms.filter(r => !isSystemRoom(r) && currentUser && r.owner === currentUser);
   const joinedRooms = filteredRooms.filter(
-    r => currentUser && r.owner !== currentUser && r.members?.includes(currentUser),
+    r => !isSystemRoom(r) && currentUser && r.owner !== currentUser && r.members?.includes(currentUser),
   );
   const publicRooms = filteredRooms.filter(
-    r => r.type === 'public' && r.owner !== currentUser && !r.members?.includes(currentUser || ''),
+    r => !isSystemRoom(r) && r.type === 'public' && r.owner !== currentUser && !r.members?.includes(currentUser || ''),
   );
 
   const getRoomTypeIcon = (type: string) => {
@@ -201,8 +256,10 @@ export default function RoomManager({
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-2">
-          {getRoomTypeIcon(room.type)}
-          <span className="font-medium">{room.name}</span>
+          {room.avatar
+            ? <img src={room.avatar} alt="" className="h-5 w-5 rounded object-cover" />
+            : getRoomTypeIcon(room.type)}
+          <span className="font-medium">{room.displayName || room.name}</span>
           {room.type !== 'public' && (
             <span className="text-xs px-1.5 py-0.5 rounded" style={{
               backgroundColor: currentRoom === room.name ? 'rgba(255,255,255,0.2)' : 'var(--bg-tertiary)',
@@ -232,6 +289,17 @@ export default function RoomManager({
                   : (room.members?.length || 0)}
               </span>
               <Users className="w-3 h-3 opacity-70" />
+              {canEditRoom(room) && (
+                <button
+                  type="button"
+                  onClick={event => { event.stopPropagation(); openEditRoom(room); }}
+                  className="rounded p-1 transition-opacity hover:opacity-80"
+                  title={t('Edit room')}
+                  aria-label={`${t('Edit room')} ${room.displayName || room.name}`}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              )}
               {canManageRoom(room) && (
                 <>
                   <button
@@ -265,7 +333,7 @@ export default function RoomManager({
                       <Link2 className="w-3 h-3 opacity-70" />
                     </button>
                   )}
-                  {!/^general$/i.test(room.name) && canDeleteRoom(room) && (
+                  {!isSystemRoom(room) && canDeleteRoom(room) && (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -422,6 +490,7 @@ export default function RoomManager({
 
       {/* Room List */}
       <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-4">
+        {renderRoomSection('Default Rooms', defaultRooms)}
         {renderRoomSection('My Rooms', myRooms)}
         {renderRoomSection('Joined Rooms', joinedRooms)}
         {renderRoomSection('Public Rooms', publicRooms, true)}
@@ -447,6 +516,36 @@ export default function RoomManager({
               <button onClick={() => setDeleteConfirmRoom(null)} disabled={isDeletingRoom} className="flex-1 py-2 rounded-lg" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>
                 {t('Cancel')}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editingRoom && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="edit-room-title">
+          <div className="w-full max-w-md rounded-xl p-6 shadow-xl" style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }} onClick={event => event.stopPropagation()}>
+            <div className="mb-4 flex items-center justify-between">
+              <h3 id="edit-room-title" className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{t('Edit room')}</h3>
+              <button type="button" onClick={() => setEditingRoom(null)} disabled={isSavingRoom} className="rounded p-1"><X className="h-5 w-5" style={{ color: 'var(--text-muted)' }} /></button>
+            </div>
+            <div className="space-y-4">
+              <label className="block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {t('Room Name')}
+                <input value={editName} maxLength={50} onChange={event => setEditName(event.target.value)} className="mt-1 w-full rounded-lg border p-3 outline-none" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }} />
+              </label>
+              <label className="block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {t('Description')}
+                <textarea value={editDescription} maxLength={500} onChange={event => setEditDescription(event.target.value)} rows={3} className="mt-1 w-full resize-none rounded-lg border p-3 outline-none" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }} />
+              </label>
+              <label className="block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {t('Room icon URL')}
+                <input value={editAvatar} maxLength={2048} onChange={event => setEditAvatar(event.target.value)} placeholder={t('HTTPS URL or /uploads/...')} className="mt-1 w-full rounded-lg border p-3 outline-none" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }} />
+              </label>
+              {editError && <p role="alert" className="text-sm text-red-500">{editError}</p>}
+              <div className="flex gap-2">
+                <button type="button" onClick={() => void handleUpdateRoom()} disabled={isSavingRoom} className="flex-1 rounded-lg py-2 font-semibold text-white disabled:opacity-50" style={{ backgroundColor: 'var(--accent-color)' }}>{isSavingRoom ? t('Saving...') : t('Save Changes')}</button>
+                <button type="button" onClick={() => setEditingRoom(null)} disabled={isSavingRoom} className="flex-1 rounded-lg py-2" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>{t('Cancel')}</button>
+              </div>
             </div>
           </div>
         </div>

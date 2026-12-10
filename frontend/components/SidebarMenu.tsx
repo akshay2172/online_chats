@@ -61,6 +61,7 @@ interface SidebarMenuProps {
     onJoinRoom: (roomId: string) => void;
     onLeaveRoom: (roomId: string) => void;
     onDeleteRoom: (roomId: string) => void;
+    onUpdateRoom?: (roomId: string, updates: { displayName?: string; description?: string; avatar?: string }) => Promise<void>;
     onCreateInvite?: (roomName: string) => Promise<string | null>;
     onSwitchRoom: (roomId: string) => void;
     onUnbanUser: (room: string, username: string) => void;
@@ -341,6 +342,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         onJoinRoom={props.onJoinRoom}
                         onLeaveRoom={props.onLeaveRoom}
                         onDeleteRoom={props.onDeleteRoom}
+                        onUpdateRoom={props.onUpdateRoom}
                         onCreateInvite={props.onCreateInvite}
                         onSwitchRoom={props.onSwitchRoom}
                         onUnbanUser={props.onUnbanUser}

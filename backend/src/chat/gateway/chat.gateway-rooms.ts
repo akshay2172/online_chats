@@ -82,13 +82,12 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
 
       // Only the built-in public lobby may be bootstrapped on join.
       // Custom rooms must be created explicitly via `createRoom`.
-      if (!roomDoc) {
-        if (room === 'general') {
-          roomDoc = await this.chatService.findOrCreatePublicRoom('general', username);
-        } else {
-          client.emit('error', { status: 404, message: 'Room not found' });
-          return;
-        }
+      if (/^general$/i.test(room)) {
+        // Also repairs older General records that were attributed to the first joiner.
+        roomDoc = await this.chatService.findOrCreatePublicRoom();
+      } else if (!roomDoc) {
+        client.emit('error', { status: 404, message: 'Room not found' });
+        return;
       }
 
       // Re-check after the atomic upsert: a concurrent request may have
@@ -169,12 +168,14 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       if (roomDoc) {
         client.emit('roomInfo', {
           name: roomDoc.name,
+          displayName: roomDoc.displayName || roomDoc.name,
           description: roomDoc.description,
           type: roomDoc.type,
         });
       } else if (room === 'general') {
         client.emit('roomInfo', {
           name: 'general',
+          displayName: 'General',
           description: 'General public room',
           type: 'public',
         });
@@ -201,12 +202,14 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       if (roomDoc && (await this.authorizeRoomAccess(client, roomName))) {
         client.emit('roomInfo', {
           name: roomDoc.name,
+          displayName: roomDoc.displayName || roomDoc.name,
           description: roomDoc.description,
           type: roomDoc.type,
         });
       } else if (roomName === 'general') {
         client.emit('roomInfo', {
           name: 'general',
+          displayName: 'General',
           description: 'General public room',
           type: 'public',
         });
@@ -252,6 +255,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       client.emit('roomInfo', {
         _id: room._id.toString(),
         name: room.name,
+        displayName: room.displayName || room.name,
         description: room.description,
         type: room.type,
       });
@@ -336,6 +340,81 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
     }
   }
 
+
+
+  @SubscribeMessage('updateRoom')
+  async handleUpdateRoom(
+    @MessageBody() data: Dto.UpdateRoomDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @Ack() ack?: (response: { success: boolean; message?: string }) => void,
+  ) {
+    const fail = (message: string, status?: number) => {
+      if (ack) ack({ success: false, message });
+      else client.emit('error', { status, message });
+    };
+
+    try {
+      const identity = client.data.user;
+      if (identity?.type !== 'access' || !identity.userId || !identity.username) {
+        return fail('Authentication required to edit a room.', 401);
+      }
+      const actor = await this.chatService.getUserById(identity.userId);
+      if (!actor || actor.username !== identity.username) return fail('Authentication required.', 401);
+
+      const room = await this.chatService.getRoomById(data.roomId);
+      if (!room || !room.isActive) return fail('Room not found.', 404);
+
+      const isSystemRoom = !!room.isSystemRoom || /^general$/i.test(room.name);
+      const isPlatformOwner = this.chatService.isOwner(actor.username);
+      const isPlatformAdmin = actor.globalRole === 'admin';
+      const isRoomMember = room.members?.includes(actor.username) || room.createdBy === actor.username;
+      const isRoomModerator = room.moderators?.includes(actor.username);
+      const canEdit = isSystemRoom
+        ? isPlatformOwner || isPlatformAdmin
+        : isPlatformOwner || room.createdBy === actor.username
+          || (isRoomMember && (isPlatformAdmin || actor.globalRole === 'global_mod' || isRoomModerator));
+      if (!canEdit) return fail('You are not allowed to edit this room.', 403);
+
+      const updates: { displayName?: string; description?: string; avatar?: string } = {};
+      if (data.displayName !== undefined) updates.displayName = InputSanitizer.sanitizeRoomName(data.displayName);
+      if (data.description !== undefined) updates.description = InputSanitizer.sanitizeText(data.description, 500);
+      if (data.avatar !== undefined) {
+        const avatar = data.avatar.trim();
+        if (avatar && !avatar.startsWith('/uploads/') && !/^https:\/\//i.test(avatar)) {
+          return fail('Room icon must use an HTTPS URL or an uploaded image.');
+        }
+        updates.avatar = avatar;
+      }
+
+      const updated = await this.chatService.updateRoom(data.roomId, updates);
+      if (!updated) return fail('Room could not be updated.', 404);
+
+      const payload = this.serializeRoom(updated);
+      ack?.({ success: true });
+      this.server.to(updated.name).emit('roomInfo', {
+        name: updated.name,
+        displayName: updated.displayName || updated.name,
+        description: updated.description || '',
+        type: updated.type,
+        avatar: updated.avatar,
+      });
+      this.server.emit('roomUpdated', payload);
+      if (updated.type === 'public') {
+        this.server.emit('roomListUpdated', (await this.chatService.getAllPublicRooms()).map(room => this.serializeRoom(room)));
+      }
+
+      const recipients = new Set<string>([...(updated.members || []), actor.username]);
+      for (const member of recipients) {
+        const socketIds = await this.chatService.getUserSocketIds(member);
+        if (!socketIds.length) continue;
+        const rooms = (await this.chatService.getRoomsVisibleToUser(member)).map(room => this.serializeRoom(room));
+        socketIds.forEach(socketId => this.server.to(socketId).emit('roomsList', rooms));
+      }
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'updateRoom', user: client.data.user?.username });
+      fail(error instanceof Error ? error.message : 'Failed to update room.');
+    }
+  }
 
 
   @SubscribeMessage('joinRoomById')
@@ -432,22 +511,32 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
         return;
       }
 
-      const requestUser = client.data.user?.username;
-      if (!requestUser) {
+      const identity = client.data.user;
+      if (identity?.type !== 'access' || !identity.userId || !identity.username) {
         client.emit('error', { message: 'Authentication required to delete a room.' });
         return;
       }
+      const actor = await this.chatService.getUserById(identity.userId);
+      if (!actor || actor.username !== identity.username) {
+        client.emit('error', { message: 'Authentication required to delete a room.' });
+        return;
+      }
+      const requestUser = actor.username;
 
-      if (/^general$/i.test(room.name)) {
+      if (room.isSystemRoom || /^general$/i.test(room.name)) {
         client.emit('error', { message: 'The general room cannot be deleted.' });
         return;
       }
 
       // ðŸ‘‘ Owner can delete ANY room regardless of ownership
-      const isOwner = this.chatService.isOwner(requestUser);
-      const isAdmin = await this.chatService.isGlobalModOrAdmin(requestUser);
-      if (!isOwner && !isAdmin && room.createdBy !== requestUser) {
-        client.emit('error', { message: 'Only the room owner or platform staff can delete rooms.' });
+      const isPlatformOwner = this.chatService.isOwner(requestUser);
+      const isRoomMember = room.members?.includes(requestUser) || room.createdBy === requestUser;
+      const isRoomModerator = room.moderators?.includes(requestUser);
+      const isPlatformStaff = actor.globalRole === 'admin' || actor.globalRole === 'global_mod';
+      const canDelete = isPlatformOwner || room.createdBy === requestUser
+        || (isRoomMember && (isPlatformStaff || isRoomModerator));
+      if (!canDelete) {
+        client.emit('error', { message: 'You can delete only rooms you created or rooms you manage as a member.' });
         return;
       }
 

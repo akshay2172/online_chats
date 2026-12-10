@@ -105,7 +105,7 @@ export default function Room() {
     const [roomCountInfo, setRoomCountInfo] = useState<{ created: number; limit: number } | undefined>(undefined);
     const [roomBans, setRoomBans] = useState<any[]>([]);
     const [roomMutes, setRoomMutes] = useState<any[]>([]);
-    const [currentRoomInfo, setCurrentRoomInfo] = useState<{ name?: string; description?: string; type?: string } | null>(null);
+    const [currentRoomInfo, setCurrentRoomInfo] = useState<{ name?: string; displayName?: string; description?: string; type?: string; avatar?: string } | null>(null);
 
     const [siteUsers, setSiteUsers] = useState<any[]>([]);
     
@@ -466,7 +466,7 @@ export default function Room() {
         };
 
         const onRoomInfo = (data: any) => {
-            setCurrentRoomInfo({ name: data.name, description: data.description, type: data.type });
+            setCurrentRoomInfo({ name: data.name, displayName: data.displayName || data.name, description: data.description, type: data.type, avatar: data.avatar });
         };
 
         socket.on('roomInfo', onRoomInfo);
@@ -525,6 +525,10 @@ export default function Room() {
         socket.on('updateUsers', setUsers);
         socket.on('siteUsersList', setSiteUsers);
         socket.on('roomsList', setRooms);
+        socket.on('roomUpdated', (updatedRoom: any) => {
+            const updatedId = updatedRoom.id || updatedRoom._id;
+            setRooms(previous => previous.map(room => (room.id || room._id) === updatedId ? { ...room, ...updatedRoom } : room));
+        });
         socket.on('roomDeleted', (data: any) => {
             const deletedId = data?.roomId;
             const deletedName = data?.name;
@@ -877,6 +881,7 @@ export default function Room() {
             socket.off('updateUsers');
             socket.off('siteUsersList');
             socket.off('roomsList');
+            socket.off('roomUpdated');
             socket.off('roomListUpdated');
             socket.off('roomCreated');
             socket.off('roomDeleted');
@@ -1366,6 +1371,21 @@ export default function Room() {
                 })}
                 onLeaveRoom={(roomName) => socket.emit('leaveRoom', { room: roomName })}
                 onDeleteRoom={(roomId) => socket.emit('deleteRoom', { roomId })}
+                onUpdateRoom={(roomId, updates) => new Promise((resolve, reject) => {
+                    let settled = false;
+                    const timeout = setTimeout(() => {
+                        if (settled) return;
+                        settled = true;
+                        reject(new Error(t('Room update timed out. Please try again.')));
+                    }, 10000);
+                    socket.emit('updateRoom', { roomId, ...updates }, (response: { success: boolean; message?: string }) => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timeout);
+                        if (response?.success) resolve();
+                        else reject(new Error(response?.message || t('Failed to update room. Please try again.')));
+                    });
+                })}
                 onCreateInvite={handleCreateInvite}
                 onSwitchRoom={(roomName) => router.push({
                     pathname: `/room/${roomName}`,
@@ -1448,13 +1468,17 @@ export default function Room() {
                                         </span>
                                     )}
                                 </button>
-                                <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-blue-600 rounded-full flex items-center justify-center text-white font-semibold shrink-0 shadow-sm">
-                                    {typeof id === 'string' && id.length > 0 ? id.charAt(0).toUpperCase() : '?'}
-                                </div>
+                                {currentRoomInfo?.avatar ? (
+                                    <img src={currentRoomInfo.avatar} alt="" className="w-10 h-10 rounded-full object-cover shrink-0 shadow-sm" />
+                                ) : (
+                                    <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-blue-600 rounded-full flex items-center justify-center text-white font-semibold shrink-0 shadow-sm">
+                                        {(currentRoomInfo?.displayName || id)?.charAt(0).toUpperCase() || '?'}
+                                    </div>
+                                )}
                                 <div className="min-w-0">
                                     <h2 className="text-lg font-bold truncate capitalize" style={{ color: 'var(--text-primary)' }}>
                                         {/* FIX: Handle undefined id */}
-                                        {currentRoomInfo?.name || (id && typeof id === 'string' ? id : t('Loading...'))}
+                                        {currentRoomInfo?.displayName || currentRoomInfo?.name || (id && typeof id === 'string' ? id : t('Loading...'))}
                                     </h2>
                                     <span className="text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
                                         {messages.length} {t('messages')} • {users.length} {t('users')}

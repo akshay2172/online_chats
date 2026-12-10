@@ -740,15 +740,15 @@ export class ChatService {
     throw new RoomCreationError('Room creation is busy. Please try again.');
   }
 
-  async findOrCreatePublicRoom(name: string, username: string): Promise<RoomDocument> {
+  async findOrCreatePublicRoom(): Promise<RoomDocument> {
     return await this.roomModel.findOneAndUpdate(
-      { name, isActive: true },
+      { name: /^general$/i },
       {
+        $set: { isSystemRoom: true, displayName: 'General', type: 'public' },
+        $unset: { createdBy: 1 },
         $setOnInsert: {
-          name,
-          createdBy: username,
-          members: [username],
-          type: 'public',
+          name: 'general',
+          members: [],
           isActive: true,
         },
       },
@@ -795,9 +795,23 @@ export class ChatService {
   }
 
   async deleteRoom(roomId: string): Promise<RoomDocument | null> {
+    const room = await this.roomModel.findById(roomId).select('name isSystemRoom').exec();
+    if (!room || room.isSystemRoom || /^general$/i.test(room.name)) return null;
     return await this.roomModel
       .findByIdAndUpdate(roomId, { isActive: false }, { new: true })
       .exec();
+  }
+
+  async updateRoom(
+    roomId: string,
+    updates: { displayName?: string; description?: string; avatar?: string },
+  ): Promise<RoomDocument | null> {
+    const room = await this.roomModel.findById(roomId).exec();
+    if (!room) return null;
+    if (updates.displayName !== undefined) room.displayName = updates.displayName;
+    if (updates.description !== undefined) room.description = updates.description;
+    if (updates.avatar !== undefined) room.avatar = updates.avatar || undefined;
+    return room.save();
   }
 
   async promoteUser(roomName: string, username: string, role: 'moderator' | 'member'): Promise<RoomDocument | null> {
