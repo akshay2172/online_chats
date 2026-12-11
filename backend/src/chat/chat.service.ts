@@ -36,7 +36,24 @@ export class RoomCreationError extends Error {
 }
 
 @Injectable()
-export class ChatService {
+export class ChatService implements OnModuleInit {
+
+  async onModuleInit() {
+    if (!this.redisService) return;
+    try {
+      const keys = await this.redis.keys('user:sockets:*');
+      if (keys && keys.length > 0) {
+        await this.redis.del(keys);
+      }
+      await this.userModel.updateMany(
+        { status: { $in: ['online', 'away', 'busy', 'dnd'] } },
+        { $set: { status: 'offline' } },
+      );
+    } catch (error) {
+      console.error('Failed to reset stale presence on startup:', error);
+    }
+  }
+
 
   constructor(
     @InjectModel(Message.name) private messageModel: Model<MessageDocument>,
@@ -309,7 +326,11 @@ export class ChatService {
         const globalRole = this.getEffectiveGlobalRole(u.name, dbUser?.globalRole);
         const displayName = dbUser?.displayName || u.displayName || u.name;
         const avatar = dbUser?.avatar || null;
-        const status = dbUser?.preferences?.showOnlineStatus === false ? 'offline' : u.status;
+        const isGuest = (u.name || '').startsWith('Guest_');
+        const socketIds = isGuest ? ['guest'] : await this.getUserSocketIds(u.name);
+        const connected = isGuest || socketIds.length > 0;
+        const baseStatus = connected ? (dbUser?.status || u.status || 'online') : 'offline';
+        const status = dbUser?.preferences?.showOnlineStatus === false ? 'offline' : baseStatus;
 
         return { ...u, role, globalRole, displayName, avatar, status };
       })
@@ -318,8 +339,14 @@ export class ChatService {
     return usersWithRoles;
   }
 
-  getVisibleStatus(user: { status?: string; preferences?: User['preferences'] }): string {
-    return user.preferences?.showOnlineStatus === false ? 'offline' : user.status || 'offline';
+    async getVisibleStatus(user: { username?: string; status?: string; preferences?: User['preferences'] }): Promise<string> {
+    if (user?.preferences?.showOnlineStatus === false) return 'offline';
+    const username = user?.username;
+    if (username && !username.startsWith('Guest_')) {
+      const socketIds = await this.getUserSocketIds(username);
+      if (!socketIds || socketIds.length === 0) return 'offline';
+    }
+    return user?.status || 'offline';
   }
 
   // Ban Management (uses RoomBan schema for audit trail & temp bans)
@@ -1255,7 +1282,12 @@ export class ChatService {
   }
 
   async getUserSocketIds(username: string): Promise<string[]> {
-    return await this.redis.sMembers(`user:sockets:${username}`);
+    if (!this.redisService) return [];
+    try {
+      return await this.redis.sMembers(`user:sockets:${username}`);
+    } catch {
+      return [];
+    }
   }
 
   async getOrCreateDMConversation(user1: string, user2: string): Promise<DMConversationDocument> {
@@ -1376,13 +1408,17 @@ export class ChatService {
           .select('username avatar status bio displayName preferences')
           .lean();
 
-        const { preferences: otherPreferences, ...publicOtherUser } = otherUser || {};
+                const { preferences: otherPreferences, ...publicOtherUser } = otherUser || {};
+        const otherSocketIds = otherUser ? await this.getUserSocketIds(otherUsername) : [];
+        const otherConnected = otherSocketIds.length > 0;
         return {
           ...conv,
           otherUser: otherUser
             ? {
                 ...publicOtherUser,
-                status: otherPreferences?.showOnlineStatus === false ? 'offline' : otherUser.status,
+                status: (otherPreferences?.showOnlineStatus === false || !otherConnected)
+                  ? 'offline'
+                  : (otherUser.status || 'online'),
               }
             : { username: otherUsername, avatar: null, status: 'offline' },
           unreadCount: conv.unreadCount instanceof Map
@@ -1614,7 +1650,12 @@ export class ChatService {
       age: (user as any).age,
       country: user.country,
       gender: user.gender,
-      status: user.preferences?.showOnlineStatus === false ? 'offline' : user.status || 'offline',
+      status: await (async () => {
+        if (user.preferences?.showOnlineStatus === false) return 'offline';
+        const socketIds = await this.getUserSocketIds(user.username);
+        if (!socketIds || socketIds.length === 0) return 'offline';
+        return user.status || 'online';
+      })(),
       lastSeen: user.preferences?.lastSeenVisibility === 'nobody' ? undefined : user.lastSeen,
       canViewLastSeen: user.preferences?.lastSeenVisibility !== 'nobody',
       globalRole: this.getEffectiveGlobalRole(user.username, user.globalRole),
@@ -1690,7 +1731,12 @@ export class ChatService {
           fromUser: user
             ? {
                 ...publicUser,
-                status: preferences?.showOnlineStatus === false ? 'offline' : user.status,
+                                status: await (async () => {
+                  if (preferences?.showOnlineStatus === false) return 'offline';
+                  const socketIds = await this.getUserSocketIds(user.username);
+                  if (!socketIds || socketIds.length === 0) return 'offline';
+                  return user.status || 'online';
+                })(),
               }
             : { username: req.from },
         };
@@ -1721,7 +1767,12 @@ export class ChatService {
         const { preferences, ...publicUser } = user;
         return {
           ...publicUser,
-          status: preferences?.showOnlineStatus === false ? 'offline' : user.status,
+          status: await (async () => {
+            if (preferences?.showOnlineStatus === false) return 'offline';
+            const socketIds = await this.getUserSocketIds(user.username);
+            if (!socketIds || socketIds.length === 0) return 'offline';
+            return user.status || 'online';
+          })(),
         };
       }),
     );
@@ -1754,9 +1805,17 @@ export class ChatService {
       { isPlatformBanned: { $ne: true } },
       { username: 1, displayName: 1, avatar: 1, gender: 1, country: 1, status: 1, globalRole: 1, bio: 1, preferences: 1 },
     ).lean();
-    return users.map(({ preferences, ...user }) => ({
-      ...user,
-      status: preferences?.showOnlineStatus === false ? 'offline' : user.status,
-    }));
+    const enriched = await Promise.all(
+      users.map(async ({ preferences, ...user }) => {
+        const socketIds = await this.getUserSocketIds(user.username);
+        return {
+          ...user,
+          status: (preferences?.showOnlineStatus === false || socketIds.length === 0)
+            ? 'offline'
+            : (user.status || 'online'),
+        };
+      }),
+    );
+    return enriched;
   }
 }

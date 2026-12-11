@@ -1051,3 +1051,222 @@ test('RELIABILITY: two tabs for one user keep the user online when one closes', 
   socketFor('alice').emit('sendMessage', { room: rooms.pub, message: text });
   await socketFor('alice').waitFor('receiveMessage', { predicate: (m) => m && m.message === text });
 });
+
+// ------------------------------------------------------------------ DM FOLLOW-UP SECURITY
+
+test('SECURITY: an outsider cannot edit or delete another pair DM message', async () => {
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.bob });
+  const started = await socketFor('alice').expect('dmConversationStarted');
+  const conversationId = started.conversation._id;
+
+  socketFor('alice').clear();
+  const text = `protected dm ${Date.now()}`;
+  socketFor('alice').emit('sendDMMessage', {
+    conversationId,
+    receiver: users.bob,
+    message: text,
+  });
+  const received = await socketFor('alice').waitFor('receiveDMMessage', {
+    predicate: (m) => m && m.message === text,
+  });
+  const messageId = received._id;
+
+  const before = await db.collection('dmmessages').findOne({
+    _id: new mongoose.Types.ObjectId(messageId),
+  });
+
+  socketFor('carol').clear();
+  socketFor('carol').emit('editDMMessage', {
+    messageId,
+    conversationId,
+    newMessage: 'outsider edit',
+  });
+  await pause(700);
+  let after = await db.collection('dmmessages').findOne({
+    _id: new mongoose.Types.ObjectId(messageId),
+  });
+  assert.notEqual(after.message, 'outsider edit', 'an outsider must not edit the message');
+  assert.ok(
+    socketFor('carol').has('error'),
+    'an outsider edit must be rejected with an authorization error',
+  );
+
+  socketFor('carol').clear();
+  socketFor('carol').emit('deleteDMMessage', { messageId, conversationId });
+  await pause(700);
+  after = await db.collection('dmmessages').findOne({
+    _id: new mongoose.Types.ObjectId(messageId),
+  });
+  assert.ok(after, 'an outsider must not delete the message');
+  assert.notEqual(after.isDeleted, true);
+  assert.ok(
+    socketFor('carol').has('error'),
+    'an outsider delete must be rejected with an authorization error',
+  );
+
+  // The legitimate sender can still edit and delete the same message.
+  socketFor('alice').clear();
+  socketFor('bob').clear();
+  socketFor('alice').emit('editDMMessage', {
+    messageId,
+    conversationId,
+    newMessage: 'sender edit',
+  });
+  await socketFor('bob').waitFor('dmMessageEdited', {
+    predicate: (m) => m && m.message && m.message._id === messageId,
+    timeout: 4000,
+  }).catch(() => null);
+  let stored = await db.collection('dmmessages').findOne({
+    _id: new mongoose.Types.ObjectId(messageId),
+  });
+  assert.equal(stored.message, 'sender edit');
+
+  socketFor('alice').clear();
+  socketFor('bob').clear();
+  socketFor('alice').emit('deleteDMMessage', { messageId, conversationId });
+  await socketFor('bob').waitFor('dmMessageDeleted', {
+    predicate: (p) => p && p.messageId === messageId,
+    timeout: 4000,
+  }).catch(() => null);
+  stored = await db.collection('dmmessages').findOne({
+    _id: new mongoose.Types.ObjectId(messageId),
+  });
+  assert.equal(stored, null, 'the sender delete must remove the message');
+});
+
+test('SECURITY: DM edit and delete reject a mismatched conversation ID', async () => {
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.carol });
+  const started = await socketFor('alice').expect('dmConversationStarted');
+  const conversationId = started.conversation._id;
+
+  socketFor('alice').clear();
+  const text = `wrong conversation id ${Date.now()}`;
+  socketFor('alice').emit('sendDMMessage', {
+    conversationId,
+    receiver: users.carol,
+    message: text,
+  });
+  const received = await socketFor('alice').waitFor('receiveDMMessage', {
+    predicate: (m) => m && m.message === text,
+  });
+  const messageId = received._id;
+
+  // A syntactically valid conversation id that is not a real conversation.
+  const wrongConversationId = new mongoose.Types.ObjectId().toString();
+
+  socketFor('alice').clear();
+  socketFor('alice').emit('editDMMessage', {
+    messageId,
+    conversationId: wrongConversationId,
+    newMessage: 'should not apply',
+  });
+  await pause(700);
+  let stored = await db.collection('dmmessages').findOne({
+    _id: new mongoose.Types.ObjectId(messageId),
+  });
+  assert.notEqual(stored.message, 'should not apply');
+
+  socketFor('alice').clear();
+  socketFor('alice').emit('deleteDMMessage', {
+    messageId,
+    conversationId: wrongConversationId,
+  });
+  await pause(700);
+  stored = await db.collection('dmmessages').findOne({
+    _id: new mongoose.Types.ObjectId(messageId),
+  });
+  assert.ok(stored, 'a mismatched conversation id must not delete the message');
+
+  // A message id from another conversation must also be rejected.
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.bob });
+  const second = await socketFor('alice').expect('dmConversationStarted');
+  const secondConversationId = second.conversation._id;
+  socketFor('alice').clear();
+  const otherText = `other conversation ${Date.now()}`;
+  socketFor('alice').emit('sendDMMessage', {
+    conversationId: secondConversationId,
+    receiver: users.bob,
+    message: otherText,
+  });
+  const otherReceived = await socketFor('alice').waitFor('receiveDMMessage', {
+    predicate: (m) => m && m.message === otherText,
+  });
+
+  socketFor('alice').clear();
+  socketFor('alice').emit('editDMMessage', {
+    messageId: otherReceived._id,
+    conversationId,
+    newMessage: 'cross conversation edit',
+  });
+  await pause(700);
+  let otherStored = await db.collection('dmmessages').findOne({
+    _id: new mongoose.Types.ObjectId(otherReceived._id),
+  });
+  assert.notEqual(otherStored.message, 'cross conversation edit');
+
+  socketFor('alice').clear();
+  socketFor('alice').emit('deleteDMMessage', {
+    messageId: otherReceived._id,
+    conversationId,
+  });
+  await pause(700);
+  otherStored = await db.collection('dmmessages').findOne({
+    _id: new mongoose.Types.ObjectId(otherReceived._id),
+  });
+  assert.ok(otherStored, 'a message from another conversation must not be deleted');
+});
+
+test('DM: simultaneous reactions from two users are both stored', async () => {
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.bob });
+  const started = await socketFor('alice').expect('dmConversationStarted');
+  const conversationId = started.conversation._id;
+
+  socketFor('alice').clear();
+  const text = `react to me ${Date.now()}`;
+  socketFor('alice').emit('sendDMMessage', {
+    conversationId,
+    receiver: users.bob,
+    message: text,
+  });
+  const received = await socketFor('alice').waitFor('receiveDMMessage', {
+    predicate: (m) => m && m.message === text,
+  });
+  const messageId = received._id;
+
+  socketFor('alice').clear();
+  socketFor('bob').clear();
+  socketFor('alice').emit('reactDMMessage', {
+    conversationId,
+    messageId,
+    emoji: '👍',
+    action: 'add',
+  });
+  socketFor('bob').emit('reactDMMessage', {
+    conversationId,
+    messageId,
+    emoji: '👍',
+    action: 'add',
+  });
+
+  await pause(1200);
+  const stored = await db.collection('dmmessages').findOne({
+    _id: new mongoose.Types.ObjectId(messageId),
+  });
+  const reaction = (stored.reactions || []).find((item) => item.emoji === '👍');
+  assert.ok(reaction, 'the reaction must be stored');
+  assert.ok(reaction.users.includes(users.alice), 'alice reaction must remain stored');
+  assert.ok(reaction.users.includes(users.bob), 'bob reaction must remain stored');
+
+  assert.ok(
+    socketFor('bob').events.some((entry) => entry.event === 'dmMessageReaction'),
+    'the other participant must receive the reaction event',
+  );
+  assert.ok(
+    socketFor('alice').events.some((entry) => entry.event === 'dmMessageReaction'),
+    'the sender must receive the reaction event',
+  );
+});

@@ -398,3 +398,19 @@ The 7 defects are fixed and covered.
 **Not ready for production** until email is tested with a real provider, the
 load numbers are repeated on production-like hardware with more than one node,
 and the open gaps in section 10 are closed.
+
+---
+
+## 13. Follow-up update (2026-12-11)
+
+After Phase 2, code review found one more authorization gap in the DM gateway:
+`handleDeleteDMMessage` and `handleEditDMMessage` did not call `canAccessDM()`.
+
+- Fixed in `backend/src/chat/gateway/chat.gateway-direct-messages.ts`.
+- Added 3 regression tests to `backend/test/live/phase2.test.js`.
+- Phase 2 live test count is now 54, all passing.
+- The full verification run is recorded in `QA_PHASE_2_FOLLOWUP_REPORT.md`.
+
+Suspension appeals remain limited to permanent platform bans by product policy.
+Suspended users can reach `/appeals`, but the appeal service rejects them because
+they are not platform-banned.

@@ -171,6 +171,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
           displayName: roomDoc.displayName || roomDoc.name,
           description: roomDoc.description,
           type: roomDoc.type,
+          avatar: roomDoc.avatar,
         });
       } else if (room === 'general') {
         client.emit('roomInfo', {
@@ -205,6 +206,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
           displayName: roomDoc.displayName || roomDoc.name,
           description: roomDoc.description,
           type: roomDoc.type,
+          avatar: roomDoc.avatar,
         });
       } else if (roomName === 'general') {
         client.emit('roomInfo', {

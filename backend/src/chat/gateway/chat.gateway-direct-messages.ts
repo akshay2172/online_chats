@@ -90,7 +90,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
             username: targetUser.username,
             avatar: targetUser.avatar,
             displayName: targetUser.displayName,
-            status: this.chatService.getVisibleStatus(targetUser),
+            status: await this.chatService.getVisibleStatus(targetUser),
           }
         });
         return;
@@ -106,7 +106,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
             username: targetUser.username,
             avatar: targetUser.avatar,
             displayName: targetUser.displayName,
-            status: this.chatService.getVisibleStatus(targetUser),
+            status: await this.chatService.getVisibleStatus(targetUser),
           }
         });
         return;
@@ -121,7 +121,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
             username: targetUser.username,
             avatar: targetUser.avatar,
             displayName: targetUser.displayName,
-            status: this.chatService.getVisibleStatus(targetUser),
+            status: await this.chatService.getVisibleStatus(targetUser),
           },
         });
         return;
@@ -138,7 +138,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         otherUser: {
           username: targetUser.username,
           avatar: targetUser.avatar,
-          status: this.chatService.getVisibleStatus(targetUser),
+          status: await this.chatService.getVisibleStatus(targetUser),
           displayName: targetUser.displayName,
           bio: targetUser.bio,
         },
@@ -549,9 +549,23 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       const username = client.data.user?.username;
       if (!username) return;
 
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
+        this.denyDMAccess(client);
+        return;
+      }
+      if (targetMessage.sender !== username) {
+        this.denyDMAccess(client);
+        return;
+      }
+
       const success = await this.chatService.softDeleteDMMessage(data.messageId, username);
       if (success) {
-        const conversation = await this.chatService.getDMConversationById(data.conversationId);
+        const conversation = await this.chatService.getDMConversationById(String(targetMessage.conversationId));
         if (conversation) {
           for (const p of conversation.participants) {
             const sockets = await this.chatService.getUserSocketIds(p);
@@ -574,10 +588,24 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       const username = client.data.user?.username;
       if (!username) return;
 
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
+        this.denyDMAccess(client);
+        return;
+      }
+      if (targetMessage.sender !== username) {
+        this.denyDMAccess(client);
+        return;
+      }
+
       const sanitized = InputSanitizer.sanitizeMessage(data.newMessage);
       const msg = await this.chatService.editDMMessage(data.messageId, sanitized, username);
       if (msg) {
-        const conversation = await this.chatService.getDMConversationById(data.conversationId);
+        const conversation = await this.chatService.getDMConversationById(String(targetMessage.conversationId));
         if (conversation) {
           for (const p of conversation.participants) {
             const sockets = await this.chatService.getUserSocketIds(p);

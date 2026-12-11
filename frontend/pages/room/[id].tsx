@@ -16,6 +16,7 @@ import { useLanguageRegion } from '../_app';
 import DMFloatingCard from '../../components/DMFloatingCard';
 import { SearchMessage, SearchFilters } from '../../components/SearchPanel';
 import { getInviteLink, isLocalInviteLink } from '../../utils/invite-link';
+import { resolveMediaUrl } from '../../utils/media-url';
 
 const API_BASE_URL = (
     process.env.NEXT_PUBLIC_API_URL ||
@@ -528,6 +529,17 @@ export default function Room() {
         socket.on('roomUpdated', (updatedRoom: any) => {
             const updatedId = updatedRoom.id || updatedRoom._id;
             setRooms(previous => previous.map(room => (room.id || room._id) === updatedId ? { ...room, ...updatedRoom } : room));
+            setCurrentRoomInfo(previous => {
+                if (previous && previous.name !== updatedRoom.name) return previous;
+                if (!previous && updatedRoom.name !== id) return previous;
+                return {
+                    name: updatedRoom.name,
+                    displayName: updatedRoom.displayName || updatedRoom.name,
+                    description: updatedRoom.description || '',
+                    type: updatedRoom.type,
+                    avatar: updatedRoom.avatar || '',
+                };
+            });
         });
         socket.on('roomDeleted', (data: any) => {
             const deletedId = data?.roomId;
@@ -1475,7 +1487,7 @@ export default function Room() {
                                     )}
                                 </button>
                                 {currentRoomInfo?.avatar ? (
-                                    <img src={currentRoomInfo.avatar} alt="" className="w-10 h-10 rounded-full object-cover shrink-0 shadow-sm" />
+                                    <img src={resolveMediaUrl(currentRoomInfo.avatar)} alt="" className="w-10 h-10 rounded-full object-cover shrink-0 shadow-sm" />
                                 ) : (
                                     <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-blue-600 rounded-full flex items-center justify-center text-white font-semibold shrink-0 shadow-sm">
                                         {(currentRoomInfo?.displayName || id)?.charAt(0).toUpperCase() || '?'}

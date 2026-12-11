@@ -1,5 +1,5 @@
 // frontend/components/RoomManager.tsx - ENHANCED WITH FULL ROOM MANAGEMENT
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Lock,
   Globe,
@@ -25,8 +25,10 @@ import {
   Clock,
   AlertTriangle,
   Pencil,
+  Upload,
 } from 'lucide-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
+import { resolveMediaUrl } from '../utils/media-url';
 
 interface Room {
   id: string;
@@ -105,6 +107,13 @@ export default function RoomManager({
   const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editAvatar, setEditAvatar] = useState('');
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const avatarFileInputRef = useRef<HTMLInputElement>(null);
+  const API_BASE_URL = (
+    process.env.NEXT_PUBLIC_API_URL ||
+    process.env.NEXT_PUBLIC_SOCKET_URL ||
+    'http://localhost:3001'
+  ).replace(/\/+$/, '');
   const [editError, setEditError] = useState('');
   const [isSavingRoom, setIsSavingRoom] = useState(false);
   const [isDeletingRoom, setIsDeletingRoom] = useState(false);
@@ -160,6 +169,39 @@ export default function RoomManager({
     setEditDescription(room.description || '');
     setEditAvatar(room.avatar || '');
     setEditError('');
+  };
+
+  const handleRoomAvatarUpload = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setEditError(t('Please choose an image file.'));
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setEditError(t('Image must be smaller than 5MB.'));
+      return;
+    }
+    setIsUploadingAvatar(true);
+    setEditError('');
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
+      const response = await fetch(`${API_BASE_URL}/api/upload`, {
+        method: 'POST',
+        body: formData,
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!response.ok) throw new Error(t('Upload failed. Please try again.'));
+      const data = await response.json();
+      if (!data?.url) throw new Error(t('Upload failed. Please try again.'));
+      setEditAvatar(data.url);
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : t('Upload failed. Please try again.'));
+    } finally {
+      setIsUploadingAvatar(false);
+      if (avatarFileInputRef.current) avatarFileInputRef.current.value = '';
+    }
   };
 
   const handleUpdateRoom = async () => {
@@ -257,7 +299,7 @@ export default function RoomManager({
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-2">
           {room.avatar
-            ? <img src={room.avatar} alt="" className="h-5 w-5 rounded object-cover" />
+            ? <img src={resolveMediaUrl(room.avatar)} alt="" className="h-5 w-5 rounded object-cover" />
             : getRoomTypeIcon(room.type)}
           <span className="font-medium">{room.displayName || room.name}</span>
           {room.type !== 'public' && (
@@ -537,13 +579,51 @@ export default function RoomManager({
                 {t('Description')}
                 <textarea value={editDescription} maxLength={500} onChange={event => setEditDescription(event.target.value)} rows={3} className="mt-1 w-full resize-none rounded-lg border p-3 outline-none" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }} />
               </label>
-              <label className="block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-                {t('Room icon URL')}
-                <input value={editAvatar} maxLength={2048} onChange={event => setEditAvatar(event.target.value)} placeholder={t('HTTPS URL or /uploads/...')} className="mt-1 w-full rounded-lg border p-3 outline-none" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }} />
-              </label>
+              <div className="block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {t('Room logo')}
+                <div className="mt-1 flex items-center gap-3">
+                  {editAvatar ? (
+                    <img src={resolveMediaUrl(editAvatar)} alt="" className="h-12 w-12 rounded-lg object-cover border" style={{ borderColor: 'var(--border-color)' }} />
+                  ) : (
+                    <div className="h-12 w-12 rounded-lg border flex items-center justify-center" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-muted)' }}>
+                      <Upload className="h-5 w-5" />
+                    </div>
+                  )}
+                  <input
+                    ref={avatarFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={event => {
+                      const file = event.target.files?.[0];
+                      if (file) void handleRoomAvatarUpload(file);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => avatarFileInputRef.current?.click()}
+                    disabled={isUploadingAvatar}
+                    className="px-3 py-2 rounded-lg border text-sm font-medium disabled:opacity-50"
+                    style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+                  >
+                    {isUploadingAvatar ? t('Uploading...') : t('Upload image')}
+                  </button>
+                  {editAvatar && (
+                    <button
+                      type="button"
+                      onClick={() => setEditAvatar('')}
+                      disabled={isUploadingAvatar}
+                      className="px-3 py-2 rounded-lg border text-sm font-medium disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+                    >
+                      {t('Remove')}
+                    </button>
+                  )}
+                </div>
+              </div>
               {editError && <p role="alert" className="text-sm text-red-500">{editError}</p>}
               <div className="flex gap-2">
-                <button type="button" onClick={() => void handleUpdateRoom()} disabled={isSavingRoom} className="flex-1 rounded-lg py-2 font-semibold text-white disabled:opacity-50" style={{ backgroundColor: 'var(--accent-color)' }}>{isSavingRoom ? t('Saving...') : t('Save Changes')}</button>
+                <button type="button" onClick={() => void handleUpdateRoom()} disabled={isSavingRoom || isUploadingAvatar} className="flex-1 rounded-lg py-2 font-semibold text-white disabled:opacity-50" style={{ backgroundColor: 'var(--accent-color)' }}>{isSavingRoom ? t('Saving...') : isUploadingAvatar ? t('Uploading...') : t('Save Changes')}</button>
                 <button type="button" onClick={() => setEditingRoom(null)} disabled={isSavingRoom} className="flex-1 rounded-lg py-2" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>{t('Cancel')}</button>
               </div>
             </div>
