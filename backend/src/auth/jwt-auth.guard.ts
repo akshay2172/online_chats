@@ -52,7 +52,10 @@ export class JwtAuthGuard implements CanActivate {
 
             // 🚫 A token issued before a ban or a suspension must not keep working
             const path: string = (request.originalUrl || request.url || '').split('?')[0];
-            if (!request.user.isOwner && !SKIP_STATUS_CHECK.includes(path)) {
+            // Banned and suspended users must still reach the appeal routes;
+            // the appeal service itself checks the ban state and admin role.
+            const appealRoute = path === '/appeals' || path.startsWith('/appeals/');
+            if (!request.user.isOwner && !appealRoute && !SKIP_STATUS_CHECK.includes(path)) {
                 const blockMessage = await this.accountStatus.getBlockMessage(request.user.username);
                 if (blockMessage) {
                     throw new ForbiddenException(blockMessage);

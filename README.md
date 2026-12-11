@@ -2,7 +2,7 @@
 
 ## Media feature configuration
 
-Room and direct-message uploads send the backend's relative `/uploads/...` URL and resolve it against `NEXT_PUBLIC_API_URL` (or `NEXT_PUBLIC_SOCKET_URL`) when displaying media. GIF search requires a Tenor API key configured as `NEXT_PUBLIC_TENOR_API_KEY` in the frontend environment before building/running the app. Do not commit API keys.
+Room and direct-message uploads send the backend's relative `/uploads/...` URL and resolve it against `NEXT_PUBLIC_API_URL` (or `NEXT_PUBLIC_SOCKET_URL`) when displaying media. GIF and sticker search requires a GIPHY API key configured as `NEXT_PUBLIC_GIPHY_API_KEY` in the frontend environment (`frontend/.env.local`) before building/running the app. Do not commit API keys. Restart the frontend after you change this value.
 
 ## 🎯 Issues Fixed
 

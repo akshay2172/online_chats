@@ -33,7 +33,7 @@ export class AppealService {
 
         // 3. Find who issued the ban (most recent 'ban' or 'platformBan' log entry)
         const banLog = await this.modLogModel
-            .findOne({ targetUser: username, action: { $in: ['platformBan', 'ban'] } })
+            .findOne({ targetUser: username, action: { $in: ['platformBan', 'platform_ban', 'ban'] } })
             .sort({ createdAt: -1 });
 
         return await this.appealModel.create({

@@ -595,6 +595,12 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       const removedUsers = await this.chatService.removeUserFromRoom(room, client.id);
       if (removedUsers.length === 0) return;
 
+      // Public membership is only a list, so drop it on leave to stop unbounded
+      // growth. Private membership is access control and must stay.
+      if (access.room.type === 'public' && !access.room.isSystemRoom) {
+        await this.chatService.removeMemberFromRoom(room, username);
+      }
+
       const remainingUsers = await this.chatService.getUsersInRoom(room);
       if (!remainingUsers.some(activeUser => activeUser.name === username)) {
         this.server.to(room).emit('userEvent', {

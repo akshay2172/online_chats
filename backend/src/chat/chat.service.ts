@@ -468,42 +468,92 @@ export class ChatService {
   }
 
   // Reactions
+  // The update is a single atomic pipeline on one document. A read-modify-write
+  // would drop a reaction when two users react at the same moment.
   async addReaction(messageId: string, emoji: string, username: string): Promise<MessageDocument | null> {
-    const message = await this.messageModel.findById(messageId);
-    if (!message) return null;
-
-    const reactions = message.reactions || [];
-    const existingReaction = reactions.find(r => r.emoji === emoji);
-
-    if (existingReaction) {
-      if (!existingReaction.users.includes(username)) {
-        existingReaction.users.push(username);
-      }
-    } else {
-      reactions.push({ emoji, users: [username] });
-    }
-
     return await this.messageModel
-      .findByIdAndUpdate(messageId, { reactions }, { new: true })
+      .findByIdAndUpdate(
+        messageId,
+        [
+          {
+            $set: {
+              reactions: {
+                $cond: [
+                  { $in: [emoji, { $ifNull: ['$reactions.emoji', []] }] },
+                  {
+                    $map: {
+                      input: { $ifNull: ['$reactions', []] },
+                      as: 'reaction',
+                      in: {
+                        $cond: [
+                          { $eq: ['$$reaction.emoji', emoji] },
+                          {
+                            emoji: '$$reaction.emoji',
+                            users: {
+                              $setUnion: [{ $ifNull: ['$$reaction.users', []] }, [username]],
+                            },
+                          },
+                          '$$reaction',
+                        ],
+                      },
+                    },
+                  },
+                  {
+                    $concatArrays: [
+                      { $ifNull: ['$reactions', []] },
+                      [{ emoji, users: [username] }],
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        { new: true, updatePipeline: true },
+      )
       .exec();
   }
 
   async removeReaction(messageId: string, emoji: string, username: string): Promise<MessageDocument | null> {
-    const message = await this.messageModel.findById(messageId);
-    if (!message) return null;
-
-    let reactions = message.reactions || [];
-    reactions = reactions
-      .map(r => {
-        if (r.emoji === emoji) {
-          return { emoji: r.emoji, users: r.users.filter(u => u !== username) };
-        }
-        return r;
-      })
-      .filter(r => r.users.length > 0);
-
     return await this.messageModel
-      .findByIdAndUpdate(messageId, { reactions }, { new: true })
+      .findByIdAndUpdate(
+        messageId,
+        [
+          {
+            $set: {
+              reactions: {
+                $filter: {
+                  input: {
+                    $map: {
+                      input: { $ifNull: ['$reactions', []] },
+                      as: 'reaction',
+                      in: {
+                        $cond: [
+                          { $eq: ['$$reaction.emoji', emoji] },
+                          {
+                            emoji: '$$reaction.emoji',
+                            users: {
+                              $filter: {
+                                input: { $ifNull: ['$$reaction.users', []] },
+                                as: 'user',
+                                cond: { $ne: ['$$user', username] },
+                              },
+                            },
+                          },
+                          '$$reaction',
+                        ],
+                      },
+                    },
+                  },
+                  as: 'reaction',
+                  cond: { $gt: [{ $size: { $ifNull: ['$$reaction.users', []] } }, 0] },
+                },
+              },
+            },
+          },
+        ],
+        { new: true, updatePipeline: true },
+      )
       .exec();
   }
 
@@ -1429,43 +1479,93 @@ export class ChatService {
     return await this.dmConversationModel.findById(conversationId).exec();
   }
 
+  // Atomic DM reactions: a read-modify-write loses one reaction when both
+  // participants react at the same moment (same defect class as QA-02).
   async addDMReaction(messageId: string, emoji: string, username: string): Promise<DMMessageDocument | null> {
-    const msg = await this.dmMessageModel.findById(messageId);
-    if (!msg) return null;
-
-    if (!msg.reactions) {
-      msg.reactions = [];
-    }
-
-    const reactIndex = msg.reactions.findIndex(r => r.emoji === emoji);
-    if (reactIndex >= 0) {
-      if (!msg.reactions[reactIndex].users.includes(username)) {
-        msg.reactions[reactIndex].users.push(username);
-      }
-    } else {
-      msg.reactions.push({ emoji, users: [username] });
-    }
-
-    // Must markModified because reactions might be a mixed type depending on schema
-    msg.markModified('reactions');
-    await msg.save();
-    return msg;
+    return await this.dmMessageModel
+      .findByIdAndUpdate(
+        messageId,
+        [
+          {
+            $set: {
+              reactions: {
+                $cond: [
+                  { $in: [emoji, { $ifNull: ['$reactions.emoji', []] }] },
+                  {
+                    $map: {
+                      input: { $ifNull: ['$reactions', []] },
+                      as: 'reaction',
+                      in: {
+                        $cond: [
+                          { $eq: ['$$reaction.emoji', emoji] },
+                          {
+                            emoji: '$$reaction.emoji',
+                            users: {
+                              $setUnion: [{ $ifNull: ['$$reaction.users', []] }, [username]],
+                            },
+                          },
+                          '$$reaction',
+                        ],
+                      },
+                    },
+                  },
+                  {
+                    $concatArrays: [
+                      { $ifNull: ['$reactions', []] },
+                      [{ emoji, users: [username] }],
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        { new: true, updatePipeline: true },
+      )
+      .exec();
   }
 
   async removeDMReaction(messageId: string, emoji: string, username: string): Promise<DMMessageDocument | null> {
-    const msg = await this.dmMessageModel.findById(messageId);
-    if (!msg || !msg.reactions) return null;
-
-    const reactIndex = msg.reactions.findIndex(r => r.emoji === emoji);
-    if (reactIndex >= 0) {
-      msg.reactions[reactIndex].users = msg.reactions[reactIndex].users.filter(u => u !== username);
-      if (msg.reactions[reactIndex].users.length === 0) {
-        msg.reactions.splice(reactIndex, 1);
-      }
-      msg.markModified('reactions');
-      await msg.save();
-    }
-    return msg;
+    return await this.dmMessageModel
+      .findByIdAndUpdate(
+        messageId,
+        [
+          {
+            $set: {
+              reactions: {
+                $filter: {
+                  input: {
+                    $map: {
+                      input: { $ifNull: ['$reactions', []] },
+                      as: 'reaction',
+                      in: {
+                        $cond: [
+                          { $eq: ['$$reaction.emoji', emoji] },
+                          {
+                            emoji: '$$reaction.emoji',
+                            users: {
+                              $filter: {
+                                input: { $ifNull: ['$$reaction.users', []] },
+                                as: 'reactionUser',
+                                cond: { $ne: ['$$reactionUser', username] },
+                              },
+                            },
+                          },
+                          '$$reaction',
+                        ],
+                      },
+                    },
+                  },
+                  as: 'reaction',
+                  cond: { $gt: [{ $size: '$$reaction.users' }, 0] },
+                },
+              },
+            },
+          },
+        ],
+        { new: true, updatePipeline: true },
+      )
+      .exec();
   }
 
   async softDeleteDMMessage(messageId: string, username: string): Promise<boolean> {

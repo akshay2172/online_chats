@@ -156,21 +156,22 @@ export class InputSanitizer {
       return false;
     }
 
+    // Only match real attack shapes. Plain words such as "delete", "update",
+    // "select" or single characters like ; | & ( ) appear in normal chat and
+    // must not block a message.
     const injectionPatterns = [
-      // MongoDB injection
-      /(\$where|\$ne|\$gt|\$gte|\$lt|\$lte|\$or|\$and|\$in|\$nin)/i,
+      // MongoDB operator injection in a query object
+      /(\$where|\$function|\$expr|\$ne|\$gt|\$gte|\$lt|\$lte|\$nin)\s*["']?\s*:/i,
 
-      // SQL injection
-      /(union|select|insert|update|delete|drop|create|alter|exec|execute|script)/i,
+      // SQL injection statements
+      /\b(union\s+select|insert\s+into|delete\s+from|update\s+\w+\s+set|drop\s+(table|database)|alter\s+table|exec(ute)?\s*\()/i,
+      /\b(or|and)\b\s+\d+\s*=\s*\d+/i,
 
       // XSS patterns
-      /(<script|javascript:|onerror=|onload=|onclick=|onmouseover=|onfocus=|onblur=)/i,
+      /(<script|javascript:|onerror\s*=|onload\s*=|onclick\s*=|onmouseover\s*=|onfocus\s*=|onblur\s*=)/i,
 
       // Command injection
-      /(;|\||&|`|\$\(|<\(|>\()/,
-
-      // LDAP injection
-      /(\*|\(|\)|&|\|)/,
+      /(\$\(|`[^`\s]+`)/,
     ];
 
     return injectionPatterns.some(pattern => pattern.test(input));

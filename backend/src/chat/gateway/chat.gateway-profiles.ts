@@ -1,6 +1,7 @@
 import { SubscribeMessage, MessageBody, ConnectedSocket } from '@nestjs/websockets';
 import { AuthenticatedSocket } from '../../../middleware/socket-auth.middleware';
 import { SecurityLogger } from '../../utils/security-logger';
+import { InputSanitizer } from '../../utils/input-sanitizer';
 import * as Dto from '../dto/chat.dto';
 
 
@@ -24,9 +25,29 @@ export abstract class ChatGatewayProfileHandlers extends ChatGatewayDirectMessag
         return;
       }
 
+      // Profile text is user-supplied and is shown to other users. Strip HTML and
+      // keep image fields on HTTPS or our own upload path (stored XSS guard).
+      const updates: Dto.ProfileUpdatesDto = { ...data.updates };
+      if (updates.displayName !== undefined) {
+        updates.displayName = InputSanitizer.sanitizeText(updates.displayName, 100);
+      }
+      if (updates.bio !== undefined) {
+        updates.bio = InputSanitizer.sanitizeText(updates.bio, 500);
+      }
+      for (const key of ['avatar', 'coverPhoto'] as const) {
+        const value = updates[key];
+        if (value !== undefined && value !== '' &&
+          !value.startsWith('/uploads/') && !/^https:\/\//i.test(value)) {
+          client.emit('error', {
+            message: 'Profile images must use an HTTPS URL or an uploaded image.',
+          });
+          return;
+        }
+      }
+
       const updatedUser = await this.chatService.updateUserProfile(
         authUsername,
-        data.updates,
+        updates,
       );
 
       if (updatedUser) {
@@ -35,7 +56,7 @@ export abstract class ChatGatewayProfileHandlers extends ChatGatewayDirectMessag
         rooms.forEach(room => {
           this.server.to(room.name).emit('userProfileUpdated', {
             username: authUsername,
-            updates: data.updates,
+            updates,
           });
         });
 

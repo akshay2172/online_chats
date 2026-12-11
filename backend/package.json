@@ -4,9 +4,12 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test --test-force-exit test/moderation-permission.service.test.js test/moderation-flow.test.js test/my-complaints.test.js test/moderation-logs.test.js test/role-management.test.js",
+    "test": "node --test --test-force-exit test/moderation-permission.service.test.js test/moderation-flow.test.js test/my-complaints.test.js test/moderation-logs.test.js test/role-management.test.js test/input-sanitizer.test.js",
     "start": "nest start",
-    "start:dev": "nest start --watch"
+    "start:dev": "nest start --watch",
+    "test:live": "node --test --test-force-exit test/live/e2e.test.js",
+    "test:phase2": "node --test --test-force-exit test/live/phase2.test.js",
+    "test:perf": "node --test --test-force-exit test/live/perf.test.js"
   },
   "keywords": [],
   "author": "",
@@ -66,6 +69,7 @@
     "eslint": "^9.39.2",
     "jest": "^30.2.0",
     "nodemon": "^3.1.11",
+    "socket.io-client": "^4.8.4",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3"
   }

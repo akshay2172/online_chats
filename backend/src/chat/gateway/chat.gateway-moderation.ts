@@ -109,6 +109,9 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         .filter(user => user.name === targetUsername)
         .map(user => user.socketId);
       if (targetSocketIds.length > 0) {
+        // Tell the kicked user before they leave the room, otherwise they never
+        // receive the event and the UI keeps showing the room.
+        this.server.to(targetSocketIds).emit('userKicked', { username: targetUsername, by: moderator });
         await this.server.in(targetSocketIds).socketsLeave(room);
       }
 
@@ -181,18 +184,21 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
       const targetSocketIds = (await this.chatService.getUsersInRoom(room))
         .filter(user => user.name === username)
         .map(user => user.socketId);
-      if (targetSocketIds.length > 0) {
-        await this.server.in(targetSocketIds).socketsLeave(room);
-      }
-
-      await this.chatService.removeUserFromRoom(room, username);
-      this.server.to(room).emit('userBanned', {
+      const banPayload = {
         username,
         by: moderator,
         reason: data.reason,
         duration: data.duration,
         expiresAt: ban.expiresAt,
-      });
+      };
+      if (targetSocketIds.length > 0) {
+        // The target leaves the Socket.IO room below, so send the event first.
+        this.server.to(targetSocketIds).emit('userBanned', banPayload);
+        await this.server.in(targetSocketIds).socketsLeave(room);
+      }
+
+      await this.chatService.removeUserFromRoom(room, username);
+      this.server.to(room).emit('userBanned', banPayload);
       this.server.to(room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room));
 
       await this.notificationService.createBannedNotification(

@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
-import { TENOR_API_KEY } from '../utils/tenor';
+import { GIPHY_API_KEY, searchGiphy, type GiphyGif } from '../utils/giphy';
 
 interface Props {
   onSend: (message: string, replyTo?: string | null, mentions?: string[], messageType?: 'text' | 'gif' | 'sticker') => void;
@@ -59,8 +59,8 @@ const MessageInput: React.FC<Props> = ({
   const [isRecordingCancelled, setIsRecordingCancelled] = useState(false);
   const [recordingTime, setRecordingTime] = useState(0);
   const [gifSearch, setGifSearch] = useState('');
-  const [gifs, setGifs] = useState<any[]>([]);
-  const [stickers, setStickers] = useState<any[]>([]);
+  const [gifs, setGifs] = useState<GiphyGif[]>([]);
+  const [stickers, setStickers] = useState<GiphyGif[]>([]);
   const [isLoadingGifs, setIsLoadingGifs] = useState(false);
   const [isLoadingStickers, setIsLoadingStickers] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -369,38 +369,14 @@ const MessageInput: React.FC<Props> = ({
   };
 
   const searchGifs = async (query: string) => {
-    if (!TENOR_API_KEY) {
+    if (!GIPHY_API_KEY) {
       setGifs([]);
-      return;
-    }
-
-    if (!query.trim()) {
-      // Load trending GIFs if no query
-      setIsLoadingGifs(true);
-      try {
-        const response = await fetch(
-          `https://tenor.googleapis.com/v2/featured?key=${TENOR_API_KEY}&limit=30`
-        );
-        if (!response.ok) throw new Error(`GIF search failed (${response.status})`);
-        const data = await response.json();
-        setGifs(data.results || []);
-      } catch (error) {
-        console.error('Error fetching trending GIFs:', error);
-        setGifs([]);
-      } finally {
-        setIsLoadingGifs(false);
-      }
       return;
     }
 
     setIsLoadingGifs(true);
     try {
-      const response = await fetch(
-        `https://tenor.googleapis.com/v2/search?q=${encodeURIComponent(query)}&key=${TENOR_API_KEY}&limit=30`
-      );
-      if (!response.ok) throw new Error(`GIF search failed (${response.status})`);
-      const data = await response.json();
-      setGifs(data.results || []);
+      setGifs(await searchGiphy(query, 'gifs', 30));
     } catch (error) {
       console.error('Error fetching GIFs:', error);
       setGifs([]);
@@ -412,11 +388,7 @@ const MessageInput: React.FC<Props> = ({
   const searchStickers = async () => {
     setIsLoadingStickers(true);
     try {
-      const response = await fetch(
-        `https://tenor.googleapis.com/v2/featured?key=${TENOR_API_KEY}&contentfilter=low&media_filter=sticker&limit=20`
-      );
-      const data = await response.json();
-      setStickers(data.results || []);
+      setStickers(await searchGiphy('', 'stickers', 24));
     } catch (error) {
       console.error('Error fetching stickers:', error);
       setStickers([]);
@@ -425,24 +397,22 @@ const MessageInput: React.FC<Props> = ({
     }
   };
 
-  const handleGifSelect = (gif: any) => {
-    const gifUrl = gif.media_formats?.gif?.url || gif.media_formats?.mediumgif?.url || gif.media_formats?.tinygif?.url;
-    if (!gifUrl) {
+  const handleGifSelect = (gif: GiphyGif) => {
+    if (!gif.url) {
       console.error('Selected GIF has no usable media URL');
       return;
     }
 
     if (onSendGif) {
-      // Extract the actual GIF URL from Tenor's response
       const gifData = {
-        width: gif.media_formats?.gif?.dims?.[0] || 400,
-        height: gif.media_formats?.gif?.dims?.[1] || 300,
-        preview: gif.media_formats?.tinygif?.url || gifUrl,
+        width: gif.width,
+        height: gif.height,
+        preview: gif.preview,
       };
-      onSendGif(gifUrl, gifData);
+      onSendGif(gif.url, gifData);
     } else {
       // Fallback: send as special message type
-      onSend(gifUrl, replyTo ? String(replyTo._id || replyTo.id) : null, [], 'gif');
+      onSend(gif.url, replyTo ? String(replyTo._id || replyTo.id) : null, [], 'gif');
     }
     setShowGifPicker(false);
     setShowMenu(false);
@@ -663,9 +633,9 @@ const MessageInput: React.FC<Props> = ({
               }}
             />
           </div>
-          {!TENOR_API_KEY ? (
+          {!GIPHY_API_KEY ? (
             <p className="py-4 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-              Configure NEXT_PUBLIC_TENOR_API_KEY to enable GIF search.
+              Configure NEXT_PUBLIC_GIPHY_API_KEY to enable GIF search.
             </p>
           ) : isLoadingGifs ? (
             <div className="flex items-center justify-center py-8">
@@ -676,7 +646,7 @@ const MessageInput: React.FC<Props> = ({
               {gifs.map((gif, i) => (
                 <img
                   key={i}
-                  src={gif.media_formats?.tinygif?.url || gif.media_formats?.gif?.url}
+                  src={gif.preview}
                   alt="GIF"
                   className="w-full h-24 object-cover rounded cursor-pointer hover:opacity-80 transition-opacity"
                   onClick={() => handleGifSelect(gif)}
@@ -723,10 +693,10 @@ const MessageInput: React.FC<Props> = ({
               {stickers.map((sticker, i) => (
                 <img
                   key={i}
-                  src={sticker.media_formats?.tinygif?.url || sticker.media_formats?.gif?.url}
+                  src={sticker.preview}
                   alt="Sticker"
                   className="w-full h-20 object-contain cursor-pointer hover:opacity-80 hover:scale-105 transition-all"
-                  onClick={() => handleStickerSelect(sticker.media_formats?.gif?.url || sticker.media_formats?.tinygif?.url)}
+                  onClick={() => handleStickerSelect(sticker.url)}
                   loading="lazy"
                 />
               ))}

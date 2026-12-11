@@ -12,7 +12,7 @@ import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import socket from '../utils/socket';
 import { resolveMediaUrl } from '../utils/media-url';
 import MessageText from './MessageText';
-import { TENOR_API_KEY } from '../utils/tenor';
+import { GIPHY_API_KEY, searchGiphy, type GiphyGif } from '../utils/giphy';
 
 interface DMConversation {
     _id: string;
@@ -111,7 +111,7 @@ export default function DMFloatingCard({
     const [showEmojiPicker, setShowEmojiPicker] = useState(false);
     const [showGifPicker, setShowGifPicker] = useState(false);
     const [gifSearch, setGifSearch] = useState('');
-    const [gifs, setGifs] = useState<any[]>([]);
+    const [gifs, setGifs] = useState<GiphyGif[]>([]);
     const [isLoadingGifs, setIsLoadingGifs] = useState(false);
 
     // Hover & Edit & Menu
@@ -252,21 +252,15 @@ export default function DMFloatingCard({
         if (fileInputRef.current) fileInputRef.current.value = '';
     };
 
-    const searchTenorGifs = async (query: string) => {
-        if (!TENOR_API_KEY) {
+    const searchGifs = async (query: string) => {
+        if (!GIPHY_API_KEY) {
             setGifs([]);
             return;
         }
 
         setIsLoadingGifs(true);
         try {
-            const endpoint = query
-                ? `https://tenor.googleapis.com/v2/search?q=${encodeURIComponent(query)}&key=${TENOR_API_KEY}&limit=20`
-                : `https://tenor.googleapis.com/v2/featured?key=${TENOR_API_KEY}&limit=20`;
-            const response = await fetch(endpoint);
-            if (!response.ok) throw new Error(`GIF search failed (${response.status})`);
-            const data = await response.json();
-            setGifs(data.results || []);
+            setGifs(await searchGiphy(query, 'gifs', 20));
         } catch (e) {
             console.error(e);
             setGifs([]);
@@ -275,16 +269,15 @@ export default function DMFloatingCard({
         }
     };
 
-    const handleSendGif = (gif: any) => {
+    const handleSendGif = (gif: GiphyGif) => {
         if (!activeChat) return;
-        const gifUrl = gif.media_formats?.gif?.url || gif.media_formats?.mediumgif?.url || gif.media_formats?.tinygif?.url;
-        if (!gifUrl) return;
+        if (!gif.url) return;
         const gifData = {
-            width: gif.media_formats?.gif?.dims?.[0] || 400,
-            height: gif.media_formats?.gif?.dims?.[1] || 300,
-            preview: gif.media_formats?.tinygif?.url || gifUrl,
+            width: gif.width,
+            height: gif.height,
+            preview: gif.preview,
         };
-        onSendDMGif(activeChat._id, activeChat.otherUser.username, gifUrl, gifData);
+        onSendDMGif(activeChat._id, activeChat.otherUser.username, gif.url, gifData);
         setShowGifPicker(false);
         setGifSearch('');
     };
@@ -928,16 +921,16 @@ export default function DMFloatingCard({
 
                     {showGifPicker && (
                         <div className="absolute bottom-[60px] left-2 z-50 shadow-2xl rounded-xl p-2 w-[300px] h-[350px] flex flex-col border" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
-                            <input type="text" placeholder="Search Tenor GIFs..." value={gifSearch} onChange={e => { setGifSearch(e.target.value); searchTenorGifs(e.target.value); }} className="w-full p-2 text-sm rounded mb-2 border outline-none" style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', borderColor: 'var(--border-color)' }} />
+                            <input type="text" placeholder="Search GIPHY GIFs..." value={gifSearch} onChange={e => { setGifSearch(e.target.value); searchGifs(e.target.value); }} className="w-full p-2 text-sm rounded mb-2 border outline-none" style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', borderColor: 'var(--border-color)' }} />
                             <div className="flex-1 overflow-y-auto grid grid-cols-2 gap-1 content-start">
-                                {!TENOR_API_KEY ? (
+                                {!GIPHY_API_KEY ? (
                                     <p className="col-span-2 py-4 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-                                        Configure NEXT_PUBLIC_TENOR_API_KEY to enable GIF search.
+                                        Configure NEXT_PUBLIC_GIPHY_API_KEY to enable GIF search.
                                     </p>
                                 ) : isLoadingGifs ? (
                                     <div className="col-span-2 flex justify-center py-4"><Loader2 className="animate-spin" /></div>
                                 ) : gifs.map((g, i) => (
-                                    <img key={i} src={g.media_formats?.tinygif?.url} onClick={() => handleSendGif(g)} className="w-full h-24 object-cover rounded cursor-pointer hover:opacity-80" alt="gif" />
+                                    <img key={i} src={g.preview} onClick={() => handleSendGif(g)} className="w-full h-24 object-cover rounded cursor-pointer hover:opacity-80" alt="gif" />
                                 ))}
                             </div>
                         </div>
@@ -998,7 +991,7 @@ export default function DMFloatingCard({
                                     </button>
                                     <button
                                         className="p-1 font-bold font-mono border rounded px-1 min-w-[32px] text-center text-xs" style={{ color: 'var(--text-muted)', borderColor: 'var(--border-color)' }}
-                                        onClick={() => { setShowGifPicker(!showGifPicker); setShowEmojiPicker(false); searchTenorGifs(''); }}
+                                        onClick={() => { setShowGifPicker(!showGifPicker); setShowEmojiPicker(false); searchGifs(''); }}
                                     >
                                         GIF
                                     </button>

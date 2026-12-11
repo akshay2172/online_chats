@@ -11,6 +11,25 @@ import * as Dto from '../dto/chat.dto';
 import { ChatGatewayModerationHandlers } from './chat.gateway-moderation';
 
 export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModerationHandlers {
+  /** Every DM action must prove the caller belongs to the conversation. */
+  private async canAccessDM(
+    username: string | null | undefined,
+    conversationId: string,
+  ): Promise<boolean> {
+    if (!username || typeof conversationId !== 'string') return false;
+    const conversation = await this.chatService.getDMConversationById(conversationId);
+    return !!conversation &&
+      Array.isArray(conversation.participants) &&
+      conversation.participants.includes(username);
+  }
+
+  private denyDMAccess(client: AuthenticatedSocket): void {
+    client.emit('error', {
+      status: 403,
+      message: 'You are not a participant in this conversation.',
+    });
+  }
+
   @SubscribeMessage('dmTyping')
   async handleDMTyping(
     @MessageBody() data: Dto.DmTypingDto,
@@ -18,6 +37,10 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
   ) {
     const username = client.data.user?.username;
     if (!username) return;
+    if (!(await this.canAccessDM(username, data.conversationId))) {
+      this.denyDMAccess(client);
+      return;
+    }
     if (!(await this.chatService.canReceiveDirectMessage(username, data.receiverUsername))) return;
 
     const receiverSockets = await this.chatService.getUserSocketIds(data.receiverUsername);
@@ -147,6 +170,19 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       }
 
       const ip = client.handshake.address;
+
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+      const conversation = await this.chatService.getDMConversationById(data.conversationId);
+      const otherParticipant = conversation?.participants?.find(
+        (participant: string) => participant !== username,
+      );
+      if (!otherParticipant || data.receiver !== otherParticipant) {
+        this.denyDMAccess(client);
+        return;
+      }
 
       // Rate limit check
       if (!(await this.checkRateLimit(username, ip))) {
@@ -278,6 +314,11 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         return;
       }
 
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+
       const messages = await this.chatService.getDMMessages(
         data.conversationId,
         50,
@@ -303,6 +344,10 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
     try {
       const username = client.data.user?.username;
       if (!username) return;
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
 
       await this.chatService.markDMAsRead(data.conversationId, username);
       client.emit('dmRead', { conversationId: data.conversationId });
@@ -340,6 +385,11 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         return;
       }
 
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+
       await this.chatService.deleteDMConversation(data.conversationId, username);
       client.emit('dmConversationDeleted', { conversationId: data.conversationId });
     } catch (error) {
@@ -357,6 +407,15 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
     try {
       const username = client.data.user?.username;
       if (!username) return;
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
+        this.denyDMAccess(client);
+        return;
+      }
       const pinned = await this.chatService.pinDMMessage(data.messageId);
       if (pinned) {
         client.emit('dmMessagePinned', { conversationId: data.conversationId, messageId: data.messageId });
@@ -385,6 +444,15 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
     try {
       const username = client.data.user?.username;
       if (!username) return;
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
+        this.denyDMAccess(client);
+        return;
+      }
       const unpinned = await this.chatService.unpinDMMessage(data.messageId);
       if (unpinned) {
         client.emit('dmMessageUnpinned', { conversationId: data.conversationId, messageId: data.messageId });
@@ -413,6 +481,15 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
     try {
       const username = client.data.user?.username;
       if (!username) return;
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
+        this.denyDMAccess(client);
+        return;
+      }
       const reported = await this.chatService.reportDMMessage(data.messageId);
       if (reported) {
         client.emit('dmMessageReported', { conversationId: data.conversationId, messageId: data.messageId });
@@ -430,6 +507,15 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
     try {
       const username = client.data.user?.username;
       if (!username) return;
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
+        this.denyDMAccess(client);
+        return;
+      }
 
       let msg;
       if (data.action === 'add') {
@@ -516,6 +602,10 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         client.emit('error', { message: 'Authentication required.' });
         return;
       }
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
       if (!(await this.chatService.canReceiveDirectMessage(username, data.receiver))) {
         client.emit('dmBlocked', {
           targetUsername: data.receiver,
@@ -570,6 +660,10 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       const username = client.data.user?.username;
       if (!username) {
         client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
         return;
       }
       if (!(await this.chatService.canReceiveDirectMessage(username, data.receiver))) {

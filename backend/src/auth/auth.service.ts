@@ -756,7 +756,7 @@ export class AuthService {
       await this.redis.del(otpKey);
       throw new BadRequestException('The code is invalid or expired. Request a new code and try again.');
     }
-    if (typeof otp !== 'string' || !/^\\d{6}$/.test(otp) || storedOtp !== otp) {
+    if (typeof otp !== 'string' || !/^\d{6}$/.test(otp) || storedOtp !== otp) {
       if (attempts === 0) await this.redis.set(attemptsKey, '1', { EX: 600 });
       else await this.redis.incr(attemptsKey);
       throw new BadRequestException('The code is invalid or expired. Request a new code and try again.');
