@@ -6,4 +6,5 @@ frontend/.env.local
 backend/.env
 backend/uploads
 backend/logs
+node_modules
 
