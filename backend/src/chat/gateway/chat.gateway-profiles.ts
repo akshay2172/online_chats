@@ -204,7 +204,7 @@ export abstract class ChatGatewayProfileHandlers extends ChatGatewayDirectMessag
         gender: u.gender || 'other',
         country: u.country || 'Unknown',
         status: u.status || 'offline',
-        globalRole: this.chatService.isOwner(u.username) ? 'owner' : (u.globalRole || 'user'),
+        globalRole: this.chatService.getEffectiveGlobalRole(u.username, u.globalRole),
       }));
       client.emit('siteUsersList', mapped);
     } catch (error) {

@@ -13,6 +13,7 @@ redis.createClient = () => ({
   connect() { return Promise.resolve(); },
 });
 const { ChatGatewayMessageHandlers } = require('../src/chat/gateway/chat.gateway-messages');
+const { ChatGatewayModerationHandlers } = require('../src/chat/gateway/chat.gateway-moderation');
 const { ChatGatewayRoomHandlers } = require('../src/chat/gateway/chat.gateway-rooms');
 redis.createClient = createRedisClient;
 const { ChatService } = require('../src/chat/chat.service');
@@ -51,6 +52,28 @@ test('muted users are rejected by the Socket.IO message handler', async () => {
   assert.equal(events.some(event =>
     event.event === 'error' && event.payload.status === 403,
   ), true);
+});
+
+test('Global Admin and Global Moderator cannot platform-ban the Platform Owner', async () => {
+  for (const actor of ['global-admin', 'global-moderator']) {
+    const gateway = Object.create(ChatGatewayModerationHandlers.prototype);
+    let banAttempted = false;
+    const events = [];
+    gateway.chatService = {
+      isOwner: username => username === 'platform-owner',
+      isGlobalModOrAdmin: async () => true,
+      banUserPlatform: async () => { banAttempted = true; },
+    };
+    const client = {
+      data: { user: { username: actor } },
+      handshake: { address: '127.0.0.1' },
+      emit: (event, payload) => events.push({ event, payload }),
+    };
+
+    await gateway.handlePlatformBan({ username: 'platform-owner' }, client);
+    assert.equal(banAttempted, false, `${actor} must not persist a platform ban`);
+    assert.equal(events.some(event => event.event === 'error' && /cannot platform-ban the platform owner/i.test(event.payload.message)), true);
+  }
 });
 
 test('room deletion is scoped to creator, room staff membership, and platform owner', async () => {

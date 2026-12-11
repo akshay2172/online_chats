@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import socket, { handleAuthExpiry } from '../utils/socket';
 import { useLanguageRegion } from '../pages/_app';
-import { getUserRoleBadges } from '../utils/roleLabels';
+import { canModerateProfileTarget, getUserRoleBadges, resolveEffectiveGlobalRole } from '../utils/roleLabels';
 
 type ProfileReportReason =
     | 'impersonation'
@@ -93,8 +93,9 @@ export default function ProfileCard({
     const { formatDate: formatLocalizedDate, t } = useLanguageRegion();
     const [profile, setProfile] = useState<ProfileData | null>(null);
     const [loading, setLoading] = useState(true);
-    const [targetRoomContext, setTargetRoomContext] = useState<{ globalRole?: string; verified?: boolean; canManageGlobalRoles?: boolean; rooms: Array<{ name: string; targetRole: string; canPromote: boolean }> } | null>(null);
+    const [targetRoomContext, setTargetRoomContext] = useState<{ globalRole?: string; isPlatformOwner?: boolean; verified?: boolean; canManageGlobalRoles?: boolean; rooms: Array<{ name: string; targetRole: string; canPromote: boolean }> } | null>(null);
     const [targetRoomsLoading, setTargetRoomsLoading] = useState(false);
+    const [liveGlobalRole, setLiveGlobalRole] = useState<string | undefined>();
 
     // Edit states
     const [isEditing, setIsEditing] = useState(false);
@@ -160,6 +161,37 @@ export default function ProfileCard({
             .finally(() => { if (current) setTargetRoomsLoading(false); });
         return () => { current = false; };
     }, [username, roomModeration?.roomName, roomModeration?.currentUser, roomModeration?.currentUserRole, roomModeration?.currentUserGlobalRole, isGuest]);
+
+    useEffect(() => {
+        setLiveGlobalRole(undefined);
+        const onUserPromoted = (event: { username?: string; globalRole?: string }) => {
+            if (event.username?.toLowerCase() === username.toLowerCase() && event.globalRole) {
+                setLiveGlobalRole(event.globalRole);
+                setTargetRoomContext(previous => previous
+                    ? { ...previous, globalRole: event.globalRole, isPlatformOwner: event.globalRole === 'owner' }
+                    : previous);
+            }
+        };
+        socket.on('userPromoted', onUserPromoted);
+        return () => { socket.off('userPromoted', onUserPromoted); };
+    }, [username]);
+
+    useEffect(() => {
+        const roomUserRole = roomModeration?.users.find(user => user.name === username)?.globalRole;
+        const effectiveRole = resolveEffectiveGlobalRole(
+            targetRoomContext?.isPlatformOwner ? 'owner' : undefined,
+            targetRoomContext?.globalRole,
+            liveGlobalRole,
+            roomUserRole,
+            profile?.globalRole,
+            fallbackData?.globalRole,
+        );
+        if (effectiveRole === 'owner') {
+            setShowOptionsPopup(false);
+            setShowBanDialog(false);
+            setShowMuteDialog(false);
+        }
+    }, [username, targetRoomContext?.isPlatformOwner, targetRoomContext?.globalRole, liveGlobalRole, roomModeration?.users, profile?.globalRole, fallbackData?.globalRole]);
 
     useEffect(() => {
         let isActive = true;
@@ -407,13 +439,23 @@ export default function ProfileCard({
     // The room user list marks the platform owner as 'owner'. The profile API returns the
     // stored DB role, so prefer the room list value; otherwise the owner looks like a member.
     const currentRoomTarget = targetRoomContext?.rooms.find(room => room.name === roomModeration?.roomName);
-    const targetGlobalRole = targetRoomContext?.globalRole || roomUser?.globalRole || displayProfile.globalRole || moderationTarget?.globalRole;
+    const targetGlobalRole = resolveEffectiveGlobalRole(
+        targetRoomContext?.isPlatformOwner ? 'owner' : undefined,
+        targetRoomContext?.globalRole,
+        liveGlobalRole,
+        roomUser?.globalRole,
+        displayProfile.globalRole,
+        moderationTarget?.globalRole,
+    );
+    const isPlatformOwnerTarget = targetGlobalRole === 'owner';
     const targetRoomRole = currentRoomTarget?.targetRole || moderationTarget?.role || roomUser?.role;
     const targetWeight = getHierarchyWeight(targetRoomRole, targetGlobalRole);
-    const canModerateTarget = !!roomModeration
-        && displayProfile.username !== roomModeration.currentUser
-        && currentWeight > 0
-        && currentWeight > targetWeight;
+    const canModerateTarget = !!roomModeration && canModerateProfileTarget(
+        targetGlobalRole,
+        displayProfile.username === roomModeration.currentUser,
+        currentWeight,
+        targetWeight,
+    );
     const isActiveModerationRecord = (record: { expiresAt?: string | Date }) => {
         if (!record.expiresAt) return true;
         const expiresAt = new Date(record.expiresAt).getTime();
@@ -427,7 +469,7 @@ export default function ProfileCard({
     ) || false;
     // This eligibility comes from persistent membership plus the server's hierarchy check.
     // The live room user list is only presence data and must not gate offline promotions.
-    const canPromoteTarget = !!currentRoomTarget?.canPromote && !!targetRoomContext?.verified;
+    const canPromoteTarget = !isPlatformOwnerTarget && !!currentRoomTarget?.canPromote && !!targetRoomContext?.verified;
 
     const roleBadges = getUserRoleBadges(targetGlobalRole, targetRoomRole);
     const roleBadgeColors: Record<string, string> = {
@@ -443,6 +485,7 @@ export default function ProfileCard({
         setGlobalRoleActionError('');
         try {
             await roomModeration.onSetGlobalRole(displayProfile.username, globalRole);
+            setLiveGlobalRole(globalRole);
             setTargetRoomContext(previous => previous ? { ...previous, globalRole } : previous);
         } catch (error) {
             setGlobalRoleActionError(error instanceof Error ? error.message : t('Failed to update the global role.'));
@@ -768,10 +811,10 @@ export default function ProfileCard({
                                         {t('Report Profile')}
                                     </button>
                                 )}
-                                {roomModeration && (canModerateTarget || !!targetRoomContext?.rooms.length || !!targetRoomContext?.canManageGlobalRoles) && (
+                                {roomModeration && !isPlatformOwnerTarget && (canModerateTarget || !!targetRoomContext?.rooms.length || !!targetRoomContext?.canManageGlobalRoles) && (
                                     <>
                                         <div className="my-1 border-t" style={{ borderColor: 'var(--border-color)' }} />
-                                        {targetRoomContext?.canManageGlobalRoles && targetGlobalRole !== 'owner' && roomModeration.onSetGlobalRole && (
+                                        {targetRoomContext?.canManageGlobalRoles && roomModeration.onSetGlobalRole && (
                                             <>
                                                 {globalRoleActionError && <p role="alert" className="px-4 py-1 text-xs text-red-500">{globalRoleActionError}</p>}
                                                 {targetGlobalRole !== 'admin' && (
@@ -803,7 +846,7 @@ export default function ProfileCard({
                                                 {t('Kick from room')}
                                             </button>
                                         )}
-                                        {((roomModeration.onBanUser && !!targetRoomContext?.rooms.length) || (roomModeration.onUnbanUser && isRoomBanned)) && (
+                                        {canModerateTarget && ((roomModeration.onBanUser && !!targetRoomContext?.rooms.length) || (roomModeration.onUnbanUser && isRoomBanned)) && (
                                             <button
                                                 onClick={() => {
                                                     setShowOptionsPopup(false);

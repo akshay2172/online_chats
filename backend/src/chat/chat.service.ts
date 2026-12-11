@@ -26,6 +26,8 @@ export interface RoomUser {
   role?: 'owner' | 'moderator' | 'member';
 }
 
+export type EffectiveGlobalRole = 'owner' | 'admin' | 'global_mod' | 'user';
+
 export class RoomCreationError extends Error {
   constructor(message: string) {
     super(message);
@@ -105,6 +107,12 @@ export class ChatService {
    *  because this resolves purely from the server-side environment. */
   isOwner(username: string): boolean {
     return !!process.env.OWNER_ID && username === process.env.OWNER_ID;
+  }
+
+  getEffectiveGlobalRole(username: string, storedRole?: string): EffectiveGlobalRole {
+    if (this.isOwner(username)) return 'owner';
+    if (storedRole === 'admin' || storedRole === 'global_mod') return storedRole;
+    return 'user';
   }
 
   async getUserWithRole(username: string): Promise<UserDocument | null> {
@@ -297,10 +305,8 @@ export class ChatService {
         }
 
         // Check if this user is the platform owner (OWNER_ID env var)
-        const isPlatformOwner = this.isOwner(u.name);
-
         const dbUser = await this.userModel.findOne({ username: u.name }).select('globalRole displayName avatar preferences').lean();
-        const globalRole = isPlatformOwner ? 'owner' : (dbUser?.globalRole || 'user');
+        const globalRole = this.getEffectiveGlobalRole(u.name, dbUser?.globalRole);
         const displayName = dbUser?.displayName || u.displayName || u.name;
         const avatar = dbUser?.avatar || null;
         const status = dbUser?.preferences?.showOnlineStatus === false ? 'offline' : u.status;
@@ -1511,7 +1517,7 @@ export class ChatService {
       status: user.preferences?.showOnlineStatus === false ? 'offline' : user.status || 'offline',
       lastSeen: user.preferences?.lastSeenVisibility === 'nobody' ? undefined : user.lastSeen,
       canViewLastSeen: user.preferences?.lastSeenVisibility !== 'nobody',
-      globalRole: this.isOwner(user.username) ? 'owner' : (user.globalRole || 'user'),
+      globalRole: this.getEffectiveGlobalRole(user.username, user.globalRole),
       createdAt: (user as any).createdAt,
       isFollowing: !!viewerUsername && (user.following || []).includes(viewerUsername),
       followersCount,

@@ -4,6 +4,24 @@ export type RoleBadge = {
   scope: 'platform' | 'room' | 'member';
 };
 
+export type EffectiveGlobalRole = 'owner' | 'admin' | 'global_mod' | 'user';
+
+/** Platform Owner identity wins over stale database or room-list role values. */
+export function resolveEffectiveGlobalRole(...roles: Array<string | undefined>): EffectiveGlobalRole {
+  if (roles.includes('owner')) return 'owner';
+  const validRole = roles.find(role => role === 'admin' || role === 'global_mod');
+  return validRole === 'admin' || validRole === 'global_mod' ? validRole : 'user';
+}
+
+export function canModerateProfileTarget(
+  targetGlobalRole: string | undefined,
+  isSelf: boolean,
+  actorWeight: number,
+  targetWeight: number,
+): boolean {
+  return targetGlobalRole !== 'owner' && !isSelf && actorWeight > 0 && actorWeight > targetWeight;
+}
+
 /** Returns platform and room roles independently so neither hides the other. */
 export function getUserRoleBadges(globalRole?: string, roomRole?: string): RoleBadge[] {
   const badges: RoleBadge[] = [];

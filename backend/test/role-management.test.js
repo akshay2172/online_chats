@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { ChatGatewayModerationHandlers } = require('../src/chat/gateway/chat.gateway-moderation');
 const { ChatService } = require('../src/chat/chat.service');
+const { ChatModerationController } = require('../src/chat/chat-moderation.controller');
+const { ChatGatewayProfileHandlers } = require('../src/chat/gateway/chat.gateway-profiles');
 
 function makeGlobalRoleGateway({ actor, target }) {
   const events = [];
@@ -112,13 +114,15 @@ test('room moderator demotion removes only that room role', async () => {
 });
 
 test('global role and room role are reported independently', async () => {
+  process.env.OWNER_ID = 'platform-owner';
   const service = Object.create(ChatService.prototype);
   service.roomModel = { findOne: async () => ({ createdBy: 'room-creator', moderators: [] }) };
   service.getUniqueUsersInRoom = async () => [
     { name: 'global-admin', displayName: 'Admin' },
     { name: 'room-creator', displayName: 'Creator' },
+    { name: 'platform-owner', displayName: 'Owner' },
   ];
-  const storedRoles = { 'global-admin': 'admin', 'room-creator': 'global_mod' };
+  const storedRoles = { 'global-admin': 'admin', 'room-creator': 'global_mod', 'platform-owner': 'admin' };
   service.userModel = {
     findOne: ({ username }) => ({
       select: () => ({ lean: async () => ({ globalRole: storedRoles[username] }) }),
@@ -130,7 +134,72 @@ test('global role and room role are reported independently', async () => {
   assert.deepEqual(users.map(user => [user.name, user.globalRole, user.role]), [
     ['global-admin', 'admin', 'member'],
     ['room-creator', 'global_mod', 'owner'],
+    ['platform-owner', 'owner', 'member'],
   ]);
+  delete process.env.OWNER_ID;
+});
+
+test('profile API returns the effective Platform Owner role even if the stored role differs', async () => {
+  process.env.OWNER_ID = 'platform-owner';
+  const service = Object.create(ChatService.prototype);
+  service.userModel = {
+    findOne: () => ({
+      select: () => ({ lean: async () => ({ username: 'platform-owner', globalRole: 'user', following: [], preferences: {} }) }),
+    }),
+    countDocuments: async () => 0,
+  };
+  service.friendRequestModel = { countDocuments: async () => 0 };
+
+  const profile = await service.getUserFullProfile('platform-owner');
+  assert.equal(profile.globalRole, 'owner');
+  delete process.env.OWNER_ID;
+});
+
+test('target-room context returns the effective Platform Owner role', async () => {
+  process.env.OWNER_ID = 'platform-owner';
+  const controller = Object.create(ChatModerationController.prototype);
+  const users = {
+    viewer: { username: 'viewer', globalRole: 'admin' },
+    'platform-owner': { username: 'platform-owner', globalRole: 'user' },
+  };
+  const service = Object.create(ChatService.prototype);
+  service.getUserByUsername = async username => users[username] || null;
+  service.getRoomsByUser = async () => [];
+  controller.chatService = service;
+
+  const context = await controller.getTargetRooms({ user: { username: 'viewer' } }, 'platform-owner');
+  assert.equal(context.globalRole, 'owner');
+  assert.equal(context.isPlatformOwner, true);
+  delete process.env.OWNER_ID;
+});
+
+test('site-user socket list returns the effective Platform Owner role', async () => {
+  process.env.OWNER_ID = 'platform-owner';
+  const gateway = Object.create(ChatGatewayProfileHandlers.prototype);
+  const service = Object.create(ChatService.prototype);
+  service.getAllRegisteredUsers = async () => [
+    { username: 'platform-owner', globalRole: 'user' },
+    { username: 'regular-admin', globalRole: 'admin' },
+  ];
+  gateway.chatService = service;
+  let siteUsers;
+  const client = { emit: (event, payload) => { if (event === 'siteUsersList') siteUsers = payload; } };
+
+  await gateway.handleGetSiteUsers(client);
+
+  assert.deepEqual(siteUsers.map(user => [user.username, user.globalRole]), [
+    ['platform-owner', 'owner'],
+    ['regular-admin', 'admin'],
+  ]);
+  delete process.env.OWNER_ID;
+});
+
+test('Platform Owner hierarchy weight stays 100 when MongoDB role is ordinary', async () => {
+  process.env.OWNER_ID = 'platform-owner';
+  const service = Object.create(ChatService.prototype);
+  const weight = await service.getUserHierarchyWeight('platform-owner', 'room-a');
+  assert.equal(weight, 100);
+  delete process.env.OWNER_ID;
 });
 
 test('a Global Moderator retains their platform role while remaining a member in multiple rooms', async () => {

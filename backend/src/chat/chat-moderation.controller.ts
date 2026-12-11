@@ -37,7 +37,8 @@ export class ChatModerationController {
 
     return {
       username,
-      globalRole: target.globalRole || 'user',
+      globalRole: this.chatService.getEffectiveGlobalRole(target.username, target.globalRole),
+      isPlatformOwner: this.chatService.isOwner(target.username),
       verified: !!target.isVerified,
       canManageGlobalRoles: this.chatService.isOwner(req.user.username),
       rooms: availableRooms.sort((a, b) => a.name.localeCompare(b.name)),

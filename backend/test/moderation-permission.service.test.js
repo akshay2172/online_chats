@@ -72,6 +72,27 @@ test('room moderators cannot kick the room owner', async () => {
   assert.equal(result.allowed, false);
 });
 
+test('Global Admin and Global Moderator cannot kick the Platform Owner', async () => {
+  const { service } = createPermissionService({
+    chatService: { getUsersInRoom: async () => [{ name: 'platformOwner' }] },
+  });
+  for (const actor of ['globalAdmin', 'globalModerator']) {
+    const result = await service.canKick(actor, 'platformOwner', room);
+    assert.equal(result.allowed, false);
+    assert.equal(result.code, 'target_not_eligible');
+  }
+});
+
+test('Platform Owner cannot be room-banned or muted', async () => {
+  const { service } = createPermissionService();
+  const ban = await service.canBan('roomOwner', 'platformOwner', room);
+  const mute = await service.canMute('roomOwner', 'platformOwner', room);
+  assert.equal(ban.allowed, false);
+  assert.equal(mute.allowed, false);
+  assert.equal(ban.code, 'target_not_eligible');
+  assert.equal(mute.code, 'target_not_eligible');
+});
+
 test('room owners can ban room moderators', async () => {
   const { service } = createPermissionService();
   const result = await service.canBan('roomOwner', 'roomMod', room);
@@ -135,6 +156,28 @@ test('room moderators cannot demote another moderator at the same level', async 
   });
   assert.equal(result.allowed, false);
   assert.equal(result.code, 'insufficient_rank');
+});
+
+test('Platform Owner cannot be promoted or demoted as a room moderator', async () => {
+  const { service } = createPermissionService();
+  const promotion = await service.canPromote('roomOwner', 'platformOwner', room);
+  const demotion = await service.canDemote('roomOwner', 'platformOwner', { ...room, moderators: ['platformOwner'] });
+  assert.equal(promotion.allowed, false);
+  assert.equal(demotion.allowed, false);
+  assert.equal(promotion.code, 'target_not_eligible');
+  assert.equal(demotion.code, 'target_not_eligible');
+});
+
+test('Global Admin retains permission against an eligible lower-ranked user', async () => {
+  const { service } = createPermissionService({
+    chatService: {
+      getUserHierarchyWeight: async username => username === 'globalAdmin' ? 80 : 0,
+      getUsersInRoom: async () => [{ name: 'regular' }],
+      isGlobalModOrAdmin: async username => username === 'globalAdmin',
+    },
+  });
+  const result = await service.canKick('globalAdmin', 'regular', room);
+  assert.equal(result.allowed, true);
 });
 
 test('offline users cannot be kicked from a room', async () => {
