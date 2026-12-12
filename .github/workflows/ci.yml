@@ -165,6 +165,18 @@ jobs:
         working-directory: backend
         run: npx nest build
 
+      - name: Wait for SMTP test server
+        run: |
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:2526/api/v2/messages > /dev/null; then
+              echo "SMTP test server is ready."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "SMTP test server did not become ready."
+          exit 1
+
       - name: Start backend
         working-directory: backend
         run: |
