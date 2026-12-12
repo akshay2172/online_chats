@@ -32,7 +32,7 @@ test('withdrawal only updates a visible pending complaint owned by the authentic
   service.reportModel = {
     findOneAndUpdate: (query, change) => {
       filters = query; update = change;
-      return { select() { return this; }, lean: async () => ({ status: 'withdrawn', withdrawnAt: new Date() }) };
+      return { select() { return this; }, lean: async () => ({ status: 'withdrawn', withdrawnAt: change.$set.withdrawnAt }) };
     },
   };
   const result = await service.withdrawMyReport(reporterId, anotherReportId);
