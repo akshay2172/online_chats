@@ -41,17 +41,14 @@ async function main() {
     }
   }
 
-  const existingGeneral = await db.collection('rooms').findOne({ name: /^general$/i });
-  if (!existingGeneral) {
-    const ownerSocket = await LiveSocket.connect(clients[OWNER].cookies.accessToken);
-    try {
-      const ack = await ownerSocket.emitAck('createRoom', { name: 'general', type: 'public' });
-      if (!ack || ack.success !== true) {
-        throw new Error(`Could not create General room: ${JSON.stringify(ack)}`);
-      }
-    } finally {
-      ownerSocket.disconnect();
-    }
+  // General is a protected system room: it must never be created through
+  // the createRoom event. Joining it invokes the backend's atomic
+  // findOrCreatePublicRoom() bootstrap, which safely reuses an existing room.
+  const ownerSocket = await LiveSocket.connect(clients[OWNER].cookies.accessToken);
+  try {
+    await ownerSocket.join('general');
+  } finally {
+    ownerSocket.disconnect();
   }
   console.log('Playwright QA users and General room are ready.');
 }
