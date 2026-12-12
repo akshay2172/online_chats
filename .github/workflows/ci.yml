@@ -117,7 +117,15 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
+      mailhog:
+        image: mailhog/mailhog:v1.0.1
+        ports:
+          - 1025:1025
+          - 2526:8025
     env:
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: 1025
+      SMTP_FROM: '"Global Chat QA" <noreply@qa.test>'
       MONGODB_URI: mongodb://localhost:27017/db_user_qa
       REDIS_URL: redis://localhost:6379
       JWT_SECRET: ci-only-access-secret
@@ -156,6 +164,18 @@ jobs:
       - name: Build backend
         working-directory: backend
         run: npx nest build
+
+      - name: Wait for SMTP test server
+        run: |
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:2526/api/v2/messages > /dev/null; then
+              echo "SMTP test server is ready."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "SMTP test server did not become ready."
+          exit 1
 
       - name: Start backend
         working-directory: backend

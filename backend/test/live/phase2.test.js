@@ -73,12 +73,19 @@ function sha256(value) {
 }
 
 async function latestMailFor(address) {
-  const res = await fetch('http://127.0.0.1:2526/messages');
-  const messages = await res.json();
-  const mail = messages.find((item) => item.raw.toLowerCase().includes(address.toLowerCase()));
+  // MailHog's v2 API exposes captured SMTP messages without using a real inbox.
+  const res = await fetch('http://127.0.0.1:2526/api/v2/messages');
+  assert.equal(res.status, 200, 'the CI SMTP capture service must be available');
+  const payload = await res.json();
+  const messages = Array.isArray(payload) ? payload : payload.items || [];
+  const mail = messages.find((item) => {
+    const raw = item.Raw?.Data || item.raw || '';
+    return raw.toLowerCase().includes(address.toLowerCase());
+  });
   if (!mail) return null;
+  const raw = mail.Raw?.Data || mail.raw;
   // Undo quoted-printable soft line breaks before reading the 6 digit code.
-  return mail.raw.replace(/=\r?\n/g, '');
+  return raw.replace(/=\r?\n/g, '');
 }
 
 function codeFromMail(raw) {
