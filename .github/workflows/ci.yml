@@ -219,6 +219,9 @@ jobs:
 
       - name: Start frontend
         working-directory: frontend
+        env:
+          # The job-level PORT=3001 belongs to the backend. Next.js must use 3000.
+          PORT: 3000
         run: |
           nohup npm run start -- -H 0.0.0.0 > /tmp/frontend.log 2>&1 &
           echo $! > /tmp/frontend.pid
