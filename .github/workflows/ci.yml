@@ -222,6 +222,8 @@ jobs:
         run: |
           nohup npm run start -- -H 0.0.0.0 > /tmp/frontend.log 2>&1 &
           echo $! > /tmp/frontend.pid
+        env:
+          PORT: 3000
 
       - name: Wait for frontend
         run: |
