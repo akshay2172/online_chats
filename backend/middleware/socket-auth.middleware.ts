@@ -100,7 +100,19 @@ export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Fu
 // Redis-backed Rate limiting middleware
 const rateLimits: Map<string, number[]> = new Map();
 const WINDOW_MS = 60000; // 1 minute
-const MAX_CONNECTIONS = 20; // 20 connection attempts per minute per IP
+
+// Keep the production connection limit strict. CI runs several live suites
+// against one backend and all test sockets share the runner's IP address.
+const configuredConnectionLimit = Number.parseInt(
+    process.env.SOCKET_RATE_LIMIT_MAX || '',
+    10,
+);
+const MAX_CONNECTIONS =
+    Number.isInteger(configuredConnectionLimit) && configuredConnectionLimit > 0
+        ? configuredConnectionLimit
+        : process.env.GITHUB_ACTIONS === 'true'
+            ? 300
+            : 20;
 
 let redisRateClient: any = null;
 try {
