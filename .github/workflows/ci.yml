@@ -179,6 +179,18 @@ jobs:
         working-directory: backend
         run: node test/live/seed-playwright.js
 
+      - name: Run live tests
+        working-directory: backend
+        run: npm run test:live
+
+      - name: Run performance tests
+        working-directory: backend
+        run: npm run test:perf
+
+      - name: Run Phase 2 tests
+        working-directory: backend
+        run: npm run test:phase2
+
       - name: Build frontend
         working-directory: frontend
         run: npm run build
