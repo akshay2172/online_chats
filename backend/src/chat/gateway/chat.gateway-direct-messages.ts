@@ -229,13 +229,12 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       let replyToMessage = null;
       if (data.replyTo) {
         const replyMsg = await this.chatService.getDMMessageById(data.replyTo);
-        if (replyMsg) {
-          replyToMessage = {
-            messageId: replyMsg._id.toString(),
-            sender: replyMsg.sender,
-            message: replyMsg.message.substring(0, 100),
-          };
+        // A reply may only quote a message from this same conversation.
+        if (replyMsg && String(replyMsg.conversationId) !== data.conversationId) {
+          this.denyDMAccess(client);
+          return;
         }
+        replyToMessage = this.buildReplyPreview(replyMsg);
       }
 
       const dmMessage = await this.chatService.sendDMMessage(
@@ -678,6 +677,224 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
     }
   }
 
+
+  @SubscribeMessage('sendDMSticker')
+  async handleSendDMSticker(
+    @MessageBody() data: Dto.SendDmStickerDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+      try {
+        InputSanitizer.sanitizeUrl(data.stickerUrl);
+      } catch {
+        client.emit('error', { message: 'Invalid sticker URL' });
+        return;
+      }
+
+      let replyToMessage = null;
+      if (data.replyTo) {
+        const reply = await this.chatService.getDMMessageById(data.replyTo);
+        if (reply && String(reply.conversationId) !== data.conversationId) {
+          this.denyDMAccess(client);
+          return;
+        }
+        replyToMessage = this.buildReplyPreview(reply);
+      }
+
+      const dmMessage = await this.chatService.sendDMMessage(
+        data.conversationId,
+        username,
+        data.receiver,
+        data.stickerUrl,
+        'sticker',
+        {
+          filename: 'sticker',
+          originalName: 'Sticker',
+          mimetype: 'image/gif',
+          size: 0,
+          url: data.stickerUrl,
+        },
+        data.replyTo,
+        replyToMessage,
+      );
+
+      client.emit('receiveDMMessage', dmMessage);
+      const receiverSockets = await this.chatService.getUserSocketIds(data.receiver);
+      for (const s of receiverSockets) {
+        this.server.to(s).emit('receiveDMMessage', dmMessage);
+        this.server.to(s).emit('dmConversationUpdated', {
+          conversationId: data.conversationId,
+          lastMessage: 'Sent a sticker',
+          lastMessageSender: username,
+          lastMessageAt: new Date(),
+        });
+      }
+      if (receiverSockets.length > 0) {
+        await this.chatService.markDMMessageDelivered(dmMessage._id.toString());
+      }
+    } catch (e) {
+      SecurityLogger.logError(e, { event: 'sendDMSticker', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to send sticker.' });
+    }
+  }
+
+  @SubscribeMessage('forwardMessage')
+  async handleForwardMessage(
+    @MessageBody() data: Dto.ForwardMessageDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+      if (!Array.isArray(data.destinations) || data.destinations.length === 0) {
+        client.emit('error', { message: 'Select at least one destination.' });
+        return;
+      }
+      if (!(await this.checkRateLimit(username, client.handshake.address))) {
+        client.emit('error', { message: 'Rate limit exceeded. Please slow down.' });
+        return;
+      }
+
+      let caption = '';
+      if (data.caption) {
+        try {
+          caption = InputSanitizer.sanitizeMessage(data.caption);
+        } catch {
+          client.emit('error', { message: 'Invalid caption.' });
+          return;
+        }
+      }
+
+      // Load and authorize the source message. The client cannot forward a
+      // message by supplying only an id.
+      let source: any = null;
+      if (data.sourceType === 'dm') {
+        if (!data.sourceConversationId || !(await this.canAccessDM(username, data.sourceConversationId))) {
+          this.denyDMAccess(client);
+          return;
+        }
+        source = await this.chatService.getDMMessageById(data.messageId);
+        if (!source || String(source.conversationId) !== data.sourceConversationId) {
+          this.denyDMAccess(client);
+          return;
+        }
+      } else {
+        if (!data.sourceRoom) {
+          client.emit('error', { status: 403, message: 'Source room is required.' });
+          return;
+        }
+        const sourceAccess = await this.authorizeRoomAccess(client, data.sourceRoom);
+        if (!sourceAccess) {
+          client.emit('error', { status: 403, message: 'You cannot access the source room.' });
+          return;
+        }
+        source = await this.chatService.getMessageById(data.messageId);
+        if (!source || source.room !== sourceAccess.name) {
+          client.emit('error', { status: 403, message: 'Message is not in the source room.' });
+          return;
+        }
+      }
+
+      if (source.isDeleted) {
+        client.emit('error', { message: 'You cannot forward a deleted message.' });
+        return;
+      }
+
+      let forwarded = 0;
+      const failures: string[] = [];
+
+      for (const destination of data.destinations) {
+        if (destination.type === 'room') {
+          if (!destination.room) {
+            failures.push('Invalid room destination');
+            continue;
+          }
+          // Validates membership, ban and mute state for the destination room.
+          const destAccess = await this.authorizeRoomAccess(client, destination.room, { requireWritable: true });
+          if (!destAccess) {
+            failures.push(destination.room);
+            continue;
+          }
+          const message = await this.chatService.createMessage({
+            room: destAccess.name,
+            sender: username,
+            message: source.message,
+            messageType: source.messageType || 'text',
+            fileData: source.fileData,
+            caption: caption || undefined,
+            isForwarded: true,
+            forwardedFrom: source.sender,
+            readBy: [username],
+          });
+          this.server.to(destAccess.name).emit('receiveMessage', message);
+          forwarded += 1;
+        } else {
+          if (!destination.conversationId) {
+            failures.push('Invalid conversation destination');
+            continue;
+          }
+          const conversation = await this.chatService.getDMConversationById(destination.conversationId);
+          if (!conversation || !conversation.participants.includes(username)) {
+            failures.push(destination.conversationId);
+            continue;
+          }
+          const receiver = conversation.participants.find((p: string) => p !== username);
+          if (!receiver) {
+            failures.push(destination.conversationId);
+            continue;
+          }
+          if (await this.chatService.isUserBlocked(receiver, username) ||
+              !(await this.chatService.canReceiveDirectMessage(username, receiver))) {
+            failures.push(receiver);
+            continue;
+          }
+          const dmMessage = await this.chatService.sendDMMessage(
+            destination.conversationId,
+            username,
+            receiver,
+            source.message,
+            source.messageType || 'text',
+            source.fileData,
+            undefined,
+            undefined,
+            { isForwarded: true, forwardedFrom: source.sender, caption: caption || undefined },
+          );
+          client.emit('receiveDMMessage', dmMessage);
+          const receiverSockets = await this.chatService.getUserSocketIds(receiver);
+          for (const s of receiverSockets) {
+            this.server.to(s).emit('receiveDMMessage', dmMessage);
+            this.server.to(s).emit('dmConversationUpdated', {
+              conversationId: destination.conversationId,
+              lastMessage: 'Forwarded a message',
+              lastMessageSender: username,
+              lastMessageAt: new Date(),
+            });
+          }
+          forwarded += 1;
+        }
+      }
+
+      client.emit('messageForwarded', { forwarded, failures });
+      if (failures.length > 0 && forwarded === 0) {
+        client.emit('error', { message: 'You cannot forward to the selected destinations.' });
+      }
+    } catch (e) {
+      SecurityLogger.logError(e, { event: 'forwardMessage', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to forward message.' });
+    }
+  }
 
   @SubscribeMessage('uploadDMFile')
   async handleUploadDMFile(

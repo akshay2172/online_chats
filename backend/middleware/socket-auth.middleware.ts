@@ -54,20 +54,20 @@ export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Fu
         // Verify token
         const decoded = jwt.verify(token, JWT_SECRET) as any;
 
-        // Check token type
+        // A socket that presents a token must authenticate with it. A bad token
+        // is refused, never silently turned into a guest identity: the client
+        // refreshes the access token and reconnects as the same registered user.
         if (decoded.type !== 'access') {
-            console.warn(`⚠️ Invalid token type for ${socket.id}. Downgrading to guest. - socket-auth.middleware.ts:59`);
-            socket.data.user = { userId: '', username: null, type: 'guest' };
+            console.warn(`⚠️ Invalid token type for ${socket.id}. Refusing connection.`);
             socket.data.authError = 'Invalid token type';
-            return next(); // ✅ Downgrade and allow connection
+            return next(new Error('auth_invalid_token'));
         }
 
         if (redisRateClient && redisRateClient.isOpen && decoded.userId) {
             const deletedAccount = await redisRateClient.get(`account_deleted:${decoded.userId}`);
             if (deletedAccount) {
-                socket.data.user = { userId: '', username: null, type: 'guest' };
                 socket.data.authError = 'Account has been deleted';
-                return next();
+                return next(new Error('auth_account_deleted'));
             }
         }
 
@@ -81,14 +81,11 @@ export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Fu
         console.log(`✅ User authenticated: ${decoded.username} (${socket.id}) - socket-auth.middleware.ts:72`);
         next();
     } catch (error: any) {
-        // --- Downgrade to Guest instead of rejecting connection ---
         if (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError') {
-            console.log(`⚠️ Token verification failed (${error.message}). Downgrading to guest mode for ${socket.id} - socket-auth.middleware.ts:77`);
-
-            socket.data.user = { userId: '', username: null, type: 'guest' };
+            console.log(`⚠️ Token verification failed (${error.message}). Refusing socket ${socket.id}.`);
             socket.data.authError = error.name === 'TokenExpiredError' ? 'Token expired' : 'Invalid token';
-
-            return next(); // ✅ Allow connection as a guest
+            const reason = error.name === 'TokenExpiredError' ? 'auth_expired' : 'auth_invalid_token';
+            return next(new Error(reason));
         }
 
         console.error('Auth middleware critical error: - socket-auth.middleware.ts:85', error);

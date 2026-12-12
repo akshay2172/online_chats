@@ -1,5 +1,6 @@
 // Live end-to-end tests: real NestJS server, real MongoDB, real Socket.IO.
 // Run: LIVE_BASE_URL=http://127.0.0.1:3101 node --test --test-force-exit test/live/e2e.test.js
+require('dotenv').config();
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
@@ -156,12 +157,24 @@ test('AUTH: signup input validation rejects short passwords', async () => {
 
 // ---------------------------------------------------------------- SOCKETS
 
-test('SOCKET: invalid token is downgraded to guest and flagged', async () => {
-  const socket = await LiveSocket.connect('not-a-real-token');
-  assert.equal(socket.socket.connected, true);
-  const downgraded = await socket.waitFor('authDowngraded');
-  assert.ok(downgraded.reason);
-  socket.disconnect();
+test('SOCKET: invalid token is refused, never downgraded to a guest identity', async () => {
+  await assert.rejects(
+    () => LiveSocket.connect('not-a-real-token'),
+    /auth_invalid_token|Authentication/i,
+  );
+});
+
+test('SOCKET: an expired access token is refused so the client can refresh', async () => {
+  const jwt = require('jsonwebtoken');
+  const expired = jwt.sign(
+    { userId: new mongoose.Types.ObjectId().toString(), username: 'qaalice', type: 'access' },
+    process.env.JWT_SECRET,
+    { expiresIn: -60 },
+  );
+  await assert.rejects(
+    () => LiveSocket.connect(expired),
+    /auth_expired|Authentication/i,
+  );
 });
 
 test('SOCKET: anonymous socket is a guest and can join a public room', async () => {

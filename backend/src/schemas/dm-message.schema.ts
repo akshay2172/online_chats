@@ -61,7 +61,30 @@ export class DMMessage {
     replyTo?: string; // message ID
 
     @Prop({ type: Object })
-    replyToMessage?: { sender: string; message: string; messageId: string };
+    replyToMessage?: {
+        sender: string;
+        message: string;
+        messageId: string;
+        messageType?: string;
+        fileData?: {
+            filename?: string;
+            originalName?: string;
+            mimetype?: string;
+            size?: number;
+            url?: string;
+            preview?: string;
+        };
+        isDeleted?: boolean;
+    };
+
+    @Prop({ default: false })
+    isForwarded: boolean;
+
+    @Prop({ type: String })
+    forwardedFrom?: string;
+
+    @Prop({ type: String })
+    caption?: string;
 
     @Prop({ type: [{ emoji: String, users: [String] }], default: [] })
     reactions: Array<{ emoji: string; users: string[] }>;

@@ -1,5 +1,6 @@
 // frontend/components/ChatWindow.tsx - ENHANCED WITH THEME & INTERACTIONS
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
 import {
   MoreVertical,
@@ -26,6 +27,8 @@ import {
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import LinkPreview from './LinkPreview';
 import MessageText from './MessageText';
+import ReplyPreview from './ReplyPreview';
+import ForwardDialog, { ForwardDestination } from './ForwardDialog';
 import { resolveMediaUrl } from '../utils/media-url';
 
 export interface Message {
@@ -36,7 +39,14 @@ export interface Message {
   editedMessage?: string;
   reactions?: Array<{ emoji: string; users: string[] }>;
   replyTo?: string | null;
-  replyToMessage?: { sender: string; message: string; messageId: string };
+  replyToMessage?: {
+    sender: string;
+    message: string;
+    messageId: string;
+    messageType?: string;
+    fileData?: { filename?: string; originalName?: string; mimetype?: string; size?: number; url?: string };
+    isDeleted?: boolean;
+  };
   isReported?: boolean;
   timestamp?: string;
   createdAt?: string;
@@ -46,6 +56,9 @@ export interface Message {
   isEdited?: boolean;
   editedAt?: string;
   isPinned?: boolean;
+  isForwarded?: boolean;
+  forwardedFrom?: string;
+  caption?: string;
   messageType?: 'text' | 'file' | 'image' | 'voice' | 'gif' | 'sticker';
   fileData?: {
     filename: string;
@@ -85,6 +98,9 @@ interface Props {
   highlightedMessageId?: string | null;
   users?: Array<{ name: string; displayName?: string; status?: string; avatar?: string; role?: string; globalRole?: string }>;
   profileUsers?: Array<{ name?: string; username?: string; avatar?: string }>;
+  forwardRooms?: Array<{ name: string; displayName?: string }>;
+  forwardConversations?: Array<{ id: string; label: string }>;
+  onForwardMessage?: (messageId: string, destinations: ForwardDestination[], caption?: string) => void;
 }
 
 const ChatWindow: React.FC<Props> = ({
@@ -113,6 +129,9 @@ const ChatWindow: React.FC<Props> = ({
   highlightedMessageId,
   users = [],
   profileUsers = [],
+  forwardRooms = [],
+  forwardConversations = [],
+  onForwardMessage,
 }) => {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<HTMLDivElement | null>(null);
@@ -120,7 +139,10 @@ const ChatWindow: React.FC<Props> = ({
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
   const [activeEmojiPicker, setActiveEmojiPicker] = useState<string | null>(null);
   const [menuPosition, setMenuPosition] = useState<'top' | 'bottom'>('bottom');
+  const [menuSide, setMenuSide] = useState<'left' | 'right'>('right');
+  const [menuCoords, setMenuCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const [menuMaxHeight, setMenuMaxHeight] = useState(400);
+  const [forwardingMessage, setForwardingMessage] = useState<Message | null>(null);
   const [editingMessage, setEditingMessage] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [showPinned, setShowPinned] = useState(false);
@@ -163,32 +185,52 @@ const ChatWindow: React.FC<Props> = ({
     }
   }, [activeMenu, activeEmojiPicker]);
 
-  const calculateMenuPosition = (messageId: string) => {
-    const messageEl = messageRefs.current.get(messageId);
-    const chatEl = chatRef.current;
+  // Escape closes any open message menu.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setActiveMenu(null);
+        setActiveEmojiPicker(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
-    if (messageEl && chatEl) {
-      const messageRect = messageEl.getBoundingClientRect();
-      const chatRect = chatEl.getBoundingClientRect();
-      const viewportTop = 8;
-      const viewportBottom = window.innerHeight - 8;
-      const anchorY = messageRect.top + messageRect.height / 2;
-      const spaceAbove = Math.max(0, Math.min(anchorY, viewportBottom) - Math.max(chatRect.top, viewportTop));
-      const spaceBelow = Math.max(0, Math.min(chatRect.bottom, viewportBottom) - Math.max(anchorY, viewportTop));
-      const position = spaceBelow >= spaceAbove ? 'bottom' : 'top';
-      setMenuMaxHeight(Math.min(400, Math.max(0, Math.max(spaceAbove, spaceBelow) - 16)));
-      return position;
-    }
+  const calculateMenuPosition = (buttonRect: DOMRect, isMine: boolean): 'top' | 'bottom' => {
+    const viewportPadding = 8;
+    const menuWidth = Math.min(220, window.innerWidth - viewportPadding * 2);
+    const preferredSide: 'left' | 'right' = isMine ? 'left' : 'right';
+    const spaceLeft = buttonRect.left - viewportPadding;
+    const spaceRight = window.innerWidth - buttonRect.right - viewportPadding;
+    const side = preferredSide === 'left'
+      ? (spaceLeft >= menuWidth + 6 || spaceLeft >= spaceRight ? 'left' : 'right')
+      : (spaceRight >= menuWidth + 6 || spaceRight >= spaceLeft ? 'right' : 'left');
 
+    setMenuSide(side);
+    const maxHeight = Math.max(80, Math.min(400, window.innerHeight - viewportPadding * 2));
+    setMenuMaxHeight(maxHeight);
+
+    const left = side === 'left'
+      ? buttonRect.left - menuWidth - 6
+      : buttonRect.right + 6;
+    const top = Math.max(
+      viewportPadding,
+      Math.min(buttonRect.top, window.innerHeight - maxHeight - viewportPadding),
+    );
+    setMenuCoords({
+      top,
+      left: Math.max(viewportPadding, Math.min(left, window.innerWidth - menuWidth - viewportPadding)),
+    });
     return 'bottom';
   };
 
-  const handleMenuToggle = (messageId: string, e: React.MouseEvent) => {
+  const handleMenuToggle = (messageId: string, isMine: boolean, e: React.MouseEvent) => {
     e.stopPropagation();
     if (activeMenu === messageId) {
       setActiveMenu(null);
     } else {
-      const position = calculateMenuPosition(messageId);
+      const position = calculateMenuPosition(e.currentTarget.getBoundingClientRect(), isMine);
       setMenuPosition(position);
       setActiveMenu(messageId);
       setActiveEmojiPicker(null);
@@ -220,13 +262,8 @@ const ChatWindow: React.FC<Props> = ({
   };
 
   const handleForward = (msg: Message) => {
-    localStorage.setItem('forwardedMessage', JSON.stringify({
-      text: msg.message,
-      sender: msg.sender,
-    }));
     setActiveMenu(null);
-    // Dispatch event to show toast
-    window.dispatchEvent(new CustomEvent('showToast', { detail: 'Message ready to forward!' }));
+    setForwardingMessage(msg);
   };
 
   const handleMention = (username: string) => {
@@ -685,24 +722,17 @@ const ChatWindow: React.FC<Props> = ({
                   )}
 
                   <div className={`flex flex-col min-w-0 ${isMe ? 'items-end' : 'items-start'} max-w-full`}>
-                    {/* Reply Preview */}
-                    {repliedMsg && (
-                      <div
-                        className={`mb-1.5 px-3 py-2 rounded-lg cursor-pointer text-sm border-l-4 transition-all hover:opacity-80 reply-preview`}
-                        onClick={() => scrollToMessage(getMessageId(repliedMsg))}
-                      >
-                        <div className="flex items-start gap-2">
-                          <Reply className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--accent-color)' }} />
-                          <div className="min-w-0 flex-1">
-                            <div className="font-semibold text-xs mb-0.5" style={{ color: 'var(--text-secondary)' }}>
-                              {repliedMsg.sender}
-                            </div>
-                            <div className="text-sm leading-relaxed break-words line-clamp-2" style={{ color: 'var(--text-muted)' }}>
-                              {repliedMsg.message}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
+                    {/* Reply Preview (type aware: text, image, GIF, sticker, video, audio, file) */}
+                    {(repliedMsg || msg.replyToMessage) && (
+                      <ReplyPreview
+                        data={repliedMsg ? {
+                          sender: repliedMsg.sender,
+                          message: repliedMsg.editedMessage || repliedMsg.message,
+                          messageType: repliedMsg.messageType,
+                          fileData: repliedMsg.fileData,
+                        } : msg.replyToMessage}
+                        onClick={repliedMsg ? () => scrollToMessage(getMessageId(repliedMsg)) : undefined}
+                      />
                     )}
 
                     <div className="relative min-w-0 max-w-full">
@@ -716,7 +746,7 @@ const ChatWindow: React.FC<Props> = ({
                           }}
                         >
                           <button
-                            onClick={(e) => handleMenuToggle(msgId, e)}
+                            onClick={(e) => handleMenuToggle(msgId, isMe, e)}
                             className="w-7 h-7 flex items-center justify-center rounded-full transition-colors hover-bg-menu"
                             style={{
                               color: 'var(--text-muted)',
@@ -729,7 +759,7 @@ const ChatWindow: React.FC<Props> = ({
                           {/* Emoji Picker */}
                           {activeEmojiPicker === msgId && (
                             <div
-                              className={`absolute ${isMe ? 'right-0' : 'left-0'} ${menuPosition === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'} z-[60] shadow-2xl rounded-xl overflow-hidden`}
+                              className={`absolute ${menuSide === 'left' ? 'right-0' : 'left-0'} ${menuPosition === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'} z-[60] shadow-2xl rounded-xl overflow-hidden`}
                               onClick={(e) => e.stopPropagation()}
                             >
                               <EmojiPicker
@@ -748,12 +778,14 @@ const ChatWindow: React.FC<Props> = ({
 
                           {/* Message Menu */}
                           {activeMenu === msgId && (
-                            <div
-                              className={`absolute ${isMe ? 'right-0' : 'left-0'} ${menuPosition === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'} rounded-xl shadow-xl py-1.5 min-w-[180px] z-[60] overflow-y-auto theme-menu border`}
+                            createPortal(<div
+                              className="fixed rounded-xl shadow-xl py-1.5 min-w-[180px] max-w-[calc(100vw-16px)] z-[90] overflow-y-auto theme-menu border"
                               style={{
+                                top: menuCoords.top,
+                                left: menuCoords.left,
+                                width: Math.min(220, typeof window !== 'undefined' ? window.innerWidth - 16 : 220),
                                 backgroundColor: 'var(--menu-bg)',
                                 maxHeight: `${menuMaxHeight}px`,
-                                maxWidth: 'calc(100vw - 16px)',
                                 overscrollBehavior: 'contain',
                               }}
                               onClick={(e) => e.stopPropagation()}
@@ -898,7 +930,7 @@ const ChatWindow: React.FC<Props> = ({
                                 </button>
                               )}
 
-                            </div>
+                            </div>, document.body)
                           )}
                         </div>
                       )}
@@ -926,6 +958,17 @@ const ChatWindow: React.FC<Props> = ({
                           >
                             {getUserDisplayName(msg.sender)}
                           </p>
+                        )}
+
+                        {msg.isForwarded && (
+                          <p className="mb-1 flex items-center gap-1 text-[11px] font-medium opacity-80">
+                            <Forward className="h-3 w-3" />
+                            {t('Forwarded')}{msg.forwardedFrom ? ` · ${msg.forwardedFrom}` : ''}
+                          </p>
+                        )}
+
+                        {msg.caption && (
+                          <p className="mb-1 whitespace-pre-wrap break-words text-sm">{msg.caption}</p>
                         )}
 
                         {renderMessageContent(msg, isMe)}
@@ -983,6 +1026,21 @@ const ChatWindow: React.FC<Props> = ({
         )}
         <div ref={messagesEndRef} />
       </div>
+
+      {forwardingMessage && onForwardMessage && (
+        <ForwardDialog
+          source={{
+            message: forwardingMessage.message,
+            messageType: forwardingMessage.messageType,
+            fileData: forwardingMessage.fileData,
+            sender: forwardingMessage.sender,
+          }}
+          rooms={forwardRooms}
+          conversations={forwardConversations}
+          onClose={() => setForwardingMessage(null)}
+          onSend={(destinations, caption) => onForwardMessage(getMessageId(forwardingMessage), destinations, caption)}
+        />
+      )}
 
     </div>
   );

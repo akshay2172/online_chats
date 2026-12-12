@@ -19,6 +19,7 @@ import {
 import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import { GIPHY_API_KEY, searchGiphy, type GiphyGif } from '../utils/giphy';
+import ReplyPreview, { ReplyPreviewData } from './ReplyPreview';
 
 interface Props {
   onSend: (message: string, replyTo?: string | null, mentions?: string[], messageType?: 'text' | 'gif' | 'sticker') => void;
@@ -28,6 +29,7 @@ interface Props {
   onSendSticker?: (stickerUrl: string) => void;
   replyTo?: any;
   replyPreview?: string;
+  replyPreviewData?: ReplyPreviewData | null;
   onCancelReply?: () => void;
   disabled?: boolean;
   users?: string[];
@@ -42,6 +44,7 @@ const MessageInput: React.FC<Props> = ({
   onSendSticker,
   replyTo = null,
   replyPreview = '',
+  replyPreviewData = null,
   onCancelReply,
   disabled = false,
   users = [],
@@ -72,6 +75,8 @@ const MessageInput: React.FC<Props> = ({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiPickerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const gifPickerRef = useRef<HTMLDivElement>(null);
+  const stickerPickerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -427,10 +432,11 @@ const MessageInput: React.FC<Props> = ({
     if (onSendSticker) {
       onSendSticker(stickerUrl);
     } else {
-      // Fallback: send as message
-      onSend(stickerUrl, replyTo?._id || replyTo?.id, []);
+      // Fallback: keep the sticker as a structured sticker message, never text.
+      onSend(stickerUrl, replyTo?._id || replyTo?.id, [], 'sticker');
     }
     setShowStickerPicker(false);
+    setShowGifPicker(false);
     setShowMenu(false);
   };
 
@@ -442,17 +448,24 @@ const MessageInput: React.FC<Props> = ({
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (showEmojiPicker && emojiPickerRef.current && !emojiPickerRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (showEmojiPicker && emojiPickerRef.current && !emojiPickerRef.current.contains(target)) {
         setShowEmojiPicker(false);
       }
-      if (showMenu && menuRef.current && !menuRef.current.contains(event.target as Node)) {
+      if (showMenu && menuRef.current && !menuRef.current.contains(target)) {
         setShowMenu(false);
+      }
+      if (showGifPicker && gifPickerRef.current && !gifPickerRef.current.contains(target)) {
+        setShowGifPicker(false);
+      }
+      if (showStickerPicker && stickerPickerRef.current && !stickerPickerRef.current.contains(target)) {
+        setShowStickerPicker(false);
       }
     };
 
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [showEmojiPicker, showMenu]);
+  }, [showEmojiPicker, showMenu, showGifPicker, showStickerPicker]);
 
   // Voice recording UI
   if (isRecording) {
@@ -507,18 +520,26 @@ const MessageInput: React.FC<Props> = ({
           }}
         >
           <div className="flex items-center space-x-2 overflow-hidden min-w-0">
-            <span
-              className="text-sm font-medium shrink-0"
-              style={{ color: 'var(--accent-color)' }}
-            >
-              Replying to:
-            </span>
-            <span
-              className="text-sm truncate min-w-0"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              {replyPreview}
-            </span>
+            {replyPreviewData ? (
+              <div className="min-w-0 flex-1">
+                <ReplyPreview data={{ ...replyPreviewData, sender: replyPreviewData.sender }} />
+              </div>
+            ) : (
+              <>
+                <span
+                  className="text-sm font-medium shrink-0"
+                  style={{ color: 'var(--accent-color)' }}
+                >
+                  Replying to:
+                </span>
+                <span
+                  className="text-sm truncate min-w-0"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {replyPreview}
+                </span>
+              </>
+            )}
           </div>
           <button
             onClick={onCancelReply}
@@ -610,6 +631,7 @@ const MessageInput: React.FC<Props> = ({
       {/* GIF Picker */}
       {showGifPicker && (
         <div
+          ref={gifPickerRef}
           className="mb-2 border rounded-lg shadow-lg p-4 max-h-96 overflow-y-auto"
           style={{
             backgroundColor: 'var(--menu-bg)',
@@ -661,6 +683,7 @@ const MessageInput: React.FC<Props> = ({
       {/* Sticker Picker */}
       {showStickerPicker && (
         <div
+          ref={stickerPickerRef}
           className="mb-2 border rounded-lg shadow-lg p-4 max-h-96 overflow-y-auto"
           style={{
             backgroundColor: 'var(--menu-bg)',

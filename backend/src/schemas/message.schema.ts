@@ -34,7 +34,21 @@ export class Message {
   replyTo?: string;
 
   @Prop({ type: Object })
-  replyToMessage?: { sender: string; message: string; messageId: string };
+  replyToMessage?: {
+    sender: string;
+    message: string;
+    messageId: string;
+    messageType?: string;
+    fileData?: {
+      filename?: string;
+      originalName?: string;
+      mimetype?: string;
+      size?: number;
+      url?: string;
+      preview?: string;
+    };
+    isDeleted?: boolean;
+  };
 
   @Prop({ default: false })
   isReported: boolean;
@@ -62,6 +76,15 @@ export class Message {
 
   @Prop({ default: false })
   isPinned: boolean;
+
+  @Prop({ default: false })
+  isForwarded: boolean;
+
+  @Prop({ type: String })
+  forwardedFrom?: string;
+
+  @Prop({ type: String })
+  caption?: string;
 
   @Prop({ type: String })
   threadId?: string;

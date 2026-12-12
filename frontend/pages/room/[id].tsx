@@ -103,6 +103,7 @@ export default function Room() {
     const roomReadPendingRef = useRef(false);
     const roomReadPendingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [isGuest, setIsGuest] = useState(true);
+    const [sessionExpired, setSessionExpired] = useState(false);
     const [roomCountInfo, setRoomCountInfo] = useState<{ created: number; limit: number } | undefined>(undefined);
     const [roomBans, setRoomBans] = useState<any[]>([]);
     const [roomMutes, setRoomMutes] = useState<any[]>([]);
@@ -369,6 +370,17 @@ export default function Room() {
         notificationCountRequestVersionRef.current += 1;
         setNotificationUnreadCount(Math.max(0, Math.trunc(count)));
     }, []);
+
+    // A revoked or expired refresh token ends the session; never continue as a guest.
+    useEffect(() => {
+        const onSessionExpired = (event: Event) => {
+            const detail = (event as CustomEvent).detail;
+            setSessionExpired(true);
+            if (detail?.message) addToast(detail.message);
+        };
+        window.addEventListener('sessionExpired', onSessionExpired);
+        return () => window.removeEventListener('sessionExpired', onSessionExpired);
+    }, [addToast]);
 
     // Connect socket and set up event listeners
     useEffect(() => {
@@ -711,6 +723,15 @@ export default function Room() {
             socket.emit('getRoomUsers', { room: id });
         });
 
+        socket.on('messageForwarded', (data: any) => {
+            if (data?.forwarded > 0) {
+                addToast(`Forwarded to ${data.forwarded} ${data.forwarded === 1 ? 'chat' : 'chats'}`);
+            }
+            if (Array.isArray(data?.failures) && data.failures.length > 0) {
+                addToast('Some destinations were not available.');
+            }
+        });
+
         socket.on('authDowngraded', async (data: any) => {
             console.warn('Auth downgraded:', data.reason);
             const refreshed = await handleAuthExpiry();
@@ -1000,16 +1021,46 @@ export default function Room() {
     }, [id, addToast]);
 
     // Apply activeUsername to all action emitters safely
-    const handleSend = useCallback((messageText: string, replyToId?: string | null, mentions?: string[]) => {
+    const handleSend = useCallback((messageText: string, replyToId?: string | null, mentions?: string[], messageType?: 'text' | 'gif' | 'sticker') => {
         if (!messageText.trim()) return;
         socket.emit('sendMessage', {
             room: id,
             message: messageText,
+            ...(messageType && messageType !== 'text' ? { messageType } : {}),
             ...(replyToId ? { replyTo: replyToId } : {}),
             ...(mentions?.length ? { mentions } : {}),
         });
         setReplyingTo(null);
     }, [id]);
+
+    const handleSendSticker = useCallback((stickerUrl: string) => {
+        socket.emit('sendSticker', {
+            room: id,
+            stickerUrl,
+            ...(replyingTo ? { replyTo: String(replyingTo._id || replyingTo.id) } : {}),
+        });
+        setReplyingTo(null);
+    }, [id, replyingTo]);
+
+    const handleForwardMessage = useCallback((
+        sourceType: 'room' | 'dm',
+        messageId: string,
+        destinations: Array<{ type: 'room' | 'dm'; id: string; label: string }>,
+        caption?: string,
+        sourceRoom?: string,
+        sourceConversationId?: string,
+    ) => {
+        socket.emit('forwardMessage', {
+            sourceType,
+            ...(sourceRoom ? { sourceRoom } : {}),
+            ...(sourceConversationId ? { sourceConversationId } : {}),
+            messageId,
+            destinations: destinations.map(destination => destination.type === 'room'
+                ? { type: 'room', room: destination.id }
+                : { type: 'dm', conversationId: destination.id }),
+            ...(caption ? { caption } : {}),
+        });
+    }, []);
 
     const handleFileUpload = useCallback(async (file: File) => {
         try {
@@ -1115,6 +1166,10 @@ export default function Room() {
 
     const handleSendDMGif = useCallback((conversationId: string, receiver: string, gifUrl: string, gifData: any) => {
         socket.emit('sendDMGif', { conversationId, receiver, gifUrl, gifData });
+    }, []);
+
+    const handleSendDMSticker = useCallback((conversationId: string, receiver: string, stickerUrl: string) => {
+        socket.emit('sendDMSticker', { conversationId, receiver, stickerUrl });
     }, []);
 
     const handleDMFileUpload = useCallback(async (conversationId: string, receiver: string, file: File) => {
@@ -1643,6 +1698,9 @@ export default function Room() {
                         onEditMessage={(msgId, text) => socket.emit('editMessage', { messageId: msgId, newMessage: text, room: id })}
                         onPinMessage={(msgId) => socket.emit('pinMessage', { room: id, messageId: msgId })}
                         onUnpinMessage={(msgId) => socket.emit('unpinMessage', { room: id, messageId: msgId })}
+                        forwardRooms={rooms.map((room: any) => ({ name: room.name, displayName: room.displayName }))}
+                        forwardConversations={dmConversations.filter((conversation: any) => conversation.otherUser).map((conversation: any) => ({ id: conversation._id, label: conversation.otherUser.displayName || conversation.otherUser.username }))}
+                        onForwardMessage={(messageId, destinations, caption) => handleForwardMessage('room', messageId, destinations, caption, id)}
                         pinnedMessages={pinnedMessages}
                         onlineUsers={users.filter(u => u.isActive).map(u => u.name)}
                         unreadMessageId={unreadMessageId}
@@ -1668,12 +1726,15 @@ export default function Room() {
                     <TypingIndicator users={typingUsers} />
 
                     <MessageInput
+                        key={id}
                         onSend={handleSend}
                         onFileUpload={handleFileUpload}
                         onVoiceRecord={handleVoiceRecord}
                         onSendGif={handleSendGif}
+                        onSendSticker={handleSendSticker}
                         replyTo={replyingTo}
                         replyPreview={replyingTo ? `${replyingTo.sender}: ${replyingTo.message.substring(0, 50)}` : ''}
+                        replyPreviewData={replyingTo ? { sender: replyingTo.sender, message: replyingTo.message, messageType: replyingTo.messageType, fileData: replyingTo.fileData } : null}
                         onCancelReply={() => setReplyingTo(null)}
                         disabled={!isConnected}
                         users={users.map(u => u.name)}
@@ -1794,6 +1855,9 @@ export default function Room() {
                 onDeleteDMMessage={handleDeleteDMMessage}
                 onEditDMMessage={handleEditDMMessage}
                 onSendDMGif={handleSendDMGif}
+                onSendDMSticker={handleSendDMSticker}
+                onForwardMessage={(conversationId, messageId, destinations, caption) => handleForwardMessage('dm', messageId, destinations, caption, undefined, conversationId)}
+                forwardRooms={rooms.map((room: any) => ({ name: room.name, displayName: room.displayName }))}
                 onDMFileUpload={handleDMFileUpload}
                 blockedInfo={dmBlockedInfo}
                 onClearBlockedInfo={() => setDmBlockedInfo(null)}
@@ -1801,6 +1865,23 @@ export default function Room() {
                 onUnpinDMMessage={(convId, msgId) => socket.emit('unpinDMMessage', { conversationId: convId, messageId: msgId })}
                 onReportDMMessage={(convId, msgId) => socket.emit('reportDMMessage', { conversationId: convId, messageId: msgId })}
             />
+
+            {sessionExpired && (
+                <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 p-4" role="alertdialog" aria-modal="true">
+                    <div className="w-full max-w-sm rounded-2xl border p-6 text-center shadow-xl" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
+                        <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Session expired</h2>
+                        <p className="mt-2 text-sm" style={{ color: 'var(--text-secondary)' }}>
+                            Your session has ended. Please log in again to continue. Draft text stays in this tab.
+                        </p>
+                        <button
+                            onClick={() => { window.location.href = '/'; }}
+                            className="mt-4 w-full rounded-lg bg-blue-500 px-4 py-2 font-medium text-white hover:bg-blue-600"
+                        >
+                            Log in
+                        </button>
+                    </div>
+                </div>
+            )}
 
         </>
     );

@@ -254,6 +254,43 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     return fileData;
   }
 
+  /**
+   * Build a self-contained reply preview from the original message.
+   * The structured type and attachment metadata let the client render a GIF,
+   * sticker, image, video or audio preview instead of a raw URL.
+   * A deleted message keeps only its id and sender; no content leaks.
+   */
+  protected buildReplyPreview(reply: any) {
+    if (!reply) return null;
+    if (reply.isDeleted) {
+      return {
+        messageId: reply._id.toString(),
+        sender: reply.sender,
+        message: '',
+        messageType: 'text',
+        isDeleted: true,
+      };
+    }
+    const fileData = reply.fileData
+      ? {
+          filename: reply.fileData.filename,
+          originalName: reply.fileData.originalName,
+          mimetype: reply.fileData.mimetype,
+          size: reply.fileData.size,
+          url: reply.fileData.url,
+          preview: reply.fileData.preview,
+        }
+      : undefined;
+    return {
+      messageId: reply._id.toString(),
+      sender: reply.sender,
+      message: typeof reply.message === 'string' ? reply.message.substring(0, 100) : '',
+      messageType: reply.messageType || 'text',
+      fileData,
+      isDeleted: false,
+    };
+  }
+
   async handleDisconnect(client: AuthenticatedSocket) {
     // Unregister socket for DM delivery
     const username = client.data.user?.username;

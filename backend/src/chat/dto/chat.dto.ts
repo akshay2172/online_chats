@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 
 const USER = /^[A-Za-z0-9_-]{1,50}$/;
 const ROOM = /^[a-zA-Z0-9\s\-_]{3,50}$/;
@@ -85,6 +85,21 @@ export class ReactDmDto extends DmMessageRefDto { @IsString() @MaxLength(10) emo
 export class EditDmDto extends DmMessageRefDto { @IsString() @IsNotEmpty() @MaxLength(10000) newMessage: string; }
 export class SendDmGifDto extends ConversationDto { @IsString() @MaxLength(50) @Matches(USER) receiver: string; @IsString() @IsNotEmpty() @MaxLength(2048) gifUrl: string; @IsOptional() @ValidateNested() @Type(() => GifDataDto) gifData?: GifDataDto; }
 export class UploadDmFileDto extends ConversationDto { @IsString() @MaxLength(50) @Matches(USER) receiver: string; @ValidateNested() @Type(() => FileDataDto) fileData: FileDataDto; }
+export class SendStickerDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLength(2048) stickerUrl: string; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; }
+export class SendDmStickerDto extends ConversationDto { @IsString() @MaxLength(50) @Matches(USER) receiver: string; @IsString() @IsNotEmpty() @MaxLength(2048) stickerUrl: string; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; }
+export class ForwardDestinationDto {
+  @IsEnum(['room', 'dm']) type: 'room' | 'dm';
+  @IsOptional() @IsString() @MaxLength(50) @Matches(ROOM) room?: string;
+  @IsOptional() @IsString() @MaxLength(128) @Matches(ID) conversationId?: string;
+}
+export class ForwardMessageDto {
+  @IsEnum(['room', 'dm']) sourceType: 'room' | 'dm';
+  @IsOptional() @IsString() @MaxLength(50) @Matches(ROOM) sourceRoom?: string;
+  @IsOptional() @IsString() @MaxLength(128) @Matches(ID) sourceConversationId?: string;
+  @IsString() @IsNotEmpty() @MaxLength(128) @Matches(ID) messageId: string;
+  @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => ForwardDestinationDto) destinations: ForwardDestinationDto[];
+  @IsOptional() @IsString() @MaxLength(1000) caption?: string;
+}
 export class UserProfileDto { @IsString() @MaxLength(50) @Matches(USER) username: string; }
 export class ImageUploadDto { @IsString() @IsNotEmpty() @MaxLength(14 * 1024 * 1024) imageData: string; @IsString() @MaxLength(255) filename: string; }
 export class FriendRequestDto { @IsString() @MaxLength(50) @Matches(USER) targetUsername: string; }

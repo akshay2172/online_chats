@@ -748,6 +748,7 @@ export default function ProfileCard({
                     <div className="ml-auto relative">
                         <button
                             onClick={() => setShowOptionsPopup(!showOptionsPopup)}
+                            aria-label="Profile options"
                             className="flex items-center justify-center w-8 h-8 rounded-full transition-all hover:opacity-80"
                             style={{ color: 'var(--text-primary)' }}
                         >

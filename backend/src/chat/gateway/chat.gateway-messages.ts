@@ -121,11 +121,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         message: sanitizedMessage,
         messageType: data.messageType || 'text',
         replyTo: data.replyTo,
-        replyToMessage: replyToMessage ? {
-          messageId: replyToMessage._id.toString(),
-          sender: replyToMessage.sender,
-          message: replyToMessage.message.substring(0, 100) // Limit preview length
-        } : null,
+        replyToMessage: this.buildReplyPreview(replyToMessage),
         mentions,
         readBy: [username],
       });
@@ -239,6 +235,67 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
 
 
 
+
+  @SubscribeMessage('sendSticker')
+  async handleSendSticker(
+    @MessageBody() data: Dto.SendStickerDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required' });
+        return;
+      }
+      const access = await this.authorizeRoomAccess(client, data.room, { requireWritable: true });
+      if (!access) {
+        client.emit('error', { status: 403, message: 'You are not authorized to use this room.' });
+        return;
+      }
+      if (!(await this.checkRateLimit(username, client.handshake.address))) {
+        client.emit('error', { message: 'Rate limit exceeded' });
+        return;
+      }
+      try {
+        InputSanitizer.sanitizeUrl(data.stickerUrl);
+      } catch {
+        client.emit('error', { message: 'Invalid sticker URL' });
+        return;
+      }
+
+      let replyToMessage = null;
+      if (data.replyTo) {
+        const reply = await this.chatService.getMessageById(data.replyTo);
+        if (reply && reply.room !== access.name) {
+          client.emit('error', { message: 'Reply message is not in this room' });
+          return;
+        }
+        replyToMessage = this.buildReplyPreview(reply);
+      }
+
+      const message = await this.chatService.createMessage({
+        room: access.name,
+        sender: username,
+        message: data.stickerUrl,
+        messageType: 'sticker',
+        replyTo: data.replyTo,
+        replyToMessage,
+        fileData: {
+          filename: 'sticker',
+          originalName: 'Sticker',
+          mimetype: 'image/gif',
+          size: 0,
+          url: data.stickerUrl,
+        },
+        readBy: [username],
+      });
+
+      this.server.to(access.name).emit('receiveMessage', message);
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'sendSticker', user: client.data.user?.username });
+      client.emit('error', { message: 'Failed to send sticker' });
+    }
+  }
 
   @SubscribeMessage('editMessage')
   async handleEditMessage(

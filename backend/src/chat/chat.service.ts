@@ -1345,6 +1345,7 @@ export class ChatService implements OnModuleInit {
     fileData?: any,
     replyTo?: string,
     replyToMessage?: any,
+    extra?: { isForwarded?: boolean; forwardedFrom?: string; caption?: string },
   ): Promise<DMMessageDocument> {
     const dmMessage = await this.dmMessageModel.create({
       conversationId,
@@ -1355,6 +1356,8 @@ export class ChatService implements OnModuleInit {
       fileData,
       replyTo,
       replyToMessage,
+      ...(extra?.isForwarded ? { isForwarded: true, forwardedFrom: extra.forwardedFrom } : {}),
+      ...(extra?.caption ? { caption: extra.caption } : {}),
     });
 
     // Update conversation metadata

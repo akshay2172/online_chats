@@ -172,3 +172,62 @@ test('a user who reconnects receives new messages again', async () => {
   await expect(alice.getByText(back)).toBeVisible({ timeout: 25_000 });
   await alice.screenshot({ path: 'qa-p2-multi-user.png', fullPage: false });
 });
+
+test('the forward dialog sends a message with a caption', async () => {
+  const text = `p3 forward source ${Date.now()}`;
+  await send(alice, text);
+  await expect(bob.getByText(text)).toBeVisible({ timeout: 15_000 });
+
+  await openMenu(alice, text);
+  await alice.getByRole('button', { name: 'Forward', exact: true }).click();
+  const dialog = alice.getByRole('dialog', { name: 'Forward message' });
+  await expect(dialog).toBeVisible();
+
+  const generalChoice = dialog.locator('label').filter({ hasText: /^general$/i }).first().locator('input');
+  await generalChoice.check();
+  const caption = `p3 forward caption ${Date.now()}`;
+  await dialog.getByPlaceholder('Add a message (optional)').fill(caption);
+  await dialog.getByRole('button', { name: 'Forward', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(bob.getByText(caption)).toBeVisible({ timeout: 15_000 });
+});
+
+test('the message menu stays inside a narrow viewport and closes with Escape', async () => {
+  await alice.setViewportSize({ width: 390, height: 700 });
+  const text = `p3 narrow menu ${Date.now()}`;
+  await send(alice, text);
+  const row = alice.getByText(text, { exact: true }).first();
+  await row.scrollIntoViewIfNeeded();
+  await row.hover();
+  await alice.getByRole('button', { name: 'Message options' }).first().click();
+  await expect(alice.getByRole('button', { name: 'Reply', exact: true })).toBeVisible();
+  const box = await alice.getByRole('button', { name: 'Reply', exact: true }).boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(391);
+  await alice.keyboard.press('Escape');
+  await expect(alice.getByRole('button', { name: 'Reply', exact: true })).toHaveCount(0);
+  await alice.setViewportSize({ width: 1280, height: 800 });
+});
+
+test('Report Profile opens the dialog and submits a report', async () => {
+  const marker = `p3 report marker ${Date.now()}`;
+  await send(bob, marker);
+  await expect(alice.getByText(marker)).toBeVisible({ timeout: 15_000 });
+
+  await alice.getByRole('button', { name: 'Toggle user list' }).click();
+  const bobRow = alice
+    .getByRole('button', { name: `Message ${BOB.username}` })
+    .locator('xpath=ancestor::div[contains(@class,"cursor-pointer")]');
+  await bobRow
+    .getByText(BOB.username, { exact: true })
+    .evaluate((el) => (el as HTMLElement).click());
+  await alice.getByRole('button', { name: 'Profile options' }).click({ timeout: 15_000 });
+  await alice.getByRole('button', { name: 'Report Profile' }).click();
+  const dialog = alice.getByRole('dialog', { name: /Report Profile/ });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(`@${BOB.username}`)).toBeVisible();
+  await alice.getByLabel('Additional details (optional)').fill(`browser report ${Date.now()}`);
+  await dialog.getByRole('button', { name: 'Submit report' }).click();
+  await expect(alice.getByText(`Reported ${BOB.username} to moderators.`)).toBeVisible({ timeout: 15_000 });
+});

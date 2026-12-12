@@ -45,7 +45,9 @@ export class EmailService {
       this.logger.log(`OTP email sent to ${to}`);
       return true;
     } catch (error) {
-      this.logger.error(`Failed to send OTP email to ${to}: ${error.message}`, error.stack);
+      const message = error instanceof Error ? error.message : String(error);
+      const stack = error instanceof Error ? error.stack : undefined;
+      this.logger.error(`Failed to send OTP email to ${to}: ${message}`, stack);
       return false;
     }
   }
@@ -70,7 +72,9 @@ export class EmailService {
       this.logger.log(`Password reset email sent to ${to}`);
       return true;
     } catch (error) {
-      this.logger.error(`Failed to send password reset email to ${to}: ${error.message}`, error.stack);
+      const message = error instanceof Error ? error.message : String(error);
+      const stack = error instanceof Error ? error.stack : undefined;
+      this.logger.error(`Failed to send password reset email to ${to}: ${message}`, stack);
       return false;
     }
   }

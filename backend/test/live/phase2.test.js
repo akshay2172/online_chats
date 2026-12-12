@@ -73,11 +73,19 @@ function sha256(value) {
 }
 
 async function latestMailFor(address) {
-  // MailHog's v2 API exposes captured SMTP messages without using a real inbox.
-  const res = await fetch('http://127.0.0.1:2526/api/v2/messages');
-  assert.equal(res.status, 200, 'the CI SMTP capture service must be available');
-  const payload = await res.json();
-  const messages = Array.isArray(payload) ? payload : payload.items || [];
+  // Both capture services are supported: MailHog's v2 API in CI, and the
+  // local sink's /messages endpoint for laptop runs.
+  let messages = [];
+  const mailhog = await fetch('http://127.0.0.1:2526/api/v2/messages');
+  if (mailhog.status === 200) {
+    const payload = await mailhog.json();
+    messages = Array.isArray(payload) ? payload : payload.items || [];
+  } else {
+    const sink = await fetch('http://127.0.0.1:2526/messages');
+    assert.equal(sink.status, 200, 'an SMTP capture service must be available');
+    const payload = await sink.json();
+    messages = (Array.isArray(payload) ? payload : []).map((item) => ({ raw: item.raw || '' }));
+  }
   const mail = messages.find((item) => {
     const raw = item.Raw?.Data || item.raw || '';
     return raw.toLowerCase().includes(address.toLowerCase());
@@ -1276,4 +1284,216 @@ test('DM: simultaneous reactions from two users are both stored', async () => {
     socketFor('alice').events.some((entry) => entry.event === 'dmMessageReaction'),
     'the sender must receive the reaction event',
   );
+});
+
+// ------------------------------------------------------------------ PHASE 3: pin, forward, media replies, stickers
+
+test('DM: both participants can pin and unpin; pin state survives a reload', async () => {
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.bob });
+  const started = await socketFor('alice').expect('dmConversationStarted');
+  const conversationId = started.conversation._id;
+
+  socketFor('alice').clear();
+  const text = `pin me ${Date.now()}`;
+  socketFor('alice').emit('sendDMMessage', { conversationId, receiver: users.bob, message: text });
+  const message = await socketFor('alice').waitFor('receiveDMMessage', { predicate: (m) => m && m.message === text });
+
+  socketFor('alice').emit('pinDMMessage', { conversationId, messageId: message._id });
+  const pinnedForBob = await socketFor('bob').waitFor('dmMessagePinned', {
+    predicate: (p) => p && p.messageId === message._id,
+  });
+  assert.equal(pinnedForBob.conversationId, conversationId);
+  let stored = await db.collection('dmmessages').findOne({ _id: new mongoose.Types.ObjectId(message._id) });
+  assert.equal(stored.isPinned, true, 'pin must be persisted in MongoDB');
+
+  socketFor('bob').emit('unpinDMMessage', { conversationId, messageId: message._id });
+  await socketFor('alice').waitFor('dmMessageUnpinned', { predicate: (p) => p && p.messageId === message._id });
+  stored = await db.collection('dmmessages').findOne({ _id: new mongoose.Types.ObjectId(message._id) });
+  assert.equal(stored.isPinned, false, 'unpin must be persisted in MongoDB');
+  assert.ok(stored.message, 'unpin must keep the original message');
+});
+
+test('SECURITY: an outsider cannot change DM pin state', async () => {
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.bob });
+  const started = await socketFor('alice').expect('dmConversationStarted');
+  const conversationId = started.conversation._id;
+  socketFor('alice').clear();
+  const text = `do not pin ${Date.now()}`;
+  socketFor('alice').emit('sendDMMessage', { conversationId, receiver: users.bob, message: text });
+  const message = await socketFor('alice').waitFor('receiveDMMessage', { predicate: (m) => m && m.message === text });
+
+  socketFor('carol').clear();
+  socketFor('carol').emit('pinDMMessage', { conversationId, messageId: message._id });
+  await pause(700);
+  const stored = await db.collection('dmmessages').findOne({ _id: new mongoose.Types.ObjectId(message._id) });
+  assert.equal(stored.isPinned, false, 'a non-participant must not pin');
+});
+
+test('FORWARD: a room message is copied into another room with attribution', async () => {
+  await socketFor('alice').join(rooms.pub);
+  socketFor('bob').emit('joinRoom', { room: rooms.pub });
+  await socketFor('bob').waitFor('roomJoined', { predicate: (p) => p && p.room === rooms.pub });
+
+  socketFor('alice').clear();
+  socketFor('bob').clear();
+  const text = `forward source ${Date.now()}`;
+  socketFor('alice').emit('sendMessage', { room: rooms.pub, message: text });
+  const original = await socketFor('alice').waitFor('receiveMessage', { predicate: (m) => m && m.message === text });
+
+  socketFor('alice').clear();
+  socketFor('alice').emit('forwardMessage', {
+    sourceType: 'room',
+    sourceRoom: rooms.pub,
+    messageId: original._id,
+    destinations: [{ type: 'room', room: rooms.pub }],
+    caption: 'look at this',
+  });
+
+  const forwarded = await socketFor('alice').waitFor('receiveMessage', {
+    predicate: (m) => m && m.message === text && m.caption === 'look at this',
+  });
+  assert.equal(forwarded.isForwarded, true);
+  assert.equal(forwarded.forwardedFrom, users.alice);
+  assert.equal(forwarded._id === original._id, false, 'forward must create a new message');
+  const originalStillThere = await db.collection('messages').findOne({ _id: new mongoose.Types.ObjectId(original._id) });
+  assert.ok(originalStillThere, 'the original message must stay');
+});
+
+test('SECURITY: forwarding into a private room the user cannot access is refused', async () => {
+  await socketFor('alice').join(rooms.pub);
+  socketFor('alice').clear();
+  const text = `private forward attempt ${Date.now()}`;
+  socketFor('alice').emit('sendMessage', { room: rooms.pub, message: text });
+  const source = await socketFor('alice').waitFor('receiveMessage', { predicate: (m) => m && m.message === text });
+
+  const before = await db.collection('messages').countDocuments({ room: rooms.priv, message: text });
+  socketFor('alice').clear();
+  socketFor('alice').emit('forwardMessage', {
+    sourceType: 'room',
+    sourceRoom: rooms.pub,
+    messageId: source._id,
+    destinations: [{ type: 'room', room: rooms.priv }],
+  });
+  await pause(800);
+  const afterCount = await db.collection('messages').countDocuments({ room: rooms.priv, message: text });
+  assert.equal(afterCount, before, 'private destinations must be validated on the server');
+});
+
+test('FORWARD: room message to DM works and preserves media type', async () => {
+  await socketFor('alice').join(rooms.pub);
+  socketFor('alice').emit('startDM', { targetUsername: users.bob });
+  const started = await socketFor('alice').expect('dmConversationStarted');
+  const conversationId = started.conversation._id;
+
+  socketFor('alice').clear();
+  socketFor('bob').clear();
+  const stickerUrl = 'https://media.giphy.com/media/forward-test/sticker.gif';
+  socketFor('alice').emit('sendSticker', { room: rooms.pub, stickerUrl });
+  const sticker = await socketFor('alice').waitFor('receiveMessage', {
+    predicate: (m) => m && m.messageType === 'sticker',
+  });
+
+  socketFor('alice').emit('forwardMessage', {
+    sourceType: 'room',
+    sourceRoom: rooms.pub,
+    messageId: sticker._id,
+    destinations: [{ type: 'dm', conversationId }],
+  });
+  const forwarded = await socketFor('bob').waitFor('receiveDMMessage', {
+    predicate: (m) => m && m.isForwarded && m.messageType === 'sticker',
+  });
+  assert.equal(forwarded.message, stickerUrl);
+  assert.equal(forwarded.forwardedFrom, users.alice);
+});
+
+test('SECURITY: an outsider cannot forward from another pair DM', async () => {
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.bob });
+  const started = await socketFor('alice').expect('dmConversationStarted');
+  const conversationId = started.conversation._id;
+  socketFor('alice').clear();
+  const text = `private dm ${Date.now()}`;
+  socketFor('alice').emit('sendDMMessage', { conversationId, receiver: users.bob, message: text });
+  const source = await socketFor('alice').waitFor('receiveDMMessage', { predicate: (m) => m && m.message === text });
+
+  socketFor('carol').clear();
+  socketFor('carol').emit('forwardMessage', {
+    sourceType: 'dm',
+    sourceConversationId: conversationId,
+    messageId: source._id,
+    destinations: [{ type: 'room', room: rooms.pub }],
+  });
+  await pause(800);
+  const leaked = await db.collection('messages').findOne({ message: text, isForwarded: true });
+  assert.equal(leaked, null, 'a non-participant must not forward private DM content');
+});
+
+test('MEDIA: a sticker is stored and rendered as a structured message, not text', async () => {
+  await socketFor('alice').join(rooms.pub);
+  socketFor('bob').joinRoomSent = true;
+  await socketFor('bob').join(rooms.pub);
+
+  socketFor('alice').clear();
+  const stickerUrl = 'https://media.giphy.com/media/sticker-test/sticker.gif';
+  socketFor('alice').emit('sendSticker', { room: rooms.pub, stickerUrl });
+  const sticker = await socketFor('alice').waitFor('receiveMessage', {
+    predicate: (m) => m && m.messageType === 'sticker' && m.message === stickerUrl,
+  });
+  const stored = await db.collection('messages').findOne({ _id: new mongoose.Types.ObjectId(sticker._id) });
+  assert.equal(stored.messageType, 'sticker');
+  await socketFor('bob').waitFor('receiveMessage', { predicate: (m) => m && m._id === sticker._id });
+});
+
+test('MEDIA: a DM sticker is persisted with its type', async () => {
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.bob });
+  const started = await socketFor('alice').expect('dmConversationStarted');
+  const conversationId = started.conversation._id;
+  const stickerUrl = 'https://media.giphy.com/media/dm-sticker/sticker.gif';
+  socketFor('alice').emit('sendDMSticker', { conversationId, receiver: users.bob, stickerUrl });
+  const sticker = await socketFor('alice').waitFor('receiveDMMessage', {
+    predicate: (m) => m && m.messageType === 'sticker' && m.message === stickerUrl,
+  });
+  const stored = await db.collection('dmmessages').findOne({ _id: new mongoose.Types.ObjectId(sticker._id) });
+  assert.equal(stored.messageType, 'sticker');
+});
+
+test('MEDIA: reply previews carry the original type and attachment metadata', async () => {
+  await socketFor('alice').join(rooms.pub);
+  socketFor('alice').clear();
+  const gifUrl = 'https://media.giphy.com/media/reply-test/giphy.gif';
+  socketFor('alice').emit('sendGif', { room: rooms.pub, gifUrl, gifData: { width: 200, height: 150, preview: gifUrl } });
+  const gif = await socketFor('alice').waitFor('receiveMessage', { predicate: (m) => m && m.messageType === 'gif' });
+
+  const replyText = `reply to gif ${Date.now()}`;
+  socketFor('alice').emit('sendMessage', { room: rooms.pub, message: replyText, replyTo: gif._id });
+  const reply = await socketFor('alice').waitFor('receiveMessage', { predicate: (m) => m && m.message === replyText });
+  assert.equal(reply.replyToMessage.messageType, 'gif');
+  assert.equal(reply.replyToMessage.fileData.url, gifUrl);
+});
+
+test('MEDIA: a DM reply cannot quote a message from another conversation', async () => {
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.bob });
+  const first = await socketFor('alice').expect('dmConversationStarted');
+  socketFor('alice').clear();
+  const firstText = `first dm ${Date.now()}`;
+  socketFor('alice').emit('sendDMMessage', { conversationId: first.conversation._id, receiver: users.bob, message: firstText });
+  const firstMessage = await socketFor('alice').waitFor('receiveDMMessage', { predicate: (m) => m && m.message === firstText });
+
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.carol });
+  const second = await socketFor('alice').expect('dmConversationStarted');
+  socketFor('alice').clear();
+  socketFor('alice').emit('sendDMMessage', {
+    conversationId: second.conversation._id,
+    receiver: users.carol,
+    message: 'cross reply',
+    replyTo: firstMessage._id,
+  });
+  await pause(700);
+  const stored = await db.collection('dmmessages').findOne({ conversationId: second.conversation._id, message: 'cross reply' });
+  assert.equal(stored, null, 'a reply must reference a message in the same conversation');
 });

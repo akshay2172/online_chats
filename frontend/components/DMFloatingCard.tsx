@@ -1,17 +1,20 @@
 // frontend/components/DMFloatingCard.tsx
 // frontend/components/DMFloatingCard.tsx
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
     MessageCircle, Search, X, User as UserIcon, MoreVertical, Trash2,
     ArrowLeft, Send, Paperclip, Image as ImageIcon, Loader2, Check, CheckCheck,
     Minimize2, Maximize2, Settings, Smile, Edit2, FileIcon, MessageSquare, PlusCircle,
-    Mic, MicOff, Copy, Reply, Ban, Forward, Pin, PinOff, Flag, AtSign
+    Mic, MicOff, Copy, Reply, Ban, Forward, Pin, PinOff, Flag, AtSign, Sparkles
 } from 'lucide-react';
 import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import socket from '../utils/socket';
 import { resolveMediaUrl } from '../utils/media-url';
 import MessageText from './MessageText';
+import ReplyPreview from './ReplyPreview';
+import ForwardDialog, { ForwardDestination } from './ForwardDialog';
 import { GIPHY_API_KEY, searchGiphy, type GiphyGif } from '../utils/giphy';
 
 interface DMConversation {
@@ -43,7 +46,17 @@ interface DMMsg {
     isEdited?: boolean;
     editedAt?: string;
     replyTo?: string;
-    replyToMessage?: { sender: string; message: string; messageId: string };
+    replyToMessage?: {
+        sender: string;
+        message: string;
+        messageId: string;
+        messageType?: string;
+        fileData?: { url?: string; originalName?: string; mimetype?: string };
+        isDeleted?: boolean;
+    };
+    isForwarded?: boolean;
+    forwardedFrom?: string;
+    caption?: string;
     reactions?: Array<{ emoji: string; users: string[] }>;
     isPinned?: boolean;
     isReported?: boolean;
@@ -80,6 +93,9 @@ interface DMFloatingCardProps {
     onPinDMMessage?: (conversationId: string, messageId: string) => void;
     onUnpinDMMessage?: (conversationId: string, messageId: string) => void;
     onReportDMMessage?: (conversationId: string, messageId: string) => void;
+    onSendDMSticker?: (conversationId: string, receiver: string, stickerUrl: string) => void;
+    onForwardMessage?: (conversationId: string, messageId: string, destinations: ForwardDestination[], caption?: string) => void;
+    forwardRooms?: Array<{ name: string; displayName?: string }>;
 }
 
 const getStatusColor = (status?: string) => {
@@ -96,7 +112,8 @@ export default function DMFloatingCard({
     dmMessages, dmUnreadTotal, onStartDM, onSendDMMessage, onDeleteDM,
     onMarkDMAsRead, onLoadDMMessages, onViewProfile, onReactDM, onDeleteDMMessage,
     onEditDMMessage, onSendDMGif, onDMFileUpload, blockedInfo, onClearBlockedInfo,
-    onPinDMMessage, onUnpinDMMessage, onReportDMMessage
+    onPinDMMessage, onUnpinDMMessage, onReportDMMessage, onSendDMSticker,
+    onForwardMessage, forwardRooms = []
 }: DMFloatingCardProps) {
     const [isMinimized, setIsMinimized] = useState(false);
     const [search, setSearch] = useState('');
@@ -113,12 +130,19 @@ export default function DMFloatingCard({
     const [gifSearch, setGifSearch] = useState('');
     const [gifs, setGifs] = useState<GiphyGif[]>([]);
     const [isLoadingGifs, setIsLoadingGifs] = useState(false);
+    const [showStickerPicker, setShowStickerPicker] = useState(false);
+    const [stickers, setStickers] = useState<GiphyGif[]>([]);
+    const [isLoadingStickers, setIsLoadingStickers] = useState(false);
+    const [showPinned, setShowPinned] = useState(false);
+    const [forwardingMessage, setForwardingMessage] = useState<DMMsg | null>(null);
 
     // Hover & Edit & Menu
     const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
     const [editMessageText, setEditMessageText] = useState('');
     const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
     const [menuPosition, setMenuPosition] = useState<'top' | 'bottom'>('bottom');
+    const [menuCoords, setMenuCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+    const [menuMaxHeight, setMenuMaxHeight] = useState(320);
 
     const [dmTypingUser, setDmTypingUser] = useState<string | null>(null);
     const dmTypingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -201,6 +225,21 @@ export default function DMFloatingCard({
         }
     }, [activeMenuId]);
 
+    // Escape closes any open menu or picker without refreshing the page.
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape') return;
+            setActiveMenuId(null);
+            setShowEmojiPicker(false);
+            setShowGifPicker(false);
+            setShowStickerPicker(false);
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, []);
+
+    const pinnedMessages = dmMessages.filter(msg => msg.isPinned);
+
     const openChat = (conv: DMConversation) => {
         setActiveChat(conv);
         onLoadDMMessages(conv._id);
@@ -208,6 +247,10 @@ export default function DMFloatingCard({
             onMarkDMAsRead(conv._id);
         }
         setReplyTo(null);
+        setActiveMenuId(null);
+        setShowEmojiPicker(false);
+        setShowGifPicker(false);
+        setShowStickerPicker(false);
         setSearch('');
         if (onClearBlockedInfo) onClearBlockedInfo();
     };
@@ -280,6 +323,54 @@ export default function DMFloatingCard({
         onSendDMGif(activeChat._id, activeChat.otherUser.username, gif.url, gifData);
         setShowGifPicker(false);
         setGifSearch('');
+    };
+
+    const searchStickers = async () => {
+        setIsLoadingStickers(true);
+        try {
+            setStickers(await searchGiphy('', 'stickers', 24));
+        } catch (e) {
+            console.error(e);
+            setStickers([]);
+        } finally {
+            setIsLoadingStickers(false);
+        }
+    };
+
+    const handleSendSticker = (stickerUrl?: string) => {
+        if (!stickerUrl || !activeChat || !onSendDMSticker) return;
+        onSendDMSticker(activeChat._id, activeChat.otherUser.username, stickerUrl);
+        setShowStickerPicker(false);
+    };
+
+    const openMessageMenu = (msg: DMMsg, isMine: boolean, event: React.MouseEvent) => {
+        event.stopPropagation();
+        if (activeMenuId === msg._id) {
+            setActiveMenuId(null);
+            return;
+        }
+        const buttonRect = event.currentTarget.getBoundingClientRect();
+        const viewportPadding = 8;
+        const menuWidth = Math.min(190, window.innerWidth - viewportPadding * 2);
+        const preferredSide = isMine ? 'left' : 'right';
+        const spaceLeft = buttonRect.left - viewportPadding;
+        const spaceRight = window.innerWidth - buttonRect.right - viewportPadding;
+        const side = preferredSide === 'left'
+            ? (spaceLeft >= menuWidth + 6 || spaceLeft >= spaceRight ? 'left' : 'right')
+            : (spaceRight >= menuWidth + 6 || spaceRight >= spaceLeft ? 'right' : 'left');
+        const maxHeight = Math.max(80, Math.min(360, window.innerHeight - viewportPadding * 2));
+        setMenuPosition('bottom');
+        setMenuMaxHeight(maxHeight);
+        const left = side === 'left' ? buttonRect.left - menuWidth - 6 : buttonRect.right + 6;
+        const top = Math.max(
+            viewportPadding,
+            Math.min(buttonRect.top, window.innerHeight - maxHeight - viewportPadding),
+        );
+        setMenuCoords({
+            top,
+            left: Math.max(viewportPadding, Math.min(left, window.innerWidth - menuWidth - viewportPadding)),
+        });
+        setActiveMenuId(msg._id);
     };
 
     const handleEditSave = (msgId: string) => {
@@ -630,6 +721,31 @@ export default function DMFloatingCard({
                         )}
                     </div>
 
+                    {/* Pinned messages bar */}
+                    {pinnedMessages.length > 0 && (
+                        <div className="shrink-0 border-b px-3 py-1.5" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--pinned-bg)' }}>
+                            <button onClick={() => setShowPinned(!showPinned)} className="flex w-full items-center gap-2 text-xs font-medium" style={{ color: 'var(--pinned-text)' }}>
+                                <Pin className="h-3.5 w-3.5" />
+                                {pinnedMessages.length} {pinnedMessages.length === 1 ? 'pinned message' : 'pinned messages'}
+                            </button>
+                            {showPinned && (
+                                <div className="mt-1 max-h-28 space-y-1 overflow-y-auto">
+                                    {pinnedMessages.map(pinned => (
+                                        <button
+                                            key={pinned._id}
+                                            onClick={() => messageRefs.current.get(pinned._id)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                                            className="block w-full truncate rounded px-2 py-1 text-left text-xs"
+                                            style={{ backgroundColor: 'var(--bg-primary)', color: 'var(--text-primary)' }}
+                                        >
+                                            <span className="font-semibold">{pinned.sender}:</span>{' '}
+                                            {pinned.messageType === 'text' ? pinned.message.substring(0, 60) : `[${pinned.messageType || 'media'}]`}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
                     {/* Messages Area */}
                     <div
                         ref={chatContainerRef}
@@ -669,23 +785,7 @@ export default function DMFloatingCard({
                                             {/* Three-dot menu (left of mine, right of theirs) */}
                                             <div className={`flex gap-0.5 shrink-0 rounded-lg shadow-sm border p-0.5 absolute ${isMine ? 'right-full mr-1' : 'left-full ml-1'} top-1/2 -translate-y-1/2 z-20 ${activeMenuId === msg._id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'} transition-opacity`} style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
                                                     <button
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            if (activeMenuId === msg._id) {
-                                                                setActiveMenuId(null);
-                                                            } else {
-                                                                // Calculate position
-                                                                const msgEl = messageRefs.current.get(msg._id);
-                                                                const chatEl = chatContainerRef.current;
-                                                                if (msgEl && chatEl) {
-                                                                    const msgRect = msgEl.getBoundingClientRect();
-                                                                    const chatRect = chatEl.getBoundingClientRect();
-                                                                    const spaceBelow = chatRect.bottom - msgRect.bottom;
-                                                                    setMenuPosition(spaceBelow < 300 ? 'top' : 'bottom');
-                                                                }
-                                                                setActiveMenuId(msg._id);
-                                                            }
-                                                        }}
+                                                        onClick={(e) => openMessageMenu(msg, isMine, e)}
                                                         className="p-1 rounded transition-colors" style={{ color: 'var(--text-muted)' }}
                                                         title="More options"
                                                     >
@@ -694,9 +794,16 @@ export default function DMFloatingCard({
 
                                             {/* Dropdown Menu */}
                                             {activeMenuId === msg._id && (
-                                                <div
-                                                    className={`absolute ${isMine ? 'right-0' : 'left-0'} ${menuPosition === 'top' ? 'bottom-full mb-1' : 'top-full mt-1'} rounded-xl shadow-xl py-1.5 min-w-[160px] z-30 border`}
-                                                    style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}
+                                                createPortal(<div
+                                                    className="fixed rounded-xl shadow-xl py-1.5 min-w-[160px] max-w-[calc(100vw-16px)] z-[90] overflow-y-auto border"
+                                                    style={{
+                                                        top: menuCoords.top,
+                                                        left: menuCoords.left,
+                                                        width: Math.min(190, typeof window !== 'undefined' ? window.innerWidth - 16 : 190),
+                                                        backgroundColor: 'var(--bg-primary)',
+                                                        borderColor: 'var(--border-color)',
+                                                        maxHeight: `${menuMaxHeight}px`,
+                                                    }}
                                                     onClick={(e) => e.stopPropagation()}
                                                 >
                                                     {/* Quick Reactions Row */}
@@ -743,11 +850,7 @@ export default function DMFloatingCard({
                                                     </button>
 
                                                     <button
-                                                        onClick={() => {
-                                                            localStorage.setItem('forwardedMessage', JSON.stringify({ text: msg.message, sender: msg.sender }));
-                                                            setActiveMenuId(null);
-                                                            window.dispatchEvent(new CustomEvent('showToast', { detail: 'Message ready to forward!' }));
-                                                        }}
+                                                        onClick={() => { setForwardingMessage(msg); setActiveMenuId(null); }}
                                                         className="w-full px-4 py-2 text-sm flex items-center gap-2 transition-colors hover:opacity-80"
                                                         style={{ color: 'var(--text-primary)' }}
                                                     >
@@ -793,7 +896,7 @@ export default function DMFloatingCard({
                                                             <Trash2 className="w-4 h-4" /> Delete
                                                         </button>
                                                     )}
-                                                </div>
+                                                </div>, document.body)
                                             )}
                                         </div>
 
@@ -806,12 +909,17 @@ export default function DMFloatingCard({
                                                 style={!isMine ? { backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', wordBreak: 'break-word' } : { wordBreak: 'break-word' }}
                                             >
                                                 {msg.replyToMessage && (
-                                                    <div className={`mb-1.5 p-1.5 rounded text-xs border-l-2 ${isMine ? 'bg-blue-600 border-white text-blue-100' : ''}`}
-                                                        style={!isMine ? { backgroundColor: 'var(--bg-tertiary)', borderColor: 'var(--accent-color)', color: 'var(--text-secondary)' } : {}}
-                                                    >
-                                                        <span className="font-semibold">{msg.replyToMessage.sender}</span>
-                                                        <div className="truncate opacity-80 mt-0.5">{msg.replyToMessage.message}</div>
-                                                    </div>
+                                                    <ReplyPreview data={msg.replyToMessage} light={isMine} />
+                                                )}
+
+                                                {msg.isForwarded && (
+                                                    <p className={`mb-1 flex items-center gap-1 text-[10px] font-medium ${isMine ? 'text-blue-100' : ''}`} style={!isMine ? { color: 'var(--text-secondary)' } : {}}>
+                                                        <Forward className="h-3 w-3" /> Forwarded{msg.forwardedFrom ? ` · ${msg.forwardedFrom}` : ''}
+                                                    </p>
+                                                )}
+
+                                                {msg.caption && (
+                                                    <p className="mb-1 whitespace-pre-wrap break-words text-sm">{msg.caption}</p>
                                                 )}
 
                                                 {editingMessageId === msg._id ? (
@@ -829,8 +937,8 @@ export default function DMFloatingCard({
                                                     </div>
                                                 ) : (
                                                     <>
-                                                        {msg.messageType === 'gif' ? (
-                                                            <img src={msg.message} alt="GIF" className="rounded-lg max-w-full h-auto" style={{ maxHeight: '200px' }} />
+                                                        {msg.messageType === 'gif' || msg.messageType === 'sticker' ? (
+                                                            <img src={msg.message} alt={msg.messageType === 'sticker' ? 'Sticker' : 'GIF'} className="rounded-lg max-w-full h-auto" style={{ maxHeight: msg.messageType === 'sticker' ? '150px' : '200px' }} />
                                                         ) : msg.messageType === 'image' && msg.fileData?.url ? (
                                                             <a href={resolveMediaUrl(msg.fileData.url)} target="_blank" rel="noopener noreferrer">
                                                                 <img src={resolveMediaUrl(msg.fileData.url)} alt="Uploaded Image" className="rounded-lg max-w-full h-auto my-1" style={{ maxHeight: '200px' }} />
@@ -919,6 +1027,28 @@ export default function DMFloatingCard({
                         </div>
                     )}
 
+                    {showStickerPicker && (
+                        <div className="absolute bottom-[60px] left-2 z-50 shadow-2xl rounded-xl p-3 w-[300px] h-[350px] flex flex-col border" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
+                            <div className="mb-2 flex items-center justify-between">
+                                <span className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>Stickers</span>
+                                <button onClick={() => void searchStickers()} className="text-xs" style={{ color: 'var(--text-secondary)' }}>Refresh</button>
+                            </div>
+                            <div className="flex-1 overflow-y-auto grid grid-cols-3 gap-1 content-start">
+                                {!GIPHY_API_KEY ? (
+                                    <p className="col-span-3 py-4 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+                                        Configure NEXT_PUBLIC_GIPHY_API_KEY to enable stickers.
+                                    </p>
+                                ) : isLoadingStickers ? (
+                                    <div className="col-span-3 flex justify-center py-4"><Loader2 className="animate-spin" /></div>
+                                ) : stickers.length === 0 ? (
+                                    <p className="col-span-3 py-4 text-center text-sm" style={{ color: 'var(--text-muted)' }}>No stickers available.</p>
+                                ) : stickers.map((sticker, i) => (
+                                    <img key={i} src={sticker.preview} onClick={() => handleSendSticker(sticker.url)} className="w-full h-20 object-contain rounded cursor-pointer hover:opacity-80" alt="sticker" />
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
                     {showGifPicker && (
                         <div className="absolute bottom-[60px] left-2 z-50 shadow-2xl rounded-xl p-2 w-[300px] h-[350px] flex flex-col border" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
                             <input type="text" placeholder="Search GIPHY GIFs..." value={gifSearch} onChange={e => { setGifSearch(e.target.value); searchGifs(e.target.value); }} className="w-full p-2 text-sm rounded mb-2 border outline-none" style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', borderColor: 'var(--border-color)' }} />
@@ -955,9 +1085,16 @@ export default function DMFloatingCard({
                     ) : (
                         <div className="p-3 border-t" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
                             {replyTo && (
-                                <div className="flex justify-between items-center mb-2 px-2 py-1 text-xs rounded-lg border-l-2 border-blue-500" style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}>
-                                    <div className="truncate" style={{ color: 'var(--text-primary)' }}>Replying to <span className="font-semibold">{replyTo.sender}</span>: {replyTo.message}</div>
-                                    <button onClick={() => setReplyTo(null)} className="p-1 rounded hover:opacity-70"><X className="w-3 h-3" /></button>
+                                <div className="mb-2 flex items-center gap-2">
+                                    <div className="min-w-0 flex-1">
+                                        <ReplyPreview data={{
+                                            sender: replyTo.sender,
+                                            message: replyTo.message,
+                                            messageType: replyTo.messageType,
+                                            fileData: replyTo.fileData,
+                                        }} />
+                                    </div>
+                                    <button onClick={() => setReplyTo(null)} className="p-1 rounded hover:opacity-70" aria-label="Cancel reply"><X className="w-3 h-3" /></button>
                                 </div>
                             )}
 
@@ -991,9 +1128,17 @@ export default function DMFloatingCard({
                                     </button>
                                     <button
                                         className="p-1 font-bold font-mono border rounded px-1 min-w-[32px] text-center text-xs" style={{ color: 'var(--text-muted)', borderColor: 'var(--border-color)' }}
-                                        onClick={() => { setShowGifPicker(!showGifPicker); setShowEmojiPicker(false); searchGifs(''); }}
+                                        onClick={() => { setShowGifPicker(!showGifPicker); setShowStickerPicker(false); setShowEmojiPicker(false); searchGifs(''); }}
+                                        title="GIFs"
                                     >
                                         GIF
+                                    </button>
+                                    <button
+                                        className="p-1.5 transition-colors" style={{ color: 'var(--text-muted)' }}
+                                        onClick={() => { setShowStickerPicker(!showStickerPicker); setShowGifPicker(false); setShowEmojiPicker(false); if (!showStickerPicker) void searchStickers(); }}
+                                        title="Stickers"
+                                    >
+                                        <Sparkles className="w-5 h-5" />
                                     </button>
                                     <button
                                         className="p-1.5 transition-colors" style={{ color: 'var(--text-muted)' }}
@@ -1063,6 +1208,23 @@ export default function DMFloatingCard({
                     )}
 
                 </div>
+            )}
+
+            {forwardingMessage && activeChat && onForwardMessage && (
+                <ForwardDialog
+                    source={{
+                        message: forwardingMessage.message,
+                        messageType: forwardingMessage.messageType,
+                        fileData: forwardingMessage.fileData,
+                        sender: forwardingMessage.sender,
+                    }}
+                    rooms={forwardRooms}
+                    conversations={conversations
+                        .filter(conv => conv.otherUser)
+                        .map(conv => ({ id: conv._id, label: conv.otherUser.displayName || conv.otherUser.username }))}
+                    onClose={() => setForwardingMessage(null)}
+                    onSend={(destinations, caption) => onForwardMessage(activeChat._id, forwardingMessage._id, destinations, caption)}
+                />
             )}
         </div>
     );

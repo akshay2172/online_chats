@@ -9,7 +9,9 @@
     "start:dev": "nest start --watch",
     "test:live": "node --test --test-force-exit test/live/e2e.test.js",
     "test:phase2": "node --test --test-force-exit test/live/phase2.test.js",
-    "test:perf": "node --test --test-force-exit test/live/perf.test.js"
+    "test:perf": "node --test --test-force-exit test/live/perf.test.js",
+    "build": "nest build",
+    "start:prod": "node dist/src/main.js"
   },
   "keywords": [],
   "author": "",
