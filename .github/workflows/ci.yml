@@ -51,17 +51,19 @@ jobs:
       - name: Install backend dependencies
         run: npm ci
 
-      - name: Run backend tests
-        run: npm test
-
       - name: TypeScript compile check
         run: npx tsc --noEmit
 
       - name: Lint backend
         run: npx eslint 'src/**/*.ts'
 
+      # The sanitizer regression test imports the compiled file from dist/.
+      # Build before running tests so that dist/src/utils/input-sanitizer.js exists.
       - name: Build backend
         run: npx nest build
+
+      - name: Run backend tests
+        run: npm test
 
   frontend:
     name: Frontend checks
