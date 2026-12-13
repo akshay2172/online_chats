@@ -140,6 +140,7 @@ export default function DMFloatingCard({
     const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
     const [editMessageText, setEditMessageText] = useState('');
     const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
+    const [highlightedPinnedMessageId, setHighlightedPinnedMessageId] = useState<string | null>(null);
     const [menuPosition, setMenuPosition] = useState<'top' | 'bottom'>('bottom');
     const [menuCoords, setMenuCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
     const [menuMaxHeight, setMenuMaxHeight] = useState(320);
@@ -239,6 +240,17 @@ export default function DMFloatingCard({
     }, []);
 
     const pinnedMessages = dmMessages.filter(msg => msg.isPinned);
+
+    const jumpToPinnedMessage = (messageId: string) => {
+        const messageElement = messageRefs.current.get(messageId);
+        if (!messageElement) return;
+        setHighlightedPinnedMessageId(null);
+        messageElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        window.requestAnimationFrame(() => setHighlightedPinnedMessageId(messageId));
+        window.setTimeout(() => {
+            setHighlightedPinnedMessageId(current => current === messageId ? null : current);
+        }, 3000);
+    };
 
     const openChat = (conv: DMConversation) => {
         setActiveChat(conv);
@@ -733,7 +745,7 @@ export default function DMFloatingCard({
                                     {pinnedMessages.map(pinned => (
                                         <button
                                             key={pinned._id}
-                                            onClick={() => messageRefs.current.get(pinned._id)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                                            onClick={() => jumpToPinnedMessage(pinned._id)}
                                             className="block w-full truncate rounded px-2 py-1 text-left text-xs"
                                             style={{ backgroundColor: 'var(--bg-primary)', color: 'var(--text-primary)' }}
                                         >
@@ -776,7 +788,7 @@ export default function DMFloatingCard({
                                                 messageRefs.current.delete(msg._id);
                                             }
                                         }}
-                                        className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} max-w-full group`}
+                                        className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} max-w-full group ${highlightedPinnedMessageId === msg._id ? 'animate-message-highlight animate-message-highlight-pulse' : ''}`}
                                     >
 
 

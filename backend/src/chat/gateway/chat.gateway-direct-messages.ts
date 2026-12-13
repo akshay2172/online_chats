@@ -822,7 +822,28 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
             continue;
           }
           // Validates membership, ban and mute state for the destination room.
-          const destAccess = await this.authorizeRoomAccess(client, destination.room, { requireWritable: true });
+          let destAccess = await this.authorizeRoomAccess(client, destination.room, { requireWritable: true });
+          // Public rooms are listed as forward destinations even when the
+          // sender has not joined them on this socket. Allow a forward to act
+          // like a public-room post, while still enforcing room moderation.
+          if (!destAccess) {
+            let destinationName: string | null = null;
+            try {
+              destinationName = InputSanitizer.sanitizeRoomName(destination.room);
+            } catch {
+              destinationName = null;
+            }
+            if (destinationName) {
+              const room = await this.chatService.getRoomByName(destinationName);
+              const isGuest = client.data.user?.type === 'guest' || username.startsWith('Guest_');
+              const platformBanned = !isGuest && await this.chatService.isPlatformBanned(username);
+              const roomBanned = await this.chatService.isUserBanned(destinationName, username);
+              const roomMuted = await this.chatService.isUserMuted(destinationName, username);
+              if (room?.isActive && room.type === 'public' && !platformBanned && !roomBanned && !roomMuted) {
+                destAccess = { room, name: room.name, username };
+              }
+            }
+          }
           if (!destAccess) {
             failures.push(destination.room);
             continue;
