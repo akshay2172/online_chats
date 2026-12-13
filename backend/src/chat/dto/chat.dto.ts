@@ -28,6 +28,7 @@ export class ProfileUpdatesDto {
 }
 
 export class RoomDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(ROOM) room: string; }
+export class LoadRoomMessagesDto extends RoomDto { @IsOptional() @IsInt() @Min(0) @Max(100000) skip?: number; }
 export class UsernameDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) username: string; }
 export class ConversationDto { @IsString() @IsNotEmpty() @MaxLength(128) @Matches(ID) conversationId: string; }
 export class MessageRefDto { @IsString() @IsNotEmpty() @MaxLength(128) @Matches(ID) messageId: string; }

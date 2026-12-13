@@ -14,6 +14,7 @@ import { FriendRequest, FriendRequestSchema } from '../schemas/friend-request.sc
 import { Notification, NotificationSchema } from '../schemas/notification.schema';
 import { Invite, InviteSchema } from '../schemas/invite.schema';
 import { Appeal, AppealSchema } from '../schemas/appeal.schema';
+import { RefreshSession, RefreshSessionSchema } from '../schemas/refresh-session.schema';
 import { authRateLimiter } from './auth-rate-limit.middleware';
 
 @Module({
@@ -30,6 +31,7 @@ import { authRateLimiter } from './auth-rate-limit.middleware';
       { name: Notification.name, schema: NotificationSchema },
       { name: Invite.name, schema: InviteSchema },
       { name: Appeal.name, schema: AppealSchema },
+      { name: RefreshSession.name, schema: RefreshSessionSchema },
     ]),
   ],
   controllers: [AuthController],

@@ -1,26 +1,52 @@
 // frontend/utils/socket.ts - HTTP-ONLY COOKIE AUTH
 import { io, Socket } from 'socket.io-client';
 
-const SOCKET_URL = process.env.NEXT_PUBLIC_SOCKET_URL || 'http://localhost:3001';
+const SOCKET_URL = process.env.NEXT_PUBLIC_SOCKET_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
 const socket: Socket = io(SOCKET_URL, {
   autoConnect: false,
   withCredentials: true,
   reconnection: true,
-  reconnectionAttempts: 10,
+  reconnectionAttempts: Infinity,
   reconnectionDelay: 1000,
-  reconnectionDelayMax: 5000,
+  reconnectionDelayMax: 30000,
   randomizationFactor: 0.5,
   transports: ['websocket', 'polling'],
+  auth: (callback) => callback({ registered: isRegisteredClient() }),
 });
+
+const isRegisteredClient = (): boolean => typeof window !== 'undefined' && (
+  localStorage.getItem('registeredSession') === 'true' || !!localStorage.getItem('username')
+);
+
+const persistRestoredIdentity = (data: any) => {
+  if (typeof window === 'undefined' || !data?.username) return;
+  localStorage.setItem('registeredSession', 'true');
+  localStorage.setItem('username', data.username);
+  localStorage.setItem('gender', data.gender || 'other');
+  localStorage.setItem('country', data.country || 'Unknown');
+  if (data.avatar) localStorage.setItem('avatar', data.avatar);
+  else localStorage.removeItem('avatar');
+  localStorage.setItem('bio', data.bio || '');
+  localStorage.setItem('displayName', data.displayName || data.username);
+  if (data.isVerified !== undefined) localStorage.setItem('isVerified', String(data.isVerified));
+};
 
 export const connectSocket = () => {
   console.log('🔗 Connecting socket with cookies...');
   if (socket.connected) {
     socket.disconnect();
   }
-  socket.connect();
   startTokenRefreshInterval();
+  if (isRegisteredClient()) {
+    void refreshAccessToken().then(result => {
+      if (result === 'ok') socket.connect();
+      else if (result === 'expired') notifySessionExpired();
+      else socket.connect(); // middleware refuses guest downgrade and retries auth
+    });
+  } else {
+    socket.connect();
+  }
   return true;
 };
 
@@ -49,14 +75,15 @@ export const setSocketToken = (token?: string) => {
 };
 
 let isRefreshing = false;
-let pendingRefresh: Promise<'ok' | 'expired' | 'error'> | null = null;
+type RefreshStatus = 'ok' | 'expired' | 'error';
+let pendingRefresh: Promise<RefreshStatus> | null = null;
 let visibilityHooked = false;
 let immediateAuthRetryUsed = false;
 
-const apiUrl = () => process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+const apiUrl = () => (process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_SOCKET_URL || 'http://localhost:3001').replace(/\/+$/, '');
 
 /** Rotate the httpOnly refresh cookie. Returns true when a new session exists. */
-const refreshAccessToken = async (): Promise<'ok' | 'expired' | 'error'> => {
+const refreshAccessToken = async (): Promise<RefreshStatus> => {
   try {
     const response = await fetch(`${apiUrl()}/api/auth/refresh`, {
       method: 'POST',
@@ -64,6 +91,8 @@ const refreshAccessToken = async (): Promise<'ok' | 'expired' | 'error'> => {
       credentials: 'include',
     });
     if (response.ok) {
+      const data = await response.json().catch(() => null);
+      persistRestoredIdentity(data);
       console.log('✅ Token refreshed successfully via cookie');
       return 'ok';
     }
@@ -75,6 +104,13 @@ const refreshAccessToken = async (): Promise<'ok' | 'expired' | 'error'> => {
     console.error('❌ Token refresh fetch failed:', err);
     return 'error';
   }
+};
+
+/** Restore the registered identity from the HttpOnly refresh cookie. */
+export const restoreAuthenticatedSession = async (): Promise<RefreshStatus> => {
+  const status = await refreshAccessToken();
+  if (status === 'ok') startTokenRefreshInterval();
+  return status;
 };
 
 const notifySessionExpired = (message = 'Your session has expired. Please log in again.') => {
@@ -119,17 +155,13 @@ socket.on('connect_error', async (error: Error) => {
   const authFailure = message.startsWith('auth_');
   if (!authFailure) return;
 
-  if (message === 'auth_account_deleted' || message === 'auth_invalid_token') {
+  if (message === 'auth_account_deleted') {
     socket.disconnect();
     notifySessionExpired('Authentication failed. Please log in again.');
     return;
   }
 
-  if (immediateAuthRetryUsed) {
-    socket.disconnect();
-    notifySessionExpired();
-    return;
-  }
+  if (immediateAuthRetryUsed) return;
   immediateAuthRetryUsed = true;
 
   const refreshed = await handleAuthExpiry();
@@ -139,6 +171,10 @@ socket.on('connect_error', async (error: Error) => {
       immediateAuthRetryUsed = false;
       if (!socket.connected) socket.connect();
     }, 250);
+  } else {
+    // A network/server error is temporary. Let Socket.IO retry and allow the
+    // next auth failure to attempt refresh again.
+    immediateAuthRetryUsed = false;
   }
 });
 
@@ -156,7 +192,8 @@ export const startTokenRefreshInterval = () => {
     const result = await refreshAccessToken();
     if (result === 'ok') {
       console.log('🔄 Token proactively refreshed via httpOnly cookie');
-    } else if (result === 'expired' && localStorage.getItem('username')) {
+      if (!socket.connected && isRegisteredClient()) socket.connect();
+    } else if (result === 'expired' && isRegisteredClient()) {
       // A signed-in user must not quietly continue as a guest.
       socket.disconnect();
       notifySessionExpired();
@@ -169,10 +206,9 @@ export const startTokenRefreshInterval = () => {
     visibilityHooked = true;
     const onVisible = async () => {
       if (document.visibilityState !== 'visible') return;
-      if (!localStorage.getItem('username')) return;
-      if (socket.connected) return;
+      if (!isRegisteredClient()) return;
       const result = await refreshAccessToken();
-      if (result === 'ok') socket.connect();
+      if (result === 'ok' && !socket.connected) socket.connect();
       else if (result === 'expired') notifySessionExpired();
     };
     document.addEventListener('visibilitychange', onVisible);

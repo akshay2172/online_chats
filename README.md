@@ -4,6 +4,12 @@
 
 Room and direct-message uploads send the backend's relative `/uploads/...` URL and resolve it against `NEXT_PUBLIC_API_URL` (or `NEXT_PUBLIC_SOCKET_URL`) when displaying media. GIF and sticker search requires a GIPHY API key configured as `NEXT_PUBLIC_GIPHY_API_KEY` in the frontend environment (`frontend/.env.local`) before building/running the app. Do not commit API keys. Restart the frontend after you change this value.
 
+## Authentication session configuration
+
+Registered logins use short-lived 15-minute access cookies and per-session refresh cookies. Refresh sessions slide forward by seven days of inactivity by default; set `REFRESH_TOKEN_INACTIVITY_DAYS` to a value from 1 to 90 to change the idle window. Refresh JWTs are stored server-side only as SHA-256 hashes, and a short overlap allows simultaneous refreshes from browser tabs.
+
+For production, set `ALLOWED_ORIGINS` to the exact comma-separated frontend origins. Cookies are `HttpOnly`, `Secure`, and default to `SameSite=None` in production so credentialed API and Socket.IO requests can work across separate sites. Set `AUTH_COOKIE_DOMAIN` only when the frontend and backend share a parent domain, and use `AUTH_COOKIE_SAME_SITE` (`none`, `lax`, or `strict`) only when it matches the deployment. `AUTH_COOKIE_SECURE` can explicitly enable Secure cookies; `SameSite=None` always forces Secure. Configure `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_SOCKET_URL` to the backend origins used by the frontend.
+
 ## 🎯 Issues Fixed
 
 ### 1. **Three Dots Vertical Positioning** ✅

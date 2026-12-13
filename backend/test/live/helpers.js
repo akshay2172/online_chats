@@ -84,12 +84,12 @@ async function login(client, email, password = 'Passw0rd!2345') {
 }
 
 class LiveSocket {
-  constructor(token) {
+  constructor(token, registered = false) {
     this.token = token;
     this.events = [];
     this.socket = io(BASE, {
       transports: ['websocket'],
-      auth: token ? { token } : {},
+      auth: { ...(token ? { token } : {}), ...(registered ? { registered: true } : {}) },
       extraHeaders: { Origin: ORIGIN },
       reconnection: false,
       forceNew: true,
@@ -99,8 +99,8 @@ class LiveSocket {
     });
   }
 
-  static async connect(token) {
-    const wrapper = new LiveSocket(token);
+  static async connect(token, registered = false) {
+    const wrapper = new LiveSocket(token, registered);
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('socket connect timeout')), 8000);
       wrapper.socket.once('connect', () => {

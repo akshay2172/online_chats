@@ -14,9 +14,12 @@ import { NotificationDocument } from '../schemas/notification.schema';
 
 import { ChatGatewaySocialHandlers } from './gateway/chat.gateway-social';
 
+const configuredOrigins = process.env.ALLOWED_ORIGINS?.split(',').map(origin => origin.trim()).filter(Boolean);
+const allowedOrigins = configuredOrigins?.length ? configuredOrigins : ['http://localhost:3000'];
+
 @WebSocketGateway({
   cors: {
-    origin: process.env.ALLOWED_ORIGINS?.split(',') || ['http://localhost:3000'],
+    origin: allowedOrigins,
     credentials: true,
   },
   maxHttpBufferSize: 10 * 1024 * 1024 // 10MB for file uploads

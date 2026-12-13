@@ -5,11 +5,24 @@ import { SignupDto } from './dto/signup.dto';
 import { LoginDto } from './dto/login.dto';
 import { JwtAuthGuard } from './jwt-auth.guard';
 
+const configuredSameSite = process.env.AUTH_COOKIE_SAME_SITE?.toLowerCase();
+const cookieSameSite: 'lax' | 'strict' | 'none' =
+  configuredSameSite === 'strict' || configuredSameSite === 'lax' || configuredSameSite === 'none'
+    ? configuredSameSite
+    : process.env.NODE_ENV === 'production' ? 'none' : 'lax';
+const cookieSecure = process.env.AUTH_COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production' || cookieSameSite === 'none';
+const cookieDomain = process.env.AUTH_COOKIE_DOMAIN || undefined;
+const configuredRefreshDays = Number(process.env.REFRESH_TOKEN_INACTIVITY_DAYS || 7);
+const refreshCookieMaxAge = (Number.isFinite(configuredRefreshDays) && configuredRefreshDays >= 1 && configuredRefreshDays <= 90
+  ? configuredRefreshDays
+  : 7) * 24 * 60 * 60 * 1000;
+
 const COOKIE_OPTIONS = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === 'production',
-  sameSite: 'lax' as const,
+  secure: cookieSecure,
+  sameSite: cookieSameSite,
   path: '/',
+  ...(cookieDomain ? { domain: cookieDomain } : {}),
 };
 
 const ACCESS_TOKEN_COOKIE_OPTIONS = {
@@ -19,7 +32,7 @@ const ACCESS_TOKEN_COOKIE_OPTIONS = {
 
 const REFRESH_TOKEN_COOKIE_OPTIONS = {
   ...COOKIE_OPTIONS,
-  maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+  maxAge: refreshCookieMaxAge,
 };
 
 @Controller('api/auth')
@@ -42,7 +55,8 @@ export class AuthController {
     res.cookie('accessToken', data.accessToken, ACCESS_TOKEN_COOKIE_OPTIONS);
     res.cookie('refreshToken', data.refreshToken, REFRESH_TOKEN_COOKIE_OPTIONS);
 
-    return data;
+    const { refreshToken: _refreshToken, ...safeData } = data;
+    return safeData;
   }
 
   // 🔧 Developer owner login. Disabled unless DEV_LOGIN_ENABLED=true on the server.
@@ -56,7 +70,8 @@ export class AuthController {
     res.cookie('accessToken', data.accessToken, ACCESS_TOKEN_COOKIE_OPTIONS);
     res.cookie('refreshToken', data.refreshToken, REFRESH_TOKEN_COOKIE_OPTIONS);
 
-    return data;
+    const { refreshToken: _refreshToken, ...safeData } = data;
+    return safeData;
   }
 
   @Post('refresh')
@@ -68,22 +83,22 @@ export class AuthController {
     const refreshToken = req.cookies?.refreshToken || body?.refreshToken;
     const data = await this.authService.refreshAccessToken(refreshToken);
 
-    // Set updated accessToken cookie
+    // Parallel tabs can refresh the same old token during the grace period.
+    // Only the winning request sets the new refresh cookie.
     res.cookie('accessToken', data.accessToken, ACCESS_TOKEN_COOKIE_OPTIONS);
+    if (data.refreshToken) res.cookie('refreshToken', data.refreshToken, REFRESH_TOKEN_COOKIE_OPTIONS);
 
-    return data;
+    const { refreshToken: _refreshToken, ...safeData } = data;
+    return safeData;
   }
 
   @Post('logout')
   async logout(
     @Req() req: Request,
-    @Body() body: { userId?: string },
+    @Body() _body: { userId?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
-    const userId = (req as any).user?.userId || body?.userId;
-    if (userId) {
-      await this.authService.logout(userId);
-    }
+    await this.authService.logout(req.cookies?.accessToken, req.cookies?.refreshToken);
     
     res.clearCookie('accessToken', COOKIE_OPTIONS);
     res.clearCookie('refreshToken', COOKIE_OPTIONS);
@@ -128,6 +143,7 @@ export class AuthController {
         req.user.userId,
         account.username,
         req.user.isOwner,
+        req.user.sessionId,
       );
       res.cookie('accessToken', accessToken, ACCESS_TOKEN_COOKIE_OPTIONS);
     }

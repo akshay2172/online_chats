@@ -140,14 +140,94 @@ test('AUTH: refresh rotates the access token and logout revokes the refresh toke
   const logged = await login(client, `${users.tina}@qa.test`, PASSWORD);
   assert.ok(okStatus(logged.status));
   const firstAccess = client.cookies.accessToken;
+  const firstRefresh = client.cookies.refreshToken;
   const refreshed = await client.post('/api/auth/refresh', {});
   assert.equal(refreshed.status, 201);
   assert.ok(client.cookies.accessToken, 'refresh must set a new access cookie');
+  assert.notEqual(client.cookies.accessToken, firstAccess, 'refresh must rotate the access token');
+  assert.notEqual(client.cookies.refreshToken, firstRefresh, 'refresh must rotate the refresh token');
+  assert.equal(refreshed.data.username, users.tina, 'refresh response restores the registered identity');
 
   const logout = await client.post('/api/auth/logout', {});
   assert.equal(logout.status, 201);
   const afterLogout = await client.post('/api/auth/refresh', {});
   assert.ok([401, 403].includes(afterLogout.status), `refresh after logout must fail, got ${afterLogout.status}`);
+});
+
+test('AUTH: expired access cookies refresh without changing the authenticated account', async () => {
+  const jwt = require('jsonwebtoken');
+  const client = new HttpClient();
+  const logged = await login(client, `${users.tina}@qa.test`, PASSWORD);
+  assert.ok(okStatus(logged.status));
+  const accessClaims = jwt.decode(client.cookies.accessToken);
+  client.cookies.accessToken = jwt.sign(
+    { ...accessClaims, exp: Math.floor(Date.now() / 1000) - 60 },
+    process.env.JWT_SECRET,
+  );
+  assert.equal((await client.get('/api/auth/account')).status, 401);
+  assert.equal((await client.post('/api/auth/refresh', {})).status, 201);
+  const account = await client.get('/api/auth/account');
+  assert.equal(account.status, 200);
+  assert.equal(account.data.username, users.tina);
+});
+
+test('AUTH: sliding refresh extends expiry and reuse outside the overlap revokes that session', async () => {
+  const jwt = require('jsonwebtoken');
+  const client = new HttpClient();
+  const logged = await login(client, `${users.tina}@qa.test`, PASSWORD);
+  assert.ok(okStatus(logged.status));
+  const firstRefresh = client.cookies.refreshToken;
+  const firstExpiry = jwt.decode(firstRefresh).exp;
+  await pause(1100);
+  assert.equal((await client.post('/api/auth/refresh', {})).status, 201);
+  const secondRefresh = client.cookies.refreshToken;
+  const secondExpiry = jwt.decode(secondRefresh).exp;
+  assert.ok(secondExpiry > firstExpiry, 'each rotation should extend the inactivity expiry');
+  await pause(1100);
+  assert.equal((await client.post('/api/auth/refresh', {})).status, 201);
+
+  const replay = new HttpClient();
+  replay.cookies.refreshToken = firstRefresh;
+  assert.equal((await replay.post('/api/auth/refresh', {})).status, 401);
+  assert.equal((await client.post('/api/auth/refresh', {})).status, 401, 'reuse revokes only the affected session');
+});
+
+test('AUTH: simultaneous refreshes from browser tabs share one valid rotation', async () => {
+  const client = new HttpClient();
+  const logged = await login(client, `${users.alice}@qa.test`, PASSWORD);
+  assert.ok(okStatus(logged.status));
+  const oldRefresh = client.cookies.refreshToken;
+  const results = await Promise.all([
+    client.post('/api/auth/refresh', {}),
+    client.post('/api/auth/refresh', {}),
+  ]);
+  assert.ok(results.every(result => result.status === 201), JSON.stringify(results.map(result => result.status)));
+  assert.notEqual(client.cookies.refreshToken, oldRefresh);
+  const account = await client.get('/api/auth/account');
+  assert.equal(account.data.username, users.alice);
+});
+
+test('AUTH: password change revokes all existing access and refresh sessions', async () => {
+  const username = uniqueName('pwchange');
+  const email = `${username}@qa.test`;
+  const client = new HttpClient();
+  const created = await signup(client, username, email, PASSWORD);
+  assert.ok([201, 400].includes(created.status));
+  const logged = await login(client, email, PASSWORD);
+  assert.ok(okStatus(logged.status));
+  const oldAccess = client.cookies.accessToken;
+  const oldRefresh = client.cookies.refreshToken;
+  const changed = await client.post('/api/auth/change-password', {
+    oldPassword: PASSWORD,
+    newPassword: 'NewPassw0rd!2345',
+  });
+  assert.equal(changed.status, 201);
+  const oldSession = new HttpClient();
+  oldSession.cookies.refreshToken = oldRefresh;
+  assert.equal((await oldSession.post('/api/auth/refresh', {})).status, 401);
+  const staleAccess = new HttpClient();
+  staleAccess.cookies.accessToken = oldAccess;
+  assert.equal((await staleAccess.get('/api/auth/account')).status, 401);
 });
 
 test('AUTH: signup input validation rejects short passwords', async () => {
@@ -162,6 +242,31 @@ test('SOCKET: invalid token is refused, never downgraded to a guest identity', a
     () => LiveSocket.connect('not-a-real-token'),
     /auth_invalid_token|Authentication/i,
   );
+});
+
+test('SOCKET: a registered client with missing or expired credentials is not downgraded to guest', async () => {
+  await assert.rejects(
+    () => LiveSocket.connect(undefined, true),
+    /auth_expired|Authentication/i,
+  );
+});
+
+test('SOCKET: refreshed access token reconnects as the same registered user', async () => {
+  const jwt = require('jsonwebtoken');
+  const client = new HttpClient();
+  const logged = await login(client, `${users.bob}@qa.test`, PASSWORD);
+  assert.ok(okStatus(logged.status));
+  const original = jwt.decode(client.cookies.accessToken);
+  await client.post('/api/auth/refresh', {});
+  const refreshed = jwt.decode(client.cookies.accessToken);
+  assert.equal(refreshed.userId, original.userId);
+  assert.equal(refreshed.username, users.bob);
+  const socket = await LiveSocket.connect(client.cookies.accessToken);
+  socket.emit('joinRoom', { room: roomNames.public, username: 'wrong-client-name' });
+  const joined = await socket.waitFor('roomJoined');
+  assert.equal(joined.username, users.bob);
+  assert.equal(joined.isGuest, false);
+  socket.disconnect();
 });
 
 test('SOCKET: an expired access token is refused so the client can refresh', async () => {
@@ -571,6 +676,9 @@ test('SECURITY: platform ban blocks login and socket use; owner cannot be banned
 
   owner.emit('platformBan', { username: users.frank, reason: 'qa platform ban' });
   await owner.waitFor('platformBanSuccess', { predicate: (p) => p.username === users.frank });
+
+  const blockedRefresh = await clients.frank.post('/api/auth/refresh', {});
+  assert.equal(blockedRefresh.status, 403, 'a banned account cannot restore its refresh session');
 
   const blockedLogin = await login(new HttpClient(), `${users.frank}@qa.test`, PASSWORD);
   assert.equal(blockedLogin.status, 403);

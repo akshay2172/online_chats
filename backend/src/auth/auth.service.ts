@@ -15,7 +15,8 @@ import { Invite, InviteDocument } from '../schemas/invite.schema';
 import { Appeal, AppealDocument } from '../schemas/appeal.schema';
 import * as bcrypt from 'bcrypt';
 import * as jwt from 'jsonwebtoken';
-import { createHash, randomInt } from 'crypto';
+import { createHash, randomInt, randomUUID, timingSafeEqual } from 'crypto';
+import { RefreshSession, RefreshSessionDocument } from '../schemas/refresh-session.schema';
 import { EmailService } from './email.service';
 import { RedisService } from '../redis/redis.service';
 import { InputSanitizer } from '../utils/input-sanitizer';
@@ -25,7 +26,6 @@ export class AuthService {
   private readonly JWT_SECRET: string;
   private readonly JWT_REFRESH_SECRET: string;
   private readonly ACCESS_TOKEN_EXPIRY = '15m';
-  private readonly REFRESH_TOKEN_EXPIRY = '7d';
 
 
 
@@ -41,6 +41,7 @@ export class AuthService {
     @InjectModel(Notification.name) private notificationModel: Model<NotificationDocument>,
     @InjectModel(Invite.name) private inviteModel: Model<InviteDocument>,
     @InjectModel(Appeal.name) private appealModel: Model<AppealDocument>,
+    @InjectModel(RefreshSession.name) private refreshSessionModel: Model<RefreshSessionDocument>,
     private readonly emailService: EmailService,
     private readonly redisService: RedisService,
   ) {
@@ -121,8 +122,8 @@ export class AuthService {
       );
     }
 
-    const accessToken = this.generateAccessToken(user._id.toString(), user.username, isOwner);
-    const refreshToken = await this.generateRefreshToken(user._id.toString());
+    const { sessionId, refreshToken } = await this.createRefreshSession(user._id.toString());
+    const accessToken = this.generateAccessToken(user._id.toString(), user.username, isOwner, sessionId);
 
     return {
       userId: user._id.toString(),
@@ -166,8 +167,8 @@ export class AuthService {
       );
     }
 
-    const accessToken = this.generateAccessToken(user._id.toString(), user.username, true);
-    const refreshToken = await this.generateRefreshToken(user._id.toString());
+    const { sessionId, refreshToken } = await this.createRefreshSession(user._id.toString());
+    const accessToken = this.generateAccessToken(user._id.toString(), user.username, true, sessionId);
 
     console.log(`🔧 Developer owner login for ${user.username} - auth.service.ts`);
 
@@ -196,13 +197,14 @@ export class AuthService {
     return bcrypt.compare(password, hash);
   }
 
-  generateAccessToken(userId: string, username: string, isOwner = false): string {
+  generateAccessToken(userId: string, username: string, isOwner = false, sessionId?: string): string {
     return jwt.sign(
       {
         userId,
         username,
         isOwner, // For frontend badge display only — never trusted server-side
         type: 'access',
+        ...(sessionId ? { sid: sessionId } : {}),
         iat: Math.floor(Date.now() / 1000)
       },
       this.JWT_SECRET,
@@ -210,23 +212,48 @@ export class AuthService {
     );
   }
 
-  async generateRefreshToken(userId: string): Promise<string> {
+  private get refreshTokenTtlSeconds(): number {
+    const configuredDays = Number(process.env.REFRESH_TOKEN_INACTIVITY_DAYS || 7);
+    const days = Number.isFinite(configuredDays) && configuredDays >= 1 && configuredDays <= 90
+      ? configuredDays
+      : 7;
+    return Math.floor(days * 24 * 60 * 60);
+  }
+
+  private get refreshRotationGraceMs(): number {
+    const configuredMs = Number(process.env.REFRESH_TOKEN_ROTATION_GRACE_MS || 30_000);
+    return Number.isFinite(configuredMs) && configuredMs >= 0 && configuredMs <= 60_000
+      ? configuredMs
+      : 30_000;
+  }
+
+  private hashRefreshToken(token: string): string {
+    return createHash('sha256').update(token).digest('hex');
+  }
+
+  private hashesEqual(left?: string, right?: string): boolean {
+    if (!left || !right || left.length !== right.length) return false;
+    return timingSafeEqual(Buffer.from(left, 'hex'), Buffer.from(right, 'hex'));
+  }
+
+  private async createRefreshSession(userId: string): Promise<{ sessionId: string; refreshToken: string; expiresAt: Date }> {
+    const sessionId = randomUUID();
+    const nowSeconds = Math.floor(Date.now() / 1000);
     const refreshToken = jwt.sign(
-      {
-        userId,
-        type: 'refresh',
-        iat: Math.floor(Date.now() / 1000)
-      },
+      { userId, sid: sessionId, jti: randomUUID(), type: 'refresh', iat: nowSeconds },
       this.JWT_REFRESH_SECRET,
-      { expiresIn: this.REFRESH_TOKEN_EXPIRY }
+      { expiresIn: this.refreshTokenTtlSeconds },
     );
-
-    const hashedToken = await bcrypt.hash(refreshToken, 12);
-    await this.userModel.findByIdAndUpdate(userId, {
-      refreshToken: hashedToken,
+    const decoded = jwt.decode(refreshToken) as jwt.JwtPayload;
+    const expiresAt = new Date((decoded.exp || nowSeconds + this.refreshTokenTtlSeconds) * 1000);
+    await this.refreshSessionModel.create({
+      userId,
+      sessionId,
+      tokenHash: this.hashRefreshToken(refreshToken),
+      expiresAt,
+      lastUsedAt: new Date(),
     });
-
-    return refreshToken;
+    return { sessionId, refreshToken, expiresAt };
   }
 
   verifyAccessToken(token: string): any {
@@ -239,18 +266,37 @@ export class AuthService {
 
   async verifyRefreshToken(token: string, userId: string): Promise<boolean> {
     try {
-      const decoded = jwt.verify(token, this.JWT_REFRESH_SECRET);
+      const decoded = jwt.verify(token, this.JWT_REFRESH_SECRET) as jwt.JwtPayload;
+      if (decoded.userId !== userId) return false;
+      if (typeof decoded.sid === 'string') {
+        const session = await this.refreshSessionModel.findOne({ userId, sessionId: decoded.sid })
+          .select('+tokenHash +previousTokenHash').exec();
+        const tokenHash = this.hashRefreshToken(token);
+        return !!session && (
+          this.hashesEqual(tokenHash, session.tokenHash) ||
+          (!!session.previousTokenValidUntil && session.previousTokenValidUntil.getTime() >= Date.now() &&
+            this.hashesEqual(tokenHash, session.previousTokenHash))
+        );
+      }
       const user = await this.userModel.findById(userId).select('+refreshToken');
-      return user?.refreshToken
-        ? await bcrypt.compare(token, user.refreshToken)
-        : false;
+      return !!user?.refreshToken && await bcrypt.compare(token, user.refreshToken);
     } catch (error) {
       return false;
     }
   }
 
   async revokeRefreshToken(userId: string): Promise<void> {
-    await this.userModel.findByIdAndUpdate(userId, { refreshToken: null });
+    const sessions = await this.refreshSessionModel.find({ userId }).select('sessionId').lean().exec();
+    if (this.redis.isOpen) {
+      await Promise.all(sessions.map(session =>
+        this.redis.set(`session_revoked:${session.sessionId}`, Date.now().toString(), { EX: 15 * 60 })
+          .catch(() => undefined),
+      ));
+    }
+    await Promise.all([
+      this.refreshSessionModel.deleteMany({ userId }).exec(),
+      this.userModel.findByIdAndUpdate(userId, { $unset: { refreshToken: 1 } }).exec(),
+    ]);
   }
 
   // Refresh access token using refresh token
@@ -261,17 +307,10 @@ export class AuthService {
         throw new UnauthorizedException('No refresh token provided');
       }
 
-      const decoded = jwt.verify(refreshToken, this.JWT_REFRESH_SECRET) as any;
+      const decoded = jwt.verify(refreshToken, this.JWT_REFRESH_SECRET) as jwt.JwtPayload & { userId: string; sid?: string };
       const userId = decoded.userId;
-
       const user = await this.userModel.findById(userId).select('+refreshToken');
-      if (
-        !user ||
-        !user.refreshToken ||
-        !(await bcrypt.compare(refreshToken, user.refreshToken))
-      ) {
-        throw new UnauthorizedException('Refresh token revoked or invalid');
-      }
+      if (!user) throw new UnauthorizedException('Refresh token revoked or invalid');
 
       // ✅ Check for owner status
       const isOwner = !!process.env.OWNER_ID && user.username === process.env.OWNER_ID;
@@ -288,14 +327,95 @@ export class AuthService {
         );
       }
 
-      // Generate new access token
-      const newAccessToken = this.generateAccessToken(userId, user.username, isOwner);
-      console.log(`✅ Token refreshed successfully for ${user.username} - auth.service.ts:203`);
+      let sessionId = decoded.sid;
+      let nextRefreshToken: string | undefined;
+
+      // One-time migration for refresh tokens issued before per-session storage.
+      if (!sessionId) {
+        if (!user.refreshToken || !(await bcrypt.compare(refreshToken, user.refreshToken))) {
+          throw new UnauthorizedException('Refresh token revoked or invalid');
+        }
+        const created = await this.createRefreshSession(userId);
+        const migration = await this.userModel.updateOne(
+          { _id: userId, refreshToken: user.refreshToken },
+          { $unset: { refreshToken: 1 } },
+        ).exec();
+        if (migration.modifiedCount !== 1) {
+          await this.refreshSessionModel.deleteOne({ sessionId: created.sessionId }).exec();
+          throw new UnauthorizedException('Refresh token has already been used');
+        }
+        sessionId = created.sessionId;
+        nextRefreshToken = created.refreshToken;
+      } else {
+        const session = await this.refreshSessionModel.findOne({ userId, sessionId })
+          .select('+tokenHash +previousTokenHash').exec();
+        if (!session) throw new UnauthorizedException('Refresh session revoked or expired');
+
+        const incomingHash = this.hashRefreshToken(refreshToken);
+        if (this.hashesEqual(incomingHash, session.tokenHash)) {
+          const nowSeconds = Math.floor(Date.now() / 1000);
+          nextRefreshToken = jwt.sign(
+            { userId, sid: sessionId, jti: randomUUID(), type: 'refresh', iat: nowSeconds },
+            this.JWT_REFRESH_SECRET,
+            { expiresIn: this.refreshTokenTtlSeconds },
+          );
+          const nextPayload = jwt.decode(nextRefreshToken) as jwt.JwtPayload;
+          const nextExpiresAt = new Date((nextPayload.exp || nowSeconds + this.refreshTokenTtlSeconds) * 1000);
+          const nextHash = this.hashRefreshToken(nextRefreshToken);
+          const rotated = await this.refreshSessionModel.findOneAndUpdate(
+            { _id: session._id, tokenHash: session.tokenHash },
+            { $set: {
+              previousTokenHash: incomingHash,
+              previousTokenValidUntil: new Date(Date.now() + this.refreshRotationGraceMs),
+              tokenHash: nextHash,
+              expiresAt: nextExpiresAt,
+              lastUsedAt: new Date(),
+            } },
+            { new: true },
+          ).exec();
+
+          if (!rotated) {
+            const racedSession = await this.refreshSessionModel.findOne({ userId, sessionId })
+              .select('+tokenHash +previousTokenHash').exec();
+            if (
+              !racedSession ||
+              !racedSession.previousTokenValidUntil ||
+              racedSession.previousTokenValidUntil.getTime() < Date.now() ||
+              !this.hashesEqual(incomingHash, racedSession.previousTokenHash)
+            ) {
+              if (racedSession) await this.revokeSession(userId, sessionId);
+              throw new UnauthorizedException('Refresh token reuse detected');
+            }
+            // A parallel tab already rotated this cookie. It gets a fresh
+            // access token; the winning response sets the shared new cookie.
+            sessionId = racedSession.sessionId;
+          }
+        } else if (
+          this.hashesEqual(incomingHash, session.previousTokenHash) &&
+          !!session.previousTokenValidUntil &&
+          session.previousTokenValidUntil.getTime() >= Date.now()
+        ) {
+          // Accept only an in-flight duplicate rotation during the short grace.
+          nextRefreshToken = undefined;
+        } else {
+          await this.revokeSession(userId, sessionId);
+          throw new UnauthorizedException('Refresh token reuse detected');
+        }
+      }
+
+      const newAccessToken = this.generateAccessToken(userId, user.username, isOwner, sessionId);
 
       return {
         accessToken: newAccessToken,
+        refreshToken: nextRefreshToken,
+        userId,
         username: user.username,
         email: user.email,
+        avatar: user.avatar || null,
+        bio: user.bio || '',
+        displayName: user.displayName || user.username,
+        gender: user.gender || 'other',
+        country: user.country || 'Unknown',
         isOwner,
         isVerified: user.isVerified || false,
       };
@@ -316,8 +436,36 @@ export class AuthService {
   }                                   
 
   // Logout - revoke refresh token
-  async logout(userId: string): Promise<void> {
-    await this.revokeRefreshToken(userId);
+  async revokeSession(userId: string, sessionId: string): Promise<void> {
+    await this.refreshSessionModel.deleteOne({ userId, sessionId }).exec();
+    if (this.redis.isOpen) {
+      await this.redis.set(`session_revoked:${sessionId}`, Date.now().toString(), { EX: 15 * 60 }).catch(() => undefined);
+    }
+  }
+
+  async logout(accessToken?: string, refreshToken?: string): Promise<void> {
+    let claims: (jwt.JwtPayload & { userId?: string; sid?: string; type?: string }) | null = null;
+    for (const [token, secret] of [[refreshToken, this.JWT_REFRESH_SECRET], [accessToken, this.JWT_SECRET]] as const) {
+      if (!token) continue;
+      try {
+        const verified = jwt.verify(token, secret, { ignoreExpiration: true }) as jwt.JwtPayload & { userId?: string; sid?: string; type?: string };
+        if ((secret === this.JWT_SECRET && verified.type === 'access') || (secret === this.JWT_REFRESH_SECRET && verified.type === 'refresh')) {
+          claims = verified;
+          break;
+        }
+      } catch {
+        // Invalid cookies do not identify a session to revoke.
+      }
+    }
+    if (!claims?.userId) return;
+    if (claims.sid) {
+      await this.revokeSession(claims.userId, claims.sid);
+      return;
+    }
+    const user = await this.userModel.findById(claims.userId).select('+refreshToken').exec();
+    if (user?.refreshToken && refreshToken && await bcrypt.compare(refreshToken, user.refreshToken)) {
+      await this.userModel.findByIdAndUpdate(claims.userId, { $unset: { refreshToken: 1 } }).exec();
+    }
   }
 
   // Change password & invalidate existing sessions
@@ -582,6 +730,8 @@ export class AuthService {
     }
 
     await this.redis.set(`account_deleted:${userId}`, '1', { EX: 15 * 60 });
+    await this.revokeRefreshToken(userId);
+    await this.redis.set(`session_invalidated:${userId}`, Date.now().toString(), { EX: 86400 });
     await this.friendRequestModel.deleteMany({ $or: [{ from: user.username }, { to: user.username }] }).exec();
     await this.notificationModel.deleteMany({ recipientUsername: user.username }).exec();
     await this.userModel.deleteOne({ _id: userId }).exec();

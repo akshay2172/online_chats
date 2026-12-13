@@ -95,6 +95,8 @@ interface Props {
   onToggleSearch?: () => void;
   onJumpToMessage?: (messageId: string) => void;
   onAtBottomChange?: (atBottom: boolean) => void;
+  hasMoreMessages?: boolean;
+  onLoadOlderMessages?: () => Promise<void>;
   highlightedMessageId?: string | null;
   users?: Array<{ name: string; displayName?: string; status?: string; avatar?: string; role?: string; globalRole?: string }>;
   profileUsers?: Array<{ name?: string; username?: string; avatar?: string }>;
@@ -126,6 +128,8 @@ const ChatWindow: React.FC<Props> = ({
   onToggleSearch,
   onJumpToMessage,
   onAtBottomChange,
+  hasMoreMessages = false,
+  onLoadOlderMessages,
   highlightedMessageId,
   users = [],
   profileUsers = [],
@@ -148,6 +152,7 @@ const ChatWindow: React.FC<Props> = ({
   const [showPinned, setShowPinned] = useState(false);
   const [tempHighlight, setTempHighlight] = useState<string | null>(null);
   const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const loadingOlderMessagesRef = useRef(false);
   const { darkMode } = useDarkMode();
   const { formatTime: formatLocalizedTime, formatDate: formatLocalizedDate, formatDateSeparator: formatLocalizedDateSeparator, t } = useLanguageRegion();
 
@@ -170,6 +175,20 @@ const ChatWindow: React.FC<Props> = ({
       const isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 50;
       shouldAutoScroll.current = isAtBottom;
       onAtBottomChange?.(isAtBottom);
+
+      if (el.scrollTop <= 24 && hasMoreMessages && onLoadOlderMessages && !loadingOlderMessagesRef.current) {
+        loadingOlderMessagesRef.current = true;
+        const previousScrollHeight = el.scrollHeight;
+        void onLoadOlderMessages().then(() => {
+          window.requestAnimationFrame(() => {
+            const currentChat = chatRef.current;
+            if (currentChat) currentChat.scrollTop += currentChat.scrollHeight - previousScrollHeight;
+            loadingOlderMessagesRef.current = false;
+          });
+        }).catch(() => {
+          loadingOlderMessagesRef.current = false;
+        });
+      }
     }
   };
 

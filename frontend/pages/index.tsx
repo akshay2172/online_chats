@@ -2,7 +2,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/router';
 import { LogIn, UserPlus, Users } from 'lucide-react';
-import { disconnectSocket } from '../utils/socket';
+import { disconnectSocket, restoreAuthenticatedSession } from '../utils/socket';
 
 const countries = [
   { name: 'United States', code: 'US', flag: '🇺🇸' },
@@ -76,26 +76,45 @@ export default function Home() {
   // Check if user is already logged in
   useEffect(() => {
     if (!router.isReady) return;
-    const token = localStorage.getItem('accessToken');
+    let active = true;
     const savedUsername = localStorage.getItem('username');
-
-    if (token && savedUsername) {
-        if (inviteRedirectPath) {
-          void router.replace(inviteRedirectPath);
-          return;
-        }
+    void (async () => {
+      // Render cached identity while the refresh cookie is checked, then use
+      // the backend response as the authoritative account state.
+      if (savedUsername) {
         setUsername(savedUsername);
         setGender(localStorage.getItem('gender') || 'other');
         setCountry(localStorage.getItem('country') || 'Unknown');
         setIsLoggedIn(true);
-        setView('guest'); // Show room selection screen, don't auto-redirect
-    } else if (inviteRedirectPath) {
+        setView('guest');
+      }
+
+      const status = await restoreAuthenticatedSession();
+      if (!active) return;
+      const restoredUsername = localStorage.getItem('username');
+      if (status === 'ok' && restoredUsername) {
+        setUsername(restoredUsername);
+        setGender(localStorage.getItem('gender') || 'other');
+        setCountry(localStorage.getItem('country') || 'Unknown');
+        setIsLoggedIn(true);
+        setView('guest');
+        if (inviteRedirectPath) void router.replace(inviteRedirectPath);
+      } else if (status === 'expired') {
+        localStorage.removeItem('registeredSession');
+        localStorage.removeItem('username');
+        setUsername('');
+        setIsLoggedIn(false);
+        setView(inviteRedirectPath ? 'login' : 'choice');
+      } else if (inviteRedirectPath && !savedUsername) {
         setView('login');
-    }
+      }
+    })();
+    return () => { active = false; };
   }, [router.isReady, inviteRedirectPath]);
 
   // Save a login reply and open the general room.
   const applyLoginData = (data: any) => {
+    localStorage.setItem('registeredSession', 'true');
     localStorage.removeItem('avatar');
     localStorage.setItem('username', data.username);
     const genderVal = data.gender || 'other';
@@ -390,18 +409,24 @@ export default function Home() {
     disconnectSocket();
 
     try {
-      await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/auth/logout`, {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/auth/logout`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
       });
+      if (!response.ok) {
+        addToast('Could not end the registered session. Please try again before continuing as a guest.');
+        return;
+      }
     } catch {
-      // Ignore network errors on guest logout
+      addToast('Could not reach the server to end the registered session. Please try again when connected.');
+      return;
     }
 
     // Clear any previous registered user session data so guest doesn't inherit identity
     localStorage.removeItem('accessToken');
     localStorage.removeItem('refreshToken');
+    localStorage.removeItem('registeredSession');
     localStorage.removeItem('username');
     localStorage.removeItem('gender');
     localStorage.removeItem('country');

@@ -9,6 +9,34 @@ import * as Dto from '../dto/chat.dto';
 import { ChatGatewayBase } from './chat.gateway-base';
 
 export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
+  @SubscribeMessage('loadOlderRoomMessages')
+  async handleLoadOlderRoomMessages(
+    @MessageBody() data: Dto.LoadRoomMessagesDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @Ack() ack?: (response: { success: boolean; messages?: any[]; hasMore?: boolean; message?: string }) => void,
+  ) {
+    const fail = (message: string, status?: number) => {
+      if (ack) ack({ success: false, message });
+      else client.emit('error', { status, message });
+    };
+
+    try {
+      const access = await this.authorizeRoomAccess(client, data.room);
+      if (!access) return fail('You cannot load messages from this room.', 403);
+
+      const pageSize = 100;
+      const skip = Math.max(0, Math.floor(data.skip || 0));
+      const page = await this.chatService.getMessages(access.name, pageSize + 1, skip);
+      ack?.({
+        success: true,
+        messages: page.slice(0, pageSize).reverse(),
+        hasMore: page.length > pageSize,
+      });
+    } catch {
+      fail('Failed to load older messages.');
+    }
+  }
+
   @SubscribeMessage('joinRoom')
   async handleJoinRoom(
     @MessageBody() data: Dto.JoinRoomDto,

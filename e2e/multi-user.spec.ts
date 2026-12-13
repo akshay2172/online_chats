@@ -69,6 +69,28 @@ test.afterAll(async () => {
   await bobContext?.close();
 });
 
+test('a new browser context restores the registered session from HttpOnly cookies', async ({ browser }) => {
+  const api = await request.newContext({ baseURL: API_URL });
+  const loginResponse = await api.post('/api/auth/login', {
+    data: { email: ALICE.email, password: ALICE.password },
+  });
+  expect(loginResponse.ok()).toBeTruthy();
+  const savedCookies = (await api.storageState()).cookies;
+  await api.dispose();
+
+  const reopenedContext = await browser.newContext();
+  await reopenedContext.addCookies(savedCookies);
+  const reopenedPage = await reopenedContext.newPage();
+  await reopenedPage.goto('/');
+  await reopenedPage.waitForFunction((expectedUsername) =>
+    localStorage.getItem('username') === expectedUsername &&
+    localStorage.getItem('registeredSession') === 'true', ALICE.username,
+  );
+  await reopenedPage.goto('/room/general');
+  await expect(messageInput(reopenedPage)).toBeEnabled({ timeout: 30_000 });
+  await reopenedContext.close();
+});
+
 test('both users join the general room and see each other', async () => {
   await expect(alice.getByText('general', { exact: false }).first()).toBeVisible();
   await bob.getByRole('button', { name: 'Toggle user list' }).click();

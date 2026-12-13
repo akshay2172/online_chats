@@ -40,6 +40,8 @@ export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Fu
             socket.handshake.auth?.token ||
             socket.handshake.headers.authorization?.split(' ')[1] ||
             (socket.handshake.query?.token as string);
+        const refreshCookie = cookies.refreshToken;
+        const registeredClient = socket.handshake.auth?.registered === true;
 
         // Catch stringified nulls/undefined often sent by frontend local storage
         if (token === 'null' || token === 'undefined' || token === '') {
@@ -47,6 +49,10 @@ export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Fu
         }
 
         if (!token) {
+            if (refreshCookie || registeredClient) {
+                socket.data.authError = 'Access token refresh required';
+                return next(new Error('auth_expired'));
+            }
             console.log(`👤 Guest user connecting without token (${socket.id}) - socket-auth.middleware.ts:50`);
             socket.data.user = { userId: '', username: null, type: 'guest' };
             return next(); // ✅ Allow connection
@@ -68,6 +74,15 @@ export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Fu
             if (deletedAccount) {
                 socket.data.authError = 'Account has been deleted';
                 return next(new Error('auth_account_deleted'));
+            }
+            const invalidatedAt = Number(await redisRateClient.get(`session_invalidated:${decoded.userId}`) || 0);
+            if (invalidatedAt && Number(decoded.iat || 0) * 1000 <= invalidatedAt) {
+                socket.data.authError = 'Session invalidated';
+                return next(new Error('auth_expired'));
+            }
+            if (decoded.sid && await redisRateClient.get(`session_revoked:${decoded.sid}`)) {
+                socket.data.authError = 'Session revoked';
+                return next(new Error('auth_expired'));
             }
         }
 

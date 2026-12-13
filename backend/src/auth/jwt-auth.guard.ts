@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import * as jwt from 'jsonwebtoken';
 import { AccountStatusService } from './account-status.service';
+import { RedisService } from '../redis/redis.service';
 
 // Routes a blocked account must still be able to use
 const SKIP_STATUS_CHECK = [
@@ -18,7 +19,10 @@ const SKIP_STATUS_CHECK = [
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-    constructor(private readonly accountStatus: AccountStatusService) {}
+    constructor(
+        private readonly accountStatus: AccountStatusService,
+        private readonly redisService: RedisService,
+    ) {}
 
     async canActivate(context: ExecutionContext): Promise<boolean> {
         const request = context.switchToHttp().getRequest();
@@ -48,7 +52,24 @@ export class JwtAuthGuard implements CanActivate {
                 userId: payload.userId,
                 username: payload.username,
                 isOwner: payload.isOwner ?? false,
+                sessionId: payload.sid,
             };
+
+            if (payload.sid) {
+                const redis = this.redisService.getClient();
+                if (redis.isOpen) {
+                    const [revokedSession, invalidatedAt] = await Promise.all([
+                        redis.get(`session_revoked:${payload.sid}`),
+                        redis.get(`session_invalidated:${payload.userId}`),
+                    ]);
+                    if (
+                        revokedSession ||
+                        (invalidatedAt && Number(payload.iat || 0) * 1000 <= Number(invalidatedAt))
+                    ) {
+                        throw new UnauthorizedException('Session has been revoked. Please log in again.');
+                    }
+                }
+            }
 
             // 🚫 A token issued before a ban or a suspension must not keep working
             const path: string = (request.originalUrl || request.url || '').split('?')[0];

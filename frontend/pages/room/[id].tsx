@@ -78,6 +78,8 @@ export default function Room() {
     const notificationModeRef = useRef<MessageNotificationMode>('all');
 
     const [messages, setMessages] = useState<Message[]>([]);
+    const roomHistoryOffsetRef = useRef(0);
+    const [hasMoreRoomMessages, setHasMoreRoomMessages] = useState(false);
     const [users, setUsers] = useState<User[]>([]);
     const [rooms, setRooms] = useState<any[]>([]);
     const [toasts, setToasts] = useState<{ id: number; text: string }[]>([]);
@@ -485,6 +487,8 @@ export default function Room() {
         socket.on('roomInfo', onRoomInfo);
 
         const onLoadMessages = (loadedMessages: Message[]) => {
+            roomHistoryOffsetRef.current = loadedMessages.length;
+            setHasMoreRoomMessages(loadedMessages.length >= 100);
             const currentU = activeUsernameRef.current;
             const firstUnread = loadedMessages.find(msg =>
                 msg.sender !== currentU && !msg.readBy?.includes(currentU)
@@ -1003,6 +1007,42 @@ export default function Room() {
             }
         };
     }, [id]);
+
+    const loadOlderRoomMessages = useCallback(() => new Promise<void>((resolve, reject) => {
+        if (!id) {
+            resolve();
+            return;
+        }
+        const timeout = setTimeout(() => reject(new Error('Loading older messages timed out.')), 10000);
+        socket.emit('loadOlderRoomMessages', { room: id, skip: roomHistoryOffsetRef.current }, (response: {
+            success: boolean;
+            messages?: Message[];
+            hasMore?: boolean;
+            message?: string;
+        }) => {
+            clearTimeout(timeout);
+            if (!response?.success) {
+                setHasMoreRoomMessages(false);
+                reject(new Error(response?.message || 'Failed to load older messages.'));
+                return;
+            }
+            const currentUsername = activeUsernameRef.current;
+            const olderMessages = response.messages || [];
+            roomHistoryOffsetRef.current += olderMessages.length;
+            setHasMoreRoomMessages(!!response.hasMore);
+            setMessages(previous => {
+                const existing = new Set(previous.map(message => String(message._id || message.id)));
+                const uniqueOlderMessages = olderMessages
+                    .filter(message => !existing.has(String(message._id || message.id)))
+                    .map(message => ({
+                        ...message,
+                        isRead: message.sender === currentUsername || message.readBy?.includes(currentUsername),
+                    }));
+                return [...uniqueOlderMessages, ...previous];
+            });
+            resolve();
+        });
+    }), [id]);
 
     // Separate useEffect strictly for non-message toasts like joins/leaves to avoid multi-binding
     useEffect(() => {
@@ -1685,6 +1725,8 @@ export default function Room() {
 
                     <ChatWindow
                         messages={messages}
+                        hasMoreMessages={hasMoreRoomMessages}
+                        onLoadOlderMessages={loadOlderRoomMessages}
                         onAtBottomChange={handleChatAtBottomChange}
                         onReact={handleReact}
                         currentUser={activeUsername}
