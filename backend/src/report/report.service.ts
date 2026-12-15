@@ -30,9 +30,22 @@ const REPORT_REASONS: ProfileReportReason[] = [
   'impersonation',
   'offensive_content',
   'harassment',
+  'hate_speech',
+  'threats',
+  'sexual_content',
   'scam',
   'spam',
   'inappropriate_profile',
+  'other',
+];
+const MESSAGE_REPORT_REASONS: ProfileReportReason[] = [
+  'harassment',
+  'hate_speech',
+  'threats',
+  'spam',
+  'sexual_content',
+  'scam',
+  'impersonation',
   'other',
 ];
 const REPORT_STATUSES: ProfileReportStatus[] = [
@@ -111,6 +124,7 @@ export class ReportService {
     const openReport = await this.reportModel.findOne({
       reporterUserId: reporterId,
       reportedUserId: reportedId,
+      reportKind: { $ne: 'message' },
       status: { $in: ['pending', 'under_review'] },
     }).sort({ createdAt: -1 });
 
@@ -128,6 +142,7 @@ export class ReportService {
     const recentClosedReport = await this.reportModel.findOne({
       reporterUserId: reporterId,
       reportedUserId: reportedId,
+      reportKind: { $ne: 'message' },
       status: { $in: ['resolved', 'dismissed'] },
       resolvedAt: { $gte: cooldownSince },
     });
@@ -152,6 +167,7 @@ export class ReportService {
       const racedReport = await this.reportModel.findOne({
         reporterUserId: reporterId,
         reportedUserId: reportedId,
+        reportKind: { $ne: 'message' },
         status: { $in: ['pending', 'under_review'] },
       }).sort({ createdAt: -1 });
       if (!racedReport) throw error;
@@ -163,6 +179,171 @@ export class ReportService {
         details?.trim() || undefined,
       );
     }
+  }
+
+  async submitMessageReport(
+    reporterUsername: string,
+    messageId: string,
+    reason: ProfileReportReason,
+    details?: string,
+  ) {
+    if (typeof messageId !== 'string' || !/^[a-f0-9]{24}$/i.test(messageId)) {
+      throw new BadRequestException('Enter a valid message to report.');
+    }
+    if (!MESSAGE_REPORT_REASONS.includes(reason)) {
+      throw new BadRequestException('Select a valid report reason.');
+    }
+    if (typeof details !== 'undefined' && typeof details !== 'string') {
+      throw new BadRequestException('Report details must be text.');
+    }
+    const trimmedDetails = typeof details === 'string' ? details.trim() : '';
+    if (trimmedDetails.length > 2000) {
+      throw new BadRequestException('Report details cannot exceed 2000 characters.');
+    }
+    if (reason === 'other' && !trimmedDetails) {
+      throw new BadRequestException('Describe the problem when you select Other.');
+    }
+
+    const reporter = await this.userModel.findOne({ username: reporterUsername }).select('_id username');
+    if (!reporter) throw new UnauthorizedException('Authenticated user was not found.');
+
+    const resolved = await this.resolveReportableMessage(messageId, reporterUsername);
+    const reportedUser = await this.userModel.findOne({ username: resolved.sender }).select('_id username');
+    if (!reportedUser) throw new NotFoundException('The sender of this message was not found.');
+
+    const reporterId = reporter._id;
+    const duplicate = await this.reportModel.findOne({
+      reporterUserId: reporterId,
+      reportKind: 'message',
+      messageId,
+      status: { $in: ['pending', 'under_review'] },
+    }).sort({ createdAt: -1 }).lean();
+    if (duplicate) {
+      return {
+        success: true,
+        reportId: duplicate._id.toString(),
+        duplicate: true,
+        message: 'You already reported this message. It is still under review.',
+      };
+    }
+
+    if (!await this.chatService.consumeMessageReportSubmission(reporterUsername)) {
+      throw new HttpException(
+        'You can submit up to 10 message reports per hour.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const reportData = {
+      reporterUserId: reporterId,
+      reportedUserId: reportedUser._id,
+      reporterUsername,
+      reportedUsername: reportedUser.username,
+      reason,
+      details: trimmedDetails || undefined,
+      reportKind: 'message' as const,
+      messageId,
+      conversationType: resolved.conversationType,
+      conversationId: resolved.conversationId,
+      roomName: resolved.roomName,
+      messagePreview: resolved.preview,
+      messageType: resolved.messageType,
+      messageCreatedAt: resolved.messageCreatedAt,
+      openReporterMessageKey: `${reporterId.toString()}:${messageId}`,
+    };
+
+    try {
+      const report = await this.reportModel.create(reportData);
+      if (resolved.conversationType === 'room') {
+        await this.chatService.updateMessage(messageId, { isReported: true });
+      } else {
+        await this.chatService.reportDMMessage(messageId);
+      }
+      return { success: true, reportId: report._id.toString(), duplicate: false };
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+      const raced = await this.reportModel.findOne({
+        reporterUserId: reporterId,
+        reportKind: 'message',
+        messageId,
+        status: { $in: ['pending', 'under_review'] },
+      }).sort({ createdAt: -1 }).lean();
+      if (!raced) throw error;
+      return {
+        success: true,
+        reportId: raced._id.toString(),
+        duplicate: true,
+        message: 'You already reported this message. It is still under review.',
+      };
+    }
+  }
+
+  private async resolveReportableMessage(messageId: string, reporterUsername: string) {
+    const roomMessage = await this.chatService.getMessageById(messageId);
+    if (roomMessage) {
+      const room = await this.chatService.getRoomByName(roomMessage.room);
+      if (!room || !room.isActive) throw new NotFoundException('Message not found.');
+      if (room.type === 'private' && !room.members?.includes(reporterUsername)) {
+        throw new ForbiddenException('You cannot report a message from a private room you cannot access.');
+      }
+      if (await this.chatService.isUserBanned(room.name, reporterUsername)) {
+        throw new ForbiddenException('You cannot report a message in this room.');
+      }
+      if (roomMessage.isDeleted) throw new BadRequestException('This message is no longer available.');
+      if (roomMessage.sender === reporterUsername) {
+        throw new BadRequestException('You cannot report your own message.');
+      }
+      return {
+        sender: roomMessage.sender,
+        conversationType: 'room' as const,
+        conversationId: roomMessage.room,
+        roomName: roomMessage.room,
+        messageType: roomMessage.messageType || 'text',
+        messageCreatedAt: roomMessage.createdAt,
+        preview: this.buildMessagePreview(roomMessage),
+      };
+    }
+
+    const dmMessage = await this.chatService.getDMMessageById(messageId);
+    if (dmMessage) {
+      const conversation = await this.chatService.getDMConversationById(dmMessage.conversationId);
+      if (!conversation || !conversation.participants?.includes(reporterUsername)) {
+        throw new ForbiddenException('You cannot report this message.');
+      }
+      if (dmMessage.isDeleted) throw new BadRequestException('This message is no longer available.');
+      if (dmMessage.sender === reporterUsername) {
+        throw new BadRequestException('You cannot report your own message.');
+      }
+      return {
+        sender: dmMessage.sender,
+        conversationType: 'dm' as const,
+        conversationId: String(dmMessage.conversationId),
+        roomName: undefined,
+        messageType: dmMessage.messageType || 'text',
+        messageCreatedAt: dmMessage.createdAt,
+        preview: this.buildMessagePreview(dmMessage),
+      };
+    }
+
+    throw new NotFoundException('Message not found.');
+  }
+
+  private buildMessagePreview(message: any): string {
+    const type = message.messageType || 'text';
+    const raw = typeof message.message === 'string' ? message.message : '';
+    if (type === 'text') return raw.slice(0, 500);
+    const labels: Record<string, string> = {
+      image: '[Image]',
+      gif: '[GIF]',
+      sticker: '[Sticker]',
+      voice: '[Audio]',
+      audio: '[Audio]',
+      video: '[Video]',
+      file: message.fileData?.originalName ? `[File] ${message.fileData.originalName}` : '[File]',
+    };
+    const label = labels[type] || '[Attachment]';
+    const caption = typeof message.caption === 'string' ? message.caption.trim() : '';
+    return (caption ? `${label} ${caption}` : label).slice(0, 500);
   }
 
   async listMyReports(userId: string, status?: string, page = 0) {
@@ -185,7 +366,7 @@ export class ReportService {
     const [reports, total] = await Promise.all([
       this.reportModel
         .find(filters)
-        .select('reportedUserId reportedUsername reason details additionalEvidence duplicateSubmissions status assignedModerator resolutionAction resolutionNote resolvedBy resolvedAt suspensionExpiresAt withdrawnAt createdAt updatedAt processingToken')
+        .select('reportedUserId reportedUsername reason details additionalEvidence duplicateSubmissions status assignedModerator resolutionAction resolutionNote resolvedBy resolvedAt suspensionExpiresAt withdrawnAt createdAt updatedAt processingToken reportKind messageId conversationType conversationId roomName messagePreview messageType messageCreatedAt')
         .populate('reportedUserId', 'username displayName avatar')
         .sort({ createdAt: -1 })
         .skip(page * pageSize)
@@ -217,7 +398,7 @@ export class ReportService {
         reporterUserId: reporterId,
         hiddenFromReporter: { $ne: true },
       })
-      .select('reportedUserId reportedUsername reason details additionalEvidence duplicateSubmissions status assignedModerator resolutionAction resolutionNote resolvedBy resolvedAt suspensionExpiresAt withdrawnAt createdAt updatedAt processingToken')
+      .select('reportedUserId reportedUsername reason details additionalEvidence duplicateSubmissions status assignedModerator resolutionAction resolutionNote resolvedBy resolvedAt suspensionExpiresAt withdrawnAt createdAt updatedAt processingToken reportKind messageId conversationType conversationId roomName messagePreview messageType messageCreatedAt')
       .populate('reportedUserId', 'username displayName avatar')
       .lean();
     if (!report) throw new NotFoundException('Complaint not found.');
@@ -242,7 +423,7 @@ export class ReportService {
       },
       {
         $set: { status: 'withdrawn', withdrawnAt },
-        $unset: { openReporterTargetKey: 1 },
+        $unset: { openReporterTargetKey: 1, openReporterMessageKey: 1 },
       },
       { new: true },
     ).select('status withdrawnAt').lean();
@@ -898,6 +1079,7 @@ export class ReportService {
             processingNote: 1,
             processingNotifyReporter: 1,
             openReporterTargetKey: 1,
+            openReporterMessageKey: 1,
           },
         },
         { new: true },

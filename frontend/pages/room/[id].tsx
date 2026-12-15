@@ -14,7 +14,7 @@ import SidebarMenu from '../../components/SidebarMenu';
 import type { MessageNotificationMode } from '../../components/NotificationSettings';
 import { useLanguageRegion } from '../_app';
 import DMFloatingCard from '../../components/DMFloatingCard';
-import { SearchMessage, SearchFilters } from '../../components/SearchPanel';
+import { SearchMessage, SearchFilters, SearchScope } from '../../components/SearchPanel';
 import { getInviteLink, isLocalInviteLink } from '../../utils/invite-link';
 import { resolveMediaUrl } from '../../utils/media-url';
 
@@ -34,6 +34,56 @@ const showBrowserNotification = (title: string, body: string, path: string) => {
         window.location.assign(path);
         notification.close();
     };
+};
+
+interface SearchTarget {
+    type: 'room' | 'dm';
+    id: string;
+    label?: string;
+}
+
+interface SavedSearchSession {
+    open: boolean;
+    query: string;
+    filters: SearchFilters;
+    scope: SearchScope;
+    results: SearchMessage[];
+    hasMore: boolean;
+    scrollTop: number;
+    target: SearchTarget | null;
+}
+
+const searchSessionKey = (username: string) => `chat-search-state:${username || 'guest'}`;
+
+const readSearchSession = (username: string): SavedSearchSession | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+        const raw = window.sessionStorage.getItem(searchSessionKey(username));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return null;
+        return parsed as SavedSearchSession;
+    } catch {
+        return null;
+    }
+};
+
+const writeSearchSession = (username: string, session: SavedSearchSession) => {
+    if (typeof window === 'undefined') return;
+    try {
+        window.sessionStorage.setItem(searchSessionKey(username), JSON.stringify(session));
+    } catch {
+        // Session storage can be unavailable in private mode; search still works.
+    }
+};
+
+const clearSearchSession = (username: string) => {
+    if (typeof window === 'undefined') return;
+    try {
+        window.sessionStorage.removeItem(searchSessionKey(username));
+    } catch {
+        // ignore
+    }
 };
 
 interface User {
@@ -96,6 +146,21 @@ export default function Room() {
     const [showSearch, setShowSearch] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [isSearching, setIsSearching] = useState(false);
+    const [searchQueryText, setSearchQueryText] = useState('');
+    const [searchFilters, setSearchFilters] = useState<SearchFilters>({});
+    const [searchScope, setSearchScope] = useState<SearchScope>('conversation');
+    const [searchScrollTop, setSearchScrollTop] = useState(0);
+    const [searchTarget, setSearchTarget] = useState<SearchTarget | null>(null);
+    const searchOpenSavedRef = useRef(false);
+    const skipSearchRestoreRef = useRef(false);
+    const pendingRoomJumpRef = useRef<string | null>(null);
+    const pendingDMJumpRef = useRef<{ conversationId: string; messageId: string } | null>(null);
+    const dmJumpLockRef = useRef<{ conversationId: string; until: number } | null>(null);
+    const lastRequestedJumpRef = useRef<string>('');
+    const lastRequestedDMJumpRef = useRef<string>('');
+    const [dmJumpTarget, setDmJumpTarget] = useState<{ conversationId: string; messageId: string; nonce: number } | null>(null);
+    const [joinedRoom, setJoinedRoom] = useState<string | null>(null);
+    const [dmConversationsLoaded, setDmConversationsLoaded] = useState(false);
     const [unreadMessageId, setUnreadMessageId] = useState<string | null>(null);
     const [showUserList, setShowUserList] = useState(false);
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -181,26 +246,6 @@ export default function Room() {
     const handleNotificationModeChange = useCallback((mode: MessageNotificationMode) => {
         notificationModeRef.current = mode;
     }, []);
-
-    useEffect(() => {
-        if (!router.isReady) return;
-
-        const queryMessageId = router.query.message;
-        const messageId = Array.isArray(queryMessageId) ? queryMessageId[0] : queryMessageId;
-        if (!messageId) {
-            lastNotificationJumpRef.current = null;
-            return;
-        }
-
-        const messageIsLoaded = messages.some(message => String(message._id || message.id) === messageId);
-        if (!messageIsLoaded || lastNotificationJumpRef.current === messageId) return;
-
-        lastNotificationJumpRef.current = messageId;
-        const timer = setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('jumpToMessage', { detail: messageId }));
-        }, 0);
-        return () => clearTimeout(timer);
-    }, [router.isReady, router.query.message, messages]);
 
     useEffect(() => {
         if (!activeUsername) {
@@ -294,6 +339,9 @@ export default function Room() {
     // Reset join tracking when room ID changes
     useEffect(() => {
         hasJoinedRef.current = false;
+        setJoinedRoom(null);
+        pendingRoomJumpRef.current = null;
+        lastRequestedJumpRef.current = '';
         setTypingUsers([]);
         setRoomBans([]);
         setRoomMutes([]);
@@ -465,6 +513,7 @@ export default function Room() {
                 setIsGuest(data.isGuest);
             }
             setActiveUsername(data.username);
+            setJoinedRoom(data.room);
             // Update URL cleanly without reloading page
             router.replace({
                 pathname: `/room/${id}`,
@@ -590,17 +639,54 @@ export default function Room() {
             });
         });
         socket.on('searchResults', (response: { results: any[]; hasMore: boolean; append: boolean }) => {
-            // Map to the format expected by SearchPanel if necessary
-            // The SearchPanel expects { _id, sender, message, createdAt }
-            const mappedResults = response.results.map(msg => ({
-                _id: msg._id || msg.id,
+            const mappedResults: SearchMessage[] = response.results.map(msg => ({
+                _id: String(msg._id || msg.id),
                 sender: msg.sender,
                 message: msg.message,
-                createdAt: msg.createdAt || msg.timestamp || new Date().toISOString()
+                createdAt: msg.createdAt || msg.timestamp || new Date().toISOString(),
+                messageType: msg.messageType,
+                fileData: msg.fileData,
+                room: msg.room,
+                conversationId: msg.conversationId || msg.room,
+                conversationType: msg.conversationType || (msg.room ? 'room' : undefined),
+                contextLabel: msg.contextLabel,
+                senderDisplayName: msg.senderDisplayName,
+                senderAvatar: msg.senderAvatar,
             }));
             setSearchResults(prev => response.append ? [...prev, ...mappedResults] : mappedResults);
             setSearchHasMore(response.hasMore);
             setIsSearching(false);
+        });
+        socket.on('messageContext', (data: { room: string; targetMessageId: string; messages: any[] }) => {
+            if (data.room !== id) return;
+            const currentU = activeUsernameRef.current;
+            const loaded = (data.messages || [])
+                .map(msg => ({
+                    ...msg,
+                    isRead: msg.sender === currentU || msg.readBy?.includes(currentU),
+                }))
+                .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+            pendingRoomJumpRef.current = data.targetMessageId;
+            roomHistoryOffsetRef.current = loaded.length;
+            setHasMoreRoomMessages(true);
+            setMessages(loaded);
+        });
+        socket.on('messageUnavailable', (data: { room: string; messageId: string; message?: string }) => {
+            if (data.room && data.room !== id) return;
+            pendingRoomJumpRef.current = null;
+            lastRequestedJumpRef.current = '';
+            addToast(data.message || 'This message is not available.');
+        });
+        socket.on('dmMessageContext', (data: { conversationId: string; targetMessageId: string; messages: any[] }) => {
+            pendingDMJumpRef.current = null;
+            dmJumpLockRef.current = { conversationId: data.conversationId, until: Date.now() + 10000 };
+            setDmMessages(data.messages || []);
+            setDmJumpTarget({ conversationId: data.conversationId, messageId: data.targetMessageId, nonce: Date.now() });
+        });
+        socket.on('dmMessageUnavailable', (data: { conversationId: string; messageId: string; message?: string }) => {
+            pendingDMJumpRef.current = null;
+            lastRequestedDMJumpRef.current = '';
+            addToast(data.message || 'This message is not available.');
         });
         const onNotificationCreated = () => {
             notificationCountRequestVersionRef.current += 1;
@@ -760,6 +846,7 @@ export default function Room() {
         // DM events
         socket.on('dmConversationsList', (convos: any[]) => {
             setDmConversations(convos);
+            setDmConversationsLoaded(true);
             const total = convos.reduce((sum: number, c: any) => sum + (c.unreadCount || 0), 0);
             setDmUnreadTotal(total);
         });
@@ -798,6 +885,16 @@ export default function Room() {
             socket.emit('getDMConversations');
         });
         socket.on('dmMessagesLoaded', (data: any) => {
+            // A search or deep-link jump requested a context window for this
+            // conversation. Do not replace it with the default latest page.
+            if (
+                (pendingDMJumpRef.current && pendingDMJumpRef.current.conversationId === data.conversationId) ||
+                (dmJumpLockRef.current &&
+                    dmJumpLockRef.current.conversationId === data.conversationId &&
+                    Date.now() < dmJumpLockRef.current.until)
+            ) {
+                return;
+            }
             setDmMessages(data.messages || []);
         });
         socket.on('dmConversationUpdated', () => {
@@ -923,6 +1020,10 @@ export default function Room() {
             socket.off('roomCreated');
             socket.off('roomDeleted');
             socket.off('searchResults');
+            socket.off('messageContext');
+            socket.off('messageUnavailable');
+            socket.off('dmMessageContext');
+            socket.off('dmMessageUnavailable');
             socket.off('notificationCreated', onNotificationCreated);
             socket.off('userInvited', onUserInvited);
             socket.off('messageEdited');
@@ -1157,14 +1258,264 @@ export default function Room() {
         socket.emit('reactMessage', { room: id, messageId: String(messageId), emoji, action });
     }, [id]);
 
-    const handleSearchMessages = useCallback((query: string, filters: SearchFilters, skip = 0) => {
+    const handleSearchMessages = useCallback((query: string, filters: SearchFilters, skip = 0, scope?: SearchScope) => {
         if (skip === 0) {
             setSearchResults([]);
             setSearchHasMore(false);
         }
+        const effectiveScope: SearchScope = scope || 'conversation';
+        setSearchQueryText(query);
+        setSearchFilters(filters || {});
+        setSearchScope(effectiveScope);
         setIsSearching(true);
-        socket.emit('searchMessages', { room: id, query, filters, skip });
-    }, [id]);
+        const target = searchTarget || { type: 'room' as const, id, label: id };
+        if (effectiveScope === 'all') {
+            socket.emit('searchMessages', { room: id, query, filters, skip, scope: 'all' });
+        } else if (target.type === 'dm') {
+            socket.emit('searchDMMessages', { conversationId: target.id, query, filters, skip });
+        } else {
+            socket.emit('searchMessages', { room: target.id, query, filters, skip });
+        }
+    }, [id, searchTarget]);
+
+    // --- Advanced search state, URL sync and result navigation ---
+    const replaceRoomQuery = useCallback((updates: Record<string, string | undefined>) => {
+        const nextQuery: Record<string, any> = { ...router.query };
+        Object.entries(updates).forEach(([key, value]) => {
+            if (value === undefined || value === '') delete nextQuery[key];
+            else nextQuery[key] = value;
+        });
+        void router.replace({ pathname: `/room/${id}`, query: nextQuery }, undefined, { shallow: true });
+    }, [id, router]);
+
+    const resetSearchState = useCallback(() => {
+        setSearchQueryText('');
+        setSearchFilters({});
+        setSearchScope('conversation');
+        setSearchScrollTop(0);
+        setSearchResults([]);
+        setSearchHasMore(false);
+        setIsSearching(false);
+    }, []);
+
+    const openRoomSearch = useCallback(() => {
+        resetSearchState();
+        setSearchTarget({ type: 'room', id, label: currentRoomInfo?.displayName || id });
+        searchOpenSavedRef.current = true;
+        setShowSearch(true);
+        replaceRoomQuery({ search: '1', message: undefined, dm: undefined });
+    }, [currentRoomInfo?.displayName, id, replaceRoomQuery, resetSearchState]);
+
+    const closeSearch = useCallback(() => {
+        searchOpenSavedRef.current = false;
+        skipSearchRestoreRef.current = true;
+        clearSearchSession(activeUsernameRef.current);
+        setShowSearch(false);
+        setSearchTarget(null);
+        resetSearchState();
+        replaceRoomQuery({ search: undefined });
+    }, [replaceRoomQuery, resetSearchState]);
+
+    // Keep the search query, filters, results and scroll position in session
+    // storage so mobile back navigation can restore the exact search view.
+    useEffect(() => {
+        if (!activeUsername) return;
+        if (!searchOpenSavedRef.current) return;
+        writeSearchSession(activeUsername, {
+            open: true,
+            query: searchQueryText,
+            filters: searchFilters,
+            scope: searchScope,
+            results: searchResults,
+            hasMore: searchHasMore,
+            scrollTop: searchScrollTop,
+            target: searchTarget,
+        });
+    }, [activeUsername, showSearch, searchQueryText, searchFilters, searchScope, searchResults, searchHasMore, searchScrollTop, searchTarget]);
+
+    // Restore a saved search when the URL has search=1 (refresh, or Back from
+    // a search result).
+    useEffect(() => {
+        if (!router.isReady || !activeUsername) return;
+        if (router.query.search !== '1') {
+            skipSearchRestoreRef.current = false;
+            return;
+        }
+        if (showSearch || skipSearchRestoreRef.current) return;
+        const saved = readSearchSession(activeUsername);
+        searchOpenSavedRef.current = true;
+        if (saved) {
+            setSearchQueryText(saved.query || '');
+            setSearchFilters(saved.filters || {});
+            setSearchScope(saved.scope || 'conversation');
+            setSearchResults(Array.isArray(saved.results) ? saved.results : []);
+            setSearchHasMore(Boolean(saved.hasMore));
+            setSearchScrollTop(Number(saved.scrollTop) || 0);
+            setSearchTarget(saved.target || { type: 'room', id, label: id });
+        } else {
+            setSearchTarget({ type: 'room', id, label: id });
+        }
+        setShowSearch(true);
+    }, [router.isReady, router.query.search, activeUsername, id, showSearch]);
+
+    const handleSearchStateChange = useCallback((state: { query: string; filters: SearchFilters; scope: SearchScope; scrollTop: number }) => {
+        setSearchQueryText(state.query);
+        setSearchFilters(state.filters);
+        setSearchScope(state.scope);
+        setSearchScrollTop(state.scrollTop);
+    }, []);
+
+    // Advanced search opened from the DM card.
+    useEffect(() => {
+        const onOpenDMAdvancedSearch = (event: Event) => {
+            const detail = (event as CustomEvent<{ conversationId: string; label?: string }>).detail;
+            if (!detail?.conversationId) return;
+            resetSearchState();
+            setSearchTarget({ type: 'dm', id: detail.conversationId, label: detail.label });
+            searchOpenSavedRef.current = true;
+            setShowSearch(true);
+            if (window.matchMedia('(min-width: 1024px)').matches) {
+                setShowDMCard(false);
+            }
+            replaceRoomQuery({ search: '1', message: undefined, dm: undefined });
+        };
+        window.addEventListener('openDMAdvancedSearch', onOpenDMAdvancedSearch as EventListener);
+        return () => window.removeEventListener('openDMAdvancedSearch', onOpenDMAdvancedSearch as EventListener);
+    }, [replaceRoomQuery, resetSearchState]);
+
+    const requestRoomJump = useCallback((targetRoom: string, messageId: string) => {
+        if (!targetRoom || !messageId) return;
+        const el = document.querySelector(`[data-message-id="${messageId.replace(/"/g, '')}"]`);
+        const key = `${targetRoom}:${messageId}`;
+        if (el) {
+            pendingRoomJumpRef.current = null;
+            window.setTimeout(() => {
+                window.dispatchEvent(new CustomEvent('jumpToMessage', { detail: messageId }));
+            }, 30);
+            return;
+        }
+        if (lastRequestedJumpRef.current === key) return;
+        lastRequestedJumpRef.current = key;
+        pendingRoomJumpRef.current = messageId;
+        socket.emit('getMessageContext', { room: targetRoom, messageId });
+    }, []);
+
+    const requestDMJump = useCallback((conversationId: string, messageId: string) => {
+        if (!conversationId || !messageId) return;
+        const conversation = dmConversations.find(conv => conv._id === conversationId || conv.conversationId === conversationId);
+        if (!conversation) {
+            if (!dmConversationsLoaded) return;
+            addToast('This conversation is not available.');
+            return;
+        }
+        setActiveDMConversation(conversation);
+        setShowDMCard(true);
+        const key = `${conversationId}:${messageId}`;
+        if (lastRequestedDMJumpRef.current === key) return;
+        lastRequestedDMJumpRef.current = key;
+        pendingDMJumpRef.current = { conversationId: conversation._id || conversationId, messageId };
+        socket.emit('getDMMessageContext', { conversationId: conversation._id || conversationId, messageId });
+    }, [addToast, dmConversations, dmConversationsLoaded]);
+
+    const handleJumpToSearchMessage = useCallback((msg: SearchMessage) => {
+        const desktop = window.matchMedia('(min-width: 1024px)').matches;
+        const rawMessageId = String(msg._id);
+        const isDM = msg.conversationType === 'dm';
+        const baseQuery: Record<string, any> = { ...router.query };
+        delete baseQuery.search;
+        delete baseQuery.message;
+        delete baseQuery.dm;
+        if (isDM) {
+            const conversationId = String(msg.conversationId || '');
+            if (!conversationId) {
+                addToast('This conversation is not available.');
+                return;
+            }
+            if (!desktop) {
+                skipSearchRestoreRef.current = true;
+                setShowSearch(false);
+            } else {
+                baseQuery.search = '1';
+            }
+            void router.push({ pathname: `/room/${id}`, query: { ...baseQuery, dm: conversationId, message: rawMessageId } }, undefined, { shallow: true });
+            return;
+        }
+        const targetRoom = String(msg.room || msg.conversationId || id);
+        if (!desktop) {
+            skipSearchRestoreRef.current = true;
+            setShowSearch(false);
+        } else {
+            baseQuery.search = '1';
+        }
+        if (targetRoom !== id) {
+            void router.push({
+                pathname: `/room/${targetRoom}`,
+                query: {
+                    username: activeUsernameRef.current,
+                    gender: localQuery?.gender || 'other',
+                    country: localQuery?.country || 'Unknown',
+                    message: rawMessageId,
+                    ...(desktop ? { search: '1' } : {}),
+                },
+            });
+        } else {
+            void router.push({ pathname: `/room/${id}`, query: { ...baseQuery, message: rawMessageId } }, undefined, { shallow: true });
+        }
+    }, [addToast, id, localQuery?.country, localQuery?.gender, router]);
+
+    // Jump to a message in the current room. Loads a context window when the
+    // target is older than the loaded history.
+    useEffect(() => {
+        if (!router.isReady) return;
+        const queryMessageId = router.query.message;
+        const messageId = Array.isArray(queryMessageId) ? queryMessageId[0] : queryMessageId;
+        if (!messageId || router.query.dm) {
+            if (!messageId) lastNotificationJumpRef.current = null;
+            return;
+        }
+        if (joinedRoom !== id) return;
+        const loaded = messages.some(message => String(message._id || message.id) === messageId);
+        if (loaded) {
+            if (lastNotificationJumpRef.current === messageId) return;
+            lastNotificationJumpRef.current = messageId;
+            const timer = setTimeout(() => {
+                window.dispatchEvent(new CustomEvent('jumpToMessage', { detail: messageId }));
+            }, 0);
+            return () => clearTimeout(timer);
+        }
+        if (lastNotificationJumpRef.current === messageId) return;
+        lastNotificationJumpRef.current = messageId;
+        requestRoomJump(id, messageId);
+    }, [router.isReady, router.query.message, router.query.dm, messages, joinedRoom, id, requestRoomJump]);
+
+    // Dispatch the jump once the fetched context window has rendered.
+    useEffect(() => {
+        const pending = pendingRoomJumpRef.current;
+        if (!pending) return;
+        if (!messages.some(message => String(message._id || message.id) === pending)) return;
+        pendingRoomJumpRef.current = null;
+        const timer = setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('jumpToMessage', { detail: pending }));
+        }, 80);
+        return () => clearTimeout(timer);
+    }, [messages]);
+
+    // Jump to a DM message chosen from search results or a deep link.
+    useEffect(() => {
+        if (!router.isReady) return;
+        const dmConversationId = Array.isArray(router.query.dm) ? router.query.dm[0] : router.query.dm;
+        const queryMessageId = router.query.message;
+        const messageId = Array.isArray(queryMessageId) ? queryMessageId[0] : queryMessageId;
+        if (!dmConversationId || !messageId) return;
+        const key = `${dmConversationId}:${messageId}`;
+        if (lastRequestedDMJumpRef.current === key) return;
+        if (!dmConversations.some(conv => conv._id === dmConversationId || conv.conversationId === dmConversationId)) {
+            if (!dmConversationsLoaded) socket.emit('getDMConversations');
+            else requestDMJump(dmConversationId, messageId);
+            return;
+        }
+        requestDMJump(dmConversationId, messageId);
+    }, [router.isReady, router.query.dm, router.query.message, dmConversations, dmConversationsLoaded, requestDMJump]);
 
     // DM Handlers
     const handleStartDM = useCallback((targetUsername: string) => {
@@ -1704,7 +2055,10 @@ export default function Room() {
                                 )}
 
                                 <button
-                                    onClick={() => setShowSearch(!showSearch)}
+                                    type="button"
+                                    onClick={() => { if (showSearch) closeSearch(); else openRoomSearch(); }}
+                                    aria-label={t('Advanced filters')}
+                                    aria-expanded={showSearch}
                                     className={`p-2 rounded-xl transition-all shadow-sm ${showSearch ? 'bg-blue-500 text-white shadow-blue-500/20' : 'hover:opacity-80'}`}
                                     style={{ backgroundColor: !showSearch ? 'var(--bg-secondary)' : undefined, color: !showSearch ? 'var(--text-secondary)' : undefined }}
                                 >
@@ -1735,7 +2089,8 @@ export default function Room() {
                         users={users}
                         profileUsers={siteUsers}
                         onDeleteMessage={(messageId) => socket.emit('deleteMessage', { room: id, messageId })}
-                        onReportMessage={(msgId) => socket.emit('reportMessage', { room: id, messageId: msgId })}
+                        reportConversation={{ type: 'room', id, label: currentRoomInfo?.displayName || id }}
+                        onReportSubmitted={(result) => addToast(result.message || 'Message reported. You can follow it in My Complaints.')}
                         onReplyToMessage={setReplyingTo}
                         onEditMessage={(msgId, text) => socket.emit('editMessage', { messageId: msgId, newMessage: text, room: id })}
                         onPinMessage={(msgId) => socket.emit('pinMessage', { room: id, messageId: msgId })}
@@ -1748,22 +2103,6 @@ export default function Room() {
                         unreadMessageId={unreadMessageId}
                         onJumpToMessage={() => { }}
                     />
-
-                    {showSearch && (
-                        <SearchPanel
-                            isOpen={showSearch}
-                            onClose={() => { setShowSearch(false); setSearchResults([]); }}
-                            results={searchResults}
-                            onSearch={handleSearchMessages}
-                            onJumpToMessage={(msgId) => {
-                                window.dispatchEvent(new CustomEvent('jumpToMessage', { detail: msgId }));
-                            }}
-                            users={siteUsers.map(u => ({ name: u.name || u.username, displayName: u.displayName, avatar: u.avatar }))}
-                            currentUsername={activeUsername}
-                            isLoading={isSearching}
-                            hasMore={searchHasMore}
-                        />
-                    )}
 
                     <TypingIndicator users={typingUsers} />
 
@@ -1787,6 +2126,26 @@ export default function Room() {
                         }}
                     />
                 </div>
+
+                {showSearch && (
+                    <SearchPanel
+                        isOpen={showSearch}
+                        onClose={closeSearch}
+                        results={searchResults}
+                        onSearch={handleSearchMessages}
+                        onJumpToMessage={handleJumpToSearchMessage}
+                        users={siteUsers.map(u => ({ name: u.name || u.username, displayName: u.displayName, avatar: u.avatar }))}
+                        currentUsername={activeUsername}
+                        isLoading={isSearching}
+                        hasMore={searchHasMore}
+                        allowAllScope={!isGuest}
+                        initialQuery={searchQueryText}
+                        initialFilters={searchFilters}
+                        initialScope={searchScope}
+                        initialScrollTop={searchScrollTop}
+                        onStateChange={handleSearchStateChange}
+                    />
+                )}
 
                 <div className={`shrink-0 transition-all duration-300 ease-in-out overflow-hidden h-full ${showUserList ? 'w-72' : 'w-0'} hidden lg:block`} style={{ opacity: showUserList ? 1 : 0 }}>
                     <div className="w-72 h-full">
@@ -1905,7 +2264,8 @@ export default function Room() {
                 onClearBlockedInfo={() => setDmBlockedInfo(null)}
                 onPinDMMessage={(convId, msgId) => socket.emit('pinDMMessage', { conversationId: convId, messageId: msgId })}
                 onUnpinDMMessage={(convId, msgId) => socket.emit('unpinDMMessage', { conversationId: convId, messageId: msgId })}
-                onReportDMMessage={(convId, msgId) => socket.emit('reportDMMessage', { conversationId: convId, messageId: msgId })}
+                jumpTarget={dmJumpTarget}
+                onReportSubmitted={(result) => addToast(result.message || 'Message reported. You can follow it in My Complaints.')}
             />
 
             {sessionExpired && (

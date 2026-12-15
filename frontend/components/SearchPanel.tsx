@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Search, X, Filter, Calendar, User, FileText, Link, Image as ImageIcon, Music, Film, ArrowRight } from 'lucide-react';
+import { Search, X, Filter, ArrowRight, ArrowLeft, Image as ImageIcon, FileText, Film, Mic, Sparkles } from 'lucide-react';
 import { useLanguageRegion } from '../pages/_app';
+import { resolveMediaUrl } from '../utils/media-url';
 
 export interface SearchMessage {
     _id: string;
@@ -9,6 +10,13 @@ export interface SearchMessage {
     createdAt: string;
     timestamp?: string;
     messageType?: string;
+    fileData?: { url?: string; originalName?: string; mimetype?: string } | null;
+    room?: string;
+    conversationId?: string;
+    conversationType?: 'room' | 'dm';
+    contextLabel?: string;
+    senderDisplayName?: string;
+    senderAvatar?: string;
 }
 
 export interface SearchFilters {
@@ -19,16 +27,24 @@ export interface SearchFilters {
     mentions?: string;
 }
 
+export type SearchScope = 'conversation' | 'all';
+
 interface SearchPanelProps {
     isOpen: boolean;
     onClose: () => void;
     results: SearchMessage[];
-    onSearch: (query: string, filters: SearchFilters, skip?: number) => void;
-    onJumpToMessage: (messageId: string) => void;
+    onSearch: (query: string, filters: SearchFilters, skip?: number, scope?: SearchScope) => void;
+    onJumpToMessage: (message: SearchMessage) => void;
     users: Array<{ name: string; displayName?: string; avatar?: string }>;
     currentUsername: string;
     isLoading: boolean;
     hasMore: boolean;
+    allowAllScope?: boolean;
+    initialQuery?: string;
+    initialFilters?: SearchFilters;
+    initialScope?: SearchScope;
+    initialScrollTop?: number;
+    onStateChange?: (state: { query: string; filters: SearchFilters; scope: SearchScope; scrollTop: number }) => void;
 }
 
 const highlightMatch = (text: string, query: string) => {
@@ -45,6 +61,20 @@ const highlightMatch = (text: string, query: string) => {
     );
 };
 
+const mediaLabel = (msg: SearchMessage) => {
+    switch (msg.messageType) {
+        case 'image': return 'Image';
+        case 'gif': return 'GIF';
+        case 'sticker': return 'Sticker';
+        case 'voice':
+        case 'audio': return 'Audio';
+        case 'file': return msg.fileData?.originalName ? `File: ${msg.fileData.originalName}` : 'File';
+        default:
+            if (msg.fileData?.mimetype?.startsWith('video/')) return 'Video';
+            return '';
+    }
+};
+
 export default function SearchPanel({
     isOpen,
     onClose,
@@ -55,6 +85,12 @@ export default function SearchPanel({
     currentUsername,
     isLoading,
     hasMore,
+    allowAllScope = false,
+    initialQuery = '',
+    initialFilters = {},
+    initialScope = 'conversation',
+    initialScrollTop = 0,
+    onStateChange,
 }: SearchPanelProps) {
     const { formatDateTime, t } = useLanguageRegion();
     const filterLabels: Record<keyof SearchFilters, string> = {
@@ -64,12 +100,16 @@ export default function SearchPanel({
         after: 'After',
         mentions: 'Mentions',
     };
-    const [query, setQuery] = useState('');
-    const [filters, setFilters] = useState<SearchFilters>({});
+    const [query, setQuery] = useState(initialQuery);
+    const [filters, setFilters] = useState<SearchFilters>(initialFilters);
+    const [scope, setScope] = useState<SearchScope>(allowAllScope ? initialScope : 'conversation');
     const [activeFilterType, setActiveFilterType] = useState<keyof SearchFilters | null>(null);
     const [filterInput, setFilterInput] = useState('');
-
     const filterMenuRef = useRef<HTMLDivElement>(null);
+    const resultsRef = useRef<HTMLDivElement>(null);
+    const scrollRestoredRef = useRef(false);
+    const stateRef = useRef({ query, filters, scope, scrollTop: initialScrollTop });
+    stateRef.current = { ...stateRef.current, query, filters, scope };
 
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
@@ -81,10 +121,24 @@ export default function SearchPanel({
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
 
+    // Save the query and filters in the parent so they survive navigation.
+    useEffect(() => {
+        onStateChange?.({ query, filters, scope, scrollTop: stateRef.current.scrollTop });
+    }, [query, filters, scope, onStateChange]);
+
+    // Restore the previous result scroll position when returning from a message.
+    useEffect(() => {
+        if (scrollRestoredRef.current || isLoading) return;
+        if (initialScrollTop > 0 && resultsRef.current && results.length > 0) {
+            resultsRef.current.scrollTop = initialScrollTop;
+            scrollRestoredRef.current = true;
+        }
+    }, [initialScrollTop, isLoading, results]);
+
     const handleSearch = useCallback(() => {
         if (!query.trim() && !Object.values(filters).some(value => Boolean(value?.trim()))) return;
-        onSearch(query, filters, 0);
-    }, [onSearch, query, filters]);
+        onSearch(query, filters, 0, scope);
+    }, [onSearch, query, filters, scope]);
 
     const toggleFilter = (type: keyof SearchFilters) => {
         if (activeFilterType === type) {
@@ -103,7 +157,7 @@ export default function SearchPanel({
         setActiveFilterType(null);
         setFilterInput('');
         if (query.trim() || Object.values(newFilters).some(filter => Boolean(filter?.trim()))) {
-            onSearch(query, newFilters, 0);
+            onSearch(query, newFilters, 0, scope);
         }
     };
 
@@ -113,7 +167,14 @@ export default function SearchPanel({
         setFilters(newFilters);
         // Keep the result list in step with the chips.
         if (query.trim() || Object.values(newFilters).some(filter => Boolean(filter?.trim()))) {
-            onSearch(query, newFilters, 0);
+            onSearch(query, newFilters, 0, scope);
+        }
+    };
+
+    const changeScope = (nextScope: SearchScope) => {
+        setScope(nextScope);
+        if (query.trim() || Object.values(filters).some(filter => Boolean(filter?.trim()))) {
+            onSearch(query, filters, 0, nextScope);
         }
     };
 
@@ -141,13 +202,14 @@ export default function SearchPanel({
         switch (activeFilterType) {
             case 'has':
                 return (
-                    <div className="w-full max-w-xs rounded-lg shadow-xl z-50 py-1"
+                    <div className="w-full max-w-full rounded-lg shadow-xl z-50 py-1"
                         style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }}>
                         {['image', 'file', 'link', 'gif', 'voice'].map((opt) => (
                             <button
                                 key={opt}
+                                type="button"
                                 onClick={() => applyFilter('has', opt as any)}
-                                className="w-full text-left px-4 py-2 text-sm transition-colors hover-bg-secondary capitalize"
+                                className="w-full min-h-10 text-left px-4 py-2.5 text-sm transition-colors hover-bg-secondary capitalize"
                                 style={{ color: 'var(--text-primary)' }}
                             >
                                 {t(opt)}
@@ -158,11 +220,12 @@ export default function SearchPanel({
             case 'before':
             case 'after':
                 return (
-                    <div className="w-full max-w-xs p-3 rounded-lg shadow-xl z-50"
+                    <div className="w-full max-w-full p-3 rounded-lg shadow-xl z-50"
                         style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }}>
                         <input
                             type="date"
-                            className="w-full p-2 text-sm rounded outline-none"
+                            aria-label={filterLabels[activeFilterType]}
+                            className="w-full min-h-11 p-2 text-base sm:text-sm rounded outline-none"
                             style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }}
                             onChange={(e) => applyFilter(activeFilterType, e.target.value)}
                         />
@@ -179,7 +242,7 @@ export default function SearchPanel({
                             type="text"
                             placeholder={t('Search by username or display name...')}
                             autoFocus
-                            className="w-full p-3 text-sm border-b outline-none placeholder:text-xs sm:placeholder:text-sm"
+                            className="w-full min-h-11 p-3 text-base sm:text-sm border-b outline-none placeholder:text-xs sm:placeholder:text-sm"
                             style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
                             value={filterInput}
                             onChange={(e) => setFilterInput(e.target.value)}
@@ -200,8 +263,9 @@ export default function SearchPanel({
                             {suggestions.map((u) => (
                                 <button
                                     key={u.name}
+                                    type="button"
                                     onClick={() => applyFilter(activeFilterType, u.name)}
-                                    className="w-full flex items-center gap-3 px-3 py-2.5 text-sm transition-colors hover-bg-secondary"
+                                    className="w-full min-h-11 flex items-center gap-3 px-3 py-2.5 text-sm transition-colors hover-bg-secondary"
                                     style={{ color: 'var(--text-primary)' }}
                                 >
                                     {u.avatar ? (
@@ -229,31 +293,93 @@ export default function SearchPanel({
 
     if (!isOpen) return null;
 
+    const senderInfo = (msg: SearchMessage) => {
+        const user = users.find(u => u.name === msg.sender);
+        return {
+            displayName: msg.senderDisplayName || user?.displayName || msg.sender,
+            avatar: msg.senderAvatar || user?.avatar,
+        };
+    };
+
+    const resultPreview = (msg: SearchMessage) => {
+        const type = msg.messageType || 'text';
+        if (type === 'gif' || type === 'sticker' || type === 'image') {
+            const url = type === 'image' && msg.fileData?.url ? resolveMediaUrl(msg.fileData.url) : msg.message;
+            const label = mediaLabel(msg);
+            return (
+                <span className="flex items-center gap-2 min-w-0">
+                    {url && <img src={url} alt={label} className="h-10 w-10 shrink-0 rounded object-cover" />}
+                    <span className="flex items-center gap-1 text-sm min-w-0" style={{ color: 'var(--text-primary)' }}>
+                        {type === 'gif' ? <ImageIcon className="h-3.5 w-3.5 shrink-0" /> : type === 'sticker' ? <Sparkles className="h-3.5 w-3.5 shrink-0" /> : <ImageIcon className="h-3.5 w-3.5 shrink-0" />}
+                        <span className="truncate">{label}</span>
+                    </span>
+                </span>
+            );
+        }
+        if (type === 'voice' || type === 'audio' || msg.fileData?.mimetype?.startsWith('audio/')) {
+            return <span className="flex items-center gap-1.5 text-sm" style={{ color: 'var(--text-primary)' }}><Mic className="h-3.5 w-3.5" /> {t('Audio message')}</span>;
+        }
+        if (msg.fileData?.mimetype?.startsWith('video/')) {
+            return <span className="flex items-center gap-1.5 text-sm" style={{ color: 'var(--text-primary)' }}><Film className="h-3.5 w-3.5" /> {t('Video')}</span>;
+        }
+        if (type === 'file') {
+            return <span className="flex items-center gap-1.5 text-sm break-words" style={{ color: 'var(--text-primary)' }}><FileText className="h-3.5 w-3.5 shrink-0" /> {msg.fileData?.originalName || msg.message || t('File')}</span>;
+        }
+        return (
+            <p className="text-sm line-clamp-3 leading-relaxed break-words" style={{ color: 'var(--text-primary)' }}>
+                {highlightMatch(msg.message || '', query)}
+            </p>
+        );
+    };
+
     return (
-        <div className="absolute right-0 top-0 bottom-0 w-full max-w-full sm:w-[400px] sm:max-w-[400px] flex flex-col shadow-2xl border-l z-40 transition-all animate-in slide-in-from-right" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
+        <aside
+            aria-label={t('Advanced Filters')}
+            className="fixed inset-0 z-[130] flex h-[100dvh] w-screen max-w-full flex-col overflow-hidden border-l shadow-2xl lg:static lg:z-auto lg:h-full lg:w-[400px] lg:max-w-[400px] lg:shrink-0"
+            style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}
+        >
             {/* Header */}
-            <div className="p-4 border-b flex items-center justify-between" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)' }}>
-                <h3 className="font-bold text-lg flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
-                    <Filter className="w-5 h-5 text-blue-500" />
-                    {t('Advanced Filters')}
+            <div className="p-3 sm:p-4 border-b flex items-center justify-between shrink-0" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)' }}>
+                <h3 className="font-bold text-base sm:text-lg flex items-center gap-2 min-w-0" style={{ color: 'var(--text-primary)' }}>
+                    <Filter className="w-5 h-5 shrink-0 text-blue-500" />
+                    <span className="truncate">{t('Advanced Filters')}</span>
                 </h3>
                 <button
+                    type="button"
                     onClick={onClose}
-                    className="p-1 rounded-full transition-colors hover:opacity-80"
-                    style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+                    aria-label={t('Close search')}
+                    className="p-2 min-h-10 min-w-10 flex items-center justify-center rounded-full transition-colors hover:opacity-80"
+                    style={{ backgroundColor: 'var(--bg-primary)', color: 'var(--text-secondary)' }}
                 >
-                    <X className="w-6 h-6" />
+                    <span className="lg:hidden"><ArrowLeft className="w-5 h-5" /></span>
+                    <span className="hidden lg:inline"><X className="w-5 h-5" /></span>
                 </button>
             </div>
 
-
             {/* Search Bar & Filters */}
-            <div className="p-4 space-y-4 shadow-sm">
+            <div className="p-3 sm:p-4 space-y-3 sm:space-y-4 shadow-sm shrink-0">
+                {allowAllScope && (
+                    <div className="grid grid-cols-2 gap-2" role="group" aria-label={t('Search scope')}>
+                        {(['conversation', 'all'] as const).map((option) => (
+                            <button
+                                key={option}
+                                type="button"
+                                onClick={() => changeScope(option)}
+                                aria-pressed={scope === option}
+                                className={`min-h-10 rounded-lg px-3 py-2 text-xs font-semibold border transition-colors ${scope === option ? 'bg-blue-500 border-blue-500 text-white' : ''}`}
+                                style={scope === option ? {} : { backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-secondary)' }}
+                            >
+                                {option === 'conversation' ? t('This conversation') : t('All conversations')}
+                            </button>
+                        ))}
+                    </div>
+                )}
                 <div className="relative">
                     <input
                         type="text"
                         placeholder={t('Filter messages...')}
-                        className="w-full pl-10 pr-4 py-2.5 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 transition-all border font-medium"
+                        aria-label={t('Filter messages...')}
+                        className="w-full min-h-11 pl-10 pr-12 py-3 sm:py-2.5 text-base sm:text-sm rounded-xl outline-none focus:ring-2 focus:ring-blue-500 transition-all border font-medium"
                         style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
@@ -261,100 +387,130 @@ export default function SearchPanel({
                     />
                     <Search className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
                     <button
+                        type="button"
+                        aria-label={t('Search')}
                         onClick={handleSearch}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors shadow-lg shadow-blue-500/20"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-2 min-h-9 min-w-9 flex items-center justify-center bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors shadow-lg shadow-blue-500/20"
                     >
                         <ArrowRight className="w-4 h-4" />
                     </button>
                 </div>
 
-
                 {/* Filter Selection Chips */}
-                <div className="relative" ref={filterMenuRef}>
-                <div className="flex flex-wrap gap-2">
-                    {(['from', 'has', 'before', 'after', 'mentions'] as const).map((type) => (
-                        <div key={type} className="relative max-w-full">
-                            <button
-                                onClick={() => toggleFilter(type)}
-                                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-full border transition-all ${activeFilterType === type
-                                    ? 'bg-blue-500 border-blue-500 text-white shadow-md'
-                                    : filters[type]
-                                        ? 'bg-blue-50 border-blue-200 text-blue-600 dark:bg-blue-900/20 dark:border-blue-800 dark:text-blue-300'
-                                        : 'hover:opacity-80'
-                                    }`}
-                                style={{
-                                    backgroundColor: activeFilterType !== type && !filters[type] ? 'var(--bg-secondary)' : undefined,
-                                    borderColor: activeFilterType !== type && !filters[type] ? 'var(--border-color)' : undefined,
-                                    color: activeFilterType !== type && !filters[type] ? 'var(--text-secondary)' : undefined
-                                }}
-
-                            >
-                                {t(filterLabels[type])}:
-                                {filters[type] && (
-                                    <span className="opacity-80 font-normal truncate max-w-[8rem] sm:max-w-[10rem]">
-                                        {filterChipValue(type, filters[type])}
-                                    </span>
-                                )}
-                                {filters[type] && (
-                                    <X
-                                        className="w-3 h-3 shrink-0 hover:text-red-500"
-                                        onClick={(e) => { e.stopPropagation(); removeFilter(type); }}
-                                    />
-                                )}
-                            </button>
-                        </div>
-                    ))}
-                </div>
-                {activeFilterType && (
-                    <div className="mt-2">
-                        {renderFilterInput()}
+                <div className="relative min-w-0" ref={filterMenuRef}>
+                    <div className="flex flex-wrap gap-2">
+                        {(['from', 'has', 'before', 'after', 'mentions'] as const).map((type) => (
+                            <div key={type} className="relative max-w-full min-w-0">
+                                <button
+                                    type="button"
+                                    onClick={() => toggleFilter(type)}
+                                    className={`flex items-center gap-1.5 min-h-9 px-3 py-2 text-xs font-bold rounded-full border transition-all max-w-full ${activeFilterType === type
+                                        ? 'bg-blue-500 border-blue-500 text-white shadow-md'
+                                        : filters[type]
+                                            ? 'bg-blue-50 border-blue-200 text-blue-600 dark:bg-blue-900/20 dark:border-blue-800 dark:text-blue-300'
+                                            : 'hover:opacity-80'
+                                        }`}
+                                    style={{
+                                        backgroundColor: activeFilterType !== type && !filters[type] ? 'var(--bg-secondary)' : undefined,
+                                        borderColor: activeFilterType !== type && !filters[type] ? 'var(--border-color)' : undefined,
+                                        color: activeFilterType !== type && !filters[type] ? 'var(--text-secondary)' : undefined
+                                    }}
+                                >
+                                    {t(filterLabels[type])}:
+                                    {filters[type] && (
+                                        <span className="opacity-80 font-normal truncate max-w-[7rem] sm:max-w-[10rem]">
+                                            {filterChipValue(type, filters[type])}
+                                        </span>
+                                    )}
+                                    {filters[type] && (
+                                        <span
+                                            role="button"
+                                            tabIndex={0}
+                                            aria-label={`${t('Remove filter')} ${filterLabels[type]}`}
+                                            className="shrink-0 inline-flex items-center hover:text-red-500"
+                                            onClick={(e) => { e.stopPropagation(); removeFilter(type); }}
+                                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); removeFilter(type); } }}
+                                        >
+                                            <X className="w-3.5 h-3.5" />
+                                        </span>
+                                    )}
+                                </button>
+                            </div>
+                        ))}
                     </div>
-                )}
+                    {activeFilterType && (
+                        <div className="mt-2">
+                            {renderFilterInput()}
+                        </div>
+                    )}
                 </div>
             </div>
 
             {/* Results */}
-            <div className="flex-1 overflow-y-auto">
+            <div
+                ref={resultsRef}
+                className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
+                onScroll={(e) => { stateRef.current.scrollTop = e.currentTarget.scrollTop; }}
+                data-testid="search-results"
+            >
                 {isLoading ? (
                     <div className="flex flex-col items-center justify-center h-48 space-y-3 opacity-50">
                         <div className="w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full animate-spin"></div>
                         <p className="text-sm dark:text-gray-400">{t('Searching history...')}</p>
                     </div>
                 ) : results.length > 0 ? (
-                    <div>
+                    <div className="w-full">
                         <p className="px-4 py-2 text-xs font-bold text-gray-400 uppercase tracking-wider dark:text-gray-500">
-                            {results.length} Results
+                            {results.length} {t('Results')}
                         </p>
-                        {results.map((msg) => (
-                            <div
-                                key={msg._id}
-                                className="p-4 border-b group cursor-pointer transition-colors hover-bg-secondary"
-                                style={{ borderColor: 'var(--border-color)' }}
-                                onClick={() => onJumpToMessage(msg._id)}
-                            >
-                                <div className="flex items-center justify-between mb-1.5">
-                                    <span className="font-bold text-sm text-blue-600 dark:text-blue-400">{msg.sender}</span>
-                                    <span className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>{formatDateTime(msg.createdAt || msg.timestamp || '')}</span>
-                                </div>
-                                <p className="text-sm line-clamp-3 leading-relaxed" style={{ color: 'var(--text-primary)' }}>
-                                    {highlightMatch(msg.message, query)}
-                                </p>
-
-                                <div className="flex items-center gap-3 mt-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                                    <button className="text-[11px] font-bold text-blue-500 dark:text-blue-400 uppercase tracking-tight hover:underline">
-                                        Jump to message
-                                    </button>
-                                </div>
-                            </div>
-                        ))}
+                        {results.map((msg) => {
+                            const sender = senderInfo(msg);
+                            const context = msg.contextLabel || (msg.conversationType === 'room' ? (msg.room || msg.conversationId) : msg.conversationType === 'dm' ? 'Direct message' : '');
+                            return (
+                                <button
+                                    key={msg._id}
+                                    type="button"
+                                    data-result-id={msg._id}
+                                    className="w-full min-w-0 p-3.5 sm:p-4 border-b text-left group cursor-pointer transition-colors hover-bg-secondary"
+                                    style={{ borderColor: 'var(--border-color)' }}
+                                    onClick={() => onJumpToMessage(msg)}
+                                >
+                                    <div className="flex items-center justify-between gap-2 mb-1.5 min-w-0">
+                                        <span className="flex items-center gap-2 min-w-0">
+                                            {sender.avatar ? (
+                                                <img src={sender.avatar} alt="" className="h-6 w-6 shrink-0 rounded-full object-cover" />
+                                            ) : (
+                                                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-500 text-[10px] font-bold text-white">
+                                                    {(sender.displayName || msg.sender || '?').charAt(0).toUpperCase()}
+                                                </span>
+                                            )}
+                                            <span className="truncate font-bold text-sm text-blue-600 dark:text-blue-400">{sender.displayName}</span>
+                                            {sender.displayName !== msg.sender && <span className="truncate text-xs" style={{ color: 'var(--text-muted)' }}>@{msg.sender}</span>}
+                                        </span>
+                                        <span className="shrink-0 text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>{formatDateTime(msg.createdAt || msg.timestamp || '')}</span>
+                                    </div>
+                                    {resultPreview(msg)}
+                                    <div className="flex items-center justify-between gap-2 mt-2 min-w-0">
+                                        {context && (
+                                            <span className="truncate rounded-full px-2 py-0.5 text-[10px] font-medium" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-secondary)' }}>
+                                                {context}
+                                            </span>
+                                        )}
+                                        <span className="shrink-0 text-[11px] font-bold text-blue-500 dark:text-blue-400 uppercase tracking-tight opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                                            {t('Jump to message')}
+                                        </span>
+                                    </div>
+                                </button>
+                            );
+                        })}
                         {hasMore && (
                             <button
                                 type="button"
                                 disabled={isLoading}
-                                onClick={() => onSearch(query, filters, results.length)}
-                                className="w-full p-3 text-sm font-semibold text-blue-600 hover:bg-blue-50 disabled:opacity-50 dark:hover:bg-blue-900/20"
+                                onClick={() => onSearch(query, filters, results.length, scope)}
+                                className="w-full min-h-11 p-3 text-sm font-semibold text-blue-600 hover:bg-blue-50 disabled:opacity-50 dark:hover:bg-blue-900/20"
                             >
-                                {isLoading ? 'Loading...' : 'Load more results'}
+                                {isLoading ? t('Loading...') : t('Load more results')}
                             </button>
                         )}
                     </div>
@@ -368,10 +524,10 @@ export default function SearchPanel({
                     </div>
                 ) : (
                     <div className="flex flex-col items-center justify-center h-64 text-center p-8 text-gray-400">
-                        <p className="text-sm">{t('Search for messages from current room history')}</p>
+                        <p className="text-sm">{t('Search messages with keywords, sender, date or message type')}</p>
                     </div>
                 )}
             </div>
-        </div>
+        </aside>
     );
 }

@@ -2,6 +2,25 @@
 // Run: npx playwright test
 import { test, expect, request, Browser, BrowserContext, Page } from '@playwright/test';
 
+const fs = require('fs');
+const path = require('path');
+
+function readOwnerUsername(): string {
+  if (process.env.OWNER_ID) return process.env.OWNER_ID;
+  try {
+    const envPath = path.join(__dirname, '..', 'backend', '.env');
+    const match = fs.readFileSync(envPath, 'utf8').match(/^OWNER_ID=(.+)$/m);
+    if (match && match[1].trim()) return match[1].trim();
+  } catch {
+    /* fall back to the QA seed default */
+  }
+  return 'chatroom345';
+}
+const OWNER_USERNAME = readOwnerUsername();
+const SCREENSHOT_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVR4nGMQqbjzHxkzkC4AAAJHJnEr9zAEAAAAAElFTkSuQmCC';
+let createdReportId = '';
+let createdReportTitle = '';
+
 const API_URL = process.env.E2E_API_URL || 'http://localhost:3001';
 const ALICE = { email: 'qaalice@qa.test', password: 'Passw0rd!2345', username: 'qaalice', displayName: 'Alice' };
 const BOB = { email: 'qabob@qa.test', password: 'Passw0rd!2345', username: 'qabob', displayName: 'Bob' };
@@ -252,4 +271,403 @@ test('Report Profile opens the dialog and submits a report', async () => {
   await alice.getByLabel('Additional details (optional)').fill(`browser report ${Date.now()}`);
   await dialog.getByRole('button', { name: 'Submit report' }).click();
   await expect(alice.getByText(`Reported ${BOB.username} to moderators.`)).toBeVisible({ timeout: 15_000 });
+});
+
+test('desktop advanced search opens as a split panel and jumps without closing', async () => {
+  await alice.keyboard.press('Escape');
+  await expect(alice.getByRole('dialog', { name: 'Main menu' })).toHaveCount(0);
+  await alice.setViewportSize({ width: 1280, height: 800 });
+  const stamp = Date.now();
+  const first = `p4 desktop search first ${stamp}`;
+  const second = `p4 desktop search second ${stamp}`;
+  await send(alice, first);
+  await expect(alice.getByText(first)).toBeVisible({ timeout: 15_000 });
+  await send(alice, second);
+  await expect(alice.getByText(second)).toBeVisible({ timeout: 15_000 });
+
+  const chatColumn = alice.locator('div.flex.flex-col.min-w-0.rounded-2xl').first();
+  const beforeBox = await chatColumn.boundingBox();
+  expect(beforeBox).not.toBeNull();
+
+  await alice.getByRole('button', { name: 'Advanced filters' }).click();
+  const panel = alice.getByRole('complementary', { name: 'Advanced Filters' });
+  await expect(panel).toBeVisible();
+  const afterBox = await chatColumn.boundingBox();
+  const panelBox = await panel.boundingBox();
+  expect(afterBox).not.toBeNull();
+  expect(panelBox).not.toBeNull();
+  expect(afterBox!.width).toBeLessThan(beforeBox!.width - 50);
+  expect(afterBox!.x + afterBox!.width).toBeLessThanOrEqual(panelBox!.x + 2);
+
+  const searchInput = panel.getByLabel('Filter messages...');
+  await searchInput.fill(`desktop search second ${stamp}`);
+  await panel.getByRole('button', { name: 'Search', exact: true }).click();
+  const result = panel.locator('[data-result-id]').filter({ hasText: second }).first();
+  await expect(result).toBeVisible({ timeout: 15_000 });
+  const messageId = await result.getAttribute('data-result-id');
+  expect(messageId).toBeTruthy();
+  await result.click();
+  await expect(alice.locator(`[data-message-id="${messageId}"]`).locator('..')).toHaveClass(/animate-message-highlight/, { timeout: 10_000 });
+  await expect(panel).toBeVisible();
+  await expect(searchInput).toHaveValue(`desktop search second ${stamp}`);
+
+  await panel.getByRole('button', { name: 'Close search' }).click();
+  await expect(alice.getByRole('complementary', { name: 'Advanced Filters' })).toHaveCount(0);
+  const restoredBox = await chatColumn.boundingBox();
+  expect(restoredBox).not.toBeNull();
+  expect(Math.abs(restoredBox!.width - beforeBox!.width)).toBeLessThan(4);
+});
+
+test('mobile advanced search is full screen and Back restores the filters and results', async () => {
+  await alice.setViewportSize({ width: 390, height: 844 });
+  const stamp = Date.now();
+  const target = `p4 mobile search target ${stamp}`;
+  await send(alice, target);
+  await expect(alice.getByText(target)).toBeVisible({ timeout: 15_000 });
+
+  await alice.getByRole('button', { name: 'Advanced filters' }).click();
+  const panel = alice.getByRole('complementary', { name: 'Advanced Filters' });
+  await expect(panel).toBeVisible();
+  const panelBox = await panel.boundingBox();
+  expect(panelBox).not.toBeNull();
+  expect(Math.abs(panelBox!.x)).toBeLessThan(2);
+  expect(Math.abs(panelBox!.y)).toBeLessThan(2);
+  expect(panelBox!.width).toBeGreaterThanOrEqual(388);
+  expect(panelBox!.height).toBeGreaterThanOrEqual(840);
+  const overflow = await alice.evaluate(() => ({
+    doc: document.documentElement.scrollWidth - window.innerWidth,
+    panel: (() => {
+      const el = document.querySelector('aside[aria-label="Advanced Filters"]') as HTMLElement | null;
+      return el ? el.scrollWidth - el.clientWidth : 0;
+    })(),
+  }));
+  expect(overflow.doc).toBeLessThanOrEqual(1);
+  expect(overflow.panel).toBeLessThanOrEqual(1);
+
+  const searchInput = panel.getByLabel('Filter messages...');
+  await searchInput.fill(`mobile search target ${stamp}`);
+  await panel.getByRole('button', { name: 'Search', exact: true }).click();
+  const result = panel.locator('[data-result-id]').filter({ hasText: target }).first();
+  await expect(result).toBeVisible({ timeout: 15_000 });
+
+  await panel.getByRole('button', { name: /^After:/ }).click();
+  await panel.locator('input[type="date"]').fill('2020-01-01');
+  await expect(panel.locator('[data-result-id]').filter({ hasText: target }).first()).toBeVisible({ timeout: 15_000 });
+
+  const messageId = await result.getAttribute('data-result-id');
+  await result.click();
+  await expect(alice.getByRole('complementary', { name: 'Advanced Filters' })).toHaveCount(0);
+  await expect(alice).toHaveURL(/message=/);
+  await expect(alice.locator(`[data-message-id="${messageId}"]`).locator('..')).toHaveClass(/animate-message-highlight/, { timeout: 10_000 });
+  const targetBox = await alice.locator(`[data-message-id="${messageId}"]`).boundingBox();
+  expect(targetBox).not.toBeNull();
+  expect(targetBox!.y).toBeGreaterThanOrEqual(0);
+  expect(targetBox!.y).toBeLessThan(844);
+
+  await alice.goBack();
+  const restored = alice.getByRole('complementary', { name: 'Advanced Filters' });
+  await expect(restored).toBeVisible({ timeout: 15_000 });
+  await expect(restored.getByLabel('Filter messages...')).toHaveValue(`mobile search target ${stamp}`);
+  await expect(restored.getByRole('button', { name: /^After:/ })).toContainText('2020-01-01');
+  await expect(restored.locator('[data-result-id]').filter({ hasText: target }).first()).toBeVisible();
+  await restored.getByRole('button', { name: 'Close search' }).click();
+  await alice.setViewportSize({ width: 1280, height: 800 });
+});
+
+test('reporting a message from the menu shows the complaint in My Complaints after refresh', async () => {
+  const text = `p4 report me ${Date.now()}`;
+  await send(bob, text);
+  await expect(alice.getByText(text)).toBeVisible({ timeout: 15_000 });
+
+  await openMenu(alice, text);
+  await alice.getByRole('button', { name: 'Report', exact: true }).click();
+  const dialog = alice.getByRole('dialog', { name: /Report message/ });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(text)).toBeVisible();
+  await expect(dialog.getByText(/@qabob/)).toBeVisible();
+  const submit = dialog.getByRole('button', { name: 'Submit Report' });
+  await expect(submit).toBeDisabled();
+  await dialog.getByLabel('Reason').selectOption('harassment');
+  await expect(submit).toBeEnabled();
+  await dialog.getByLabel('Additional details (optional)').fill(`details ${Date.now()}`);
+  await submit.click();
+  await expect(dialog.getByRole('status')).toContainText(/reported/i, { timeout: 15_000 });
+  await dialog.getByRole('button', { name: 'Close', exact: true }).first().click();
+  await expect(dialog).toHaveCount(0);
+
+  // Reporting the same message again gives a clear duplicate response.
+  await alice.reload();
+  await expect(messageInput(alice)).toBeEnabled({ timeout: 30_000 });
+  await expect(alice.getByText(text)).toBeVisible({ timeout: 15_000 });
+  await openMenu(alice, text);
+  await alice.getByRole('button', { name: 'Report', exact: true }).click();
+  const duplicateDialog = alice.getByRole('dialog', { name: /Report message/ });
+  await duplicateDialog.getByLabel('Reason').selectOption('harassment');
+  await duplicateDialog.getByRole('button', { name: 'Submit Report' }).click();
+  await expect(duplicateDialog.getByRole('status')).toContainText(/already reported/i, { timeout: 15_000 });
+  await duplicateDialog.getByRole('button', { name: 'Close', exact: true }).first().click();
+
+  // The complaint is still in My Complaints after a refresh and shows its context.
+  await alice.reload();
+  await expect(messageInput(alice)).toBeEnabled({ timeout: 30_000 });
+  await alice.getByRole('button', { name: 'Open menu' }).click();
+  await alice.getByRole('button', { name: 'My Complaints' }).click();
+  const complaintButton = alice.locator('button').filter({ hasText: text }).first();
+  await expect(complaintButton).toBeVisible({ timeout: 15_000 });
+  await expect(complaintButton).toContainText(/Harassment or bullying/i);
+  await expect(complaintButton).toContainText(/Room: general/i);
+  await complaintButton.click();
+  await expect(alice.getByText('Reported message')).toBeVisible();
+  const detailSection = alice.locator('section').filter({ hasText: 'Reported message' }).first();
+  await expect(detailSection.getByText(text, { exact: true })).toBeVisible();
+});
+
+async function openSidebar(page: Page) {
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Open menu' }).click();
+  const menu = page.getByRole('dialog', { name: 'Main menu' });
+  await expect(menu).toBeVisible();
+  // The sidebar keeps its last panel across close/open. Return to the menu first.
+  const back = menu.getByRole('button', { name: 'Go back' });
+  if (await back.count()) await back.click();
+  return menu;
+}
+
+test('Help / FAQ, Terms & Privacy, and About sidebar panels work on desktop', async () => {
+  await alice.setViewportSize({ width: 1280, height: 800 });
+  const menu = await openSidebar(alice);
+
+  // Help / FAQ: search, expand/collapse, category filter, empty state.
+  await menu.getByRole('button', { name: 'Help / FAQ' }).click();
+  const search = menu.getByLabel('Search help questions');
+  await expect(search).toBeVisible();
+  await search.fill('create a room');
+  const roomQuestion = menu.getByRole('button', { name: /How do I create a room\?/ });
+  await expect(roomQuestion).toBeVisible();
+  await expect(menu.getByRole('button', { name: /How do I update my profile picture\?/ })).toHaveCount(0);
+  await roomQuestion.click();
+  await expect(roomQuestion).toHaveAttribute('aria-expanded', 'true');
+  await expect(menu.getByText(/Open Rooms from the main menu and click Create Room/)).toBeVisible();
+  await roomQuestion.click();
+  await expect(roomQuestion).toHaveAttribute('aria-expanded', 'false');
+  await search.fill('');
+  await menu.getByRole('button', { name: 'Troubleshooting', exact: true }).click();
+  await expect(menu.getByRole('button', { name: /Why are my messages not loading\?/ })).toBeVisible();
+  await search.fill('zzzz-no-match');
+  await expect(menu.getByText('No questions match your search')).toBeVisible();
+  await menu.getByRole('button', { name: 'Show all questions' }).click();
+  await expect(menu.getByRole('button', { name: /How do I create a room\?/ })).toBeVisible();
+  await menu.getByRole('button', { name: 'Go back' }).click();
+
+  // Terms & Privacy Policy.
+  await menu.getByRole('button', { name: 'Terms & Privacy Policy' }).click();
+  await expect(menu.getByRole('heading', { name: 'Terms of Service' })).toBeVisible();
+  await expect(menu.getByRole('heading', { name: 'Privacy Policy' })).toBeVisible();
+  await expect(menu.getByRole('heading', { name: 'Community Guidelines' })).toBeVisible();
+  await expect(menu.getByText(/Last updated: \d{4}-\d{2}-\d{2}/)).toBeVisible();
+  await expect(menu.getByText(/Review by the application owner or legal counsel/i).first()).toBeVisible();
+  await menu.getByRole('button', { name: 'Go back' }).click();
+
+  // About and What's New.
+  await menu.getByRole('button', { name: 'About', exact: true }).click();
+  await expect(menu.getByRole('heading', { name: 'Online Hangout' })).toBeVisible();
+  await expect(menu.getByText(/Version \d+\.\d+\.\d+/).first()).toBeVisible();
+  await expect(menu.getByRole('heading', { name: "What's New" })).toBeVisible();
+  await expect(menu.getByRole('link', { name: 'GitHub repository' })).toHaveAttribute('href', /github\.com\/akshay2172\/online_chats/);
+  await menu.getByRole('button', { name: 'Go back' }).click();
+
+  // Report a Problem panel opens too.
+  await menu.getByRole('button', { name: 'Report a Problem' }).click();
+  await expect(menu.getByLabel('Problem category')).toBeVisible();
+  await menu.getByRole('button', { name: 'Go back' }).click();
+  await menu.getByRole('button', { name: 'Close menu' }).click();
+});
+
+test('a problem report validates, survives a backend failure, and appears in My Problem Reports', async () => {
+  createdReportTitle = `Messages are not loading in DMs ${Date.now()}`;
+  await alice.setViewportSize({ width: 1280, height: 800 });
+  const menu = await openSidebar(alice);
+  await menu.getByRole('button', { name: 'Report a Problem' }).click();
+
+  // Empty required fields are rejected.
+  await menu.getByRole('button', { name: 'Submit Problem Report' }).click();
+  await expect(menu.getByRole('alert')).toContainText('Select a problem category.');
+
+  await menu.getByLabel('Problem category').selectOption('bug_technical');
+  await menu.getByLabel('Problem title').fill(createdReportTitle);
+  await menu.getByLabel('Problem description').fill('After I refresh the page, my direct messages do not load at all.');
+  await menu.getByLabel('Steps to reproduce (optional)').fill('1. Open a direct conversation\n2. Send a message\n3. Refresh the page');
+  await menu.getByLabel('Expected behaviour (optional)').fill('Messages should appear.');
+  await menu.getByLabel('Actual behaviour (optional)').fill('The list is empty.');
+  await menu.locator('#problem-screenshots').setInputFiles({
+    name: 'bug.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(SCREENSHOT_PNG_BASE64, 'base64'),
+  });
+  await expect(menu.getByText('bug.png')).toBeVisible();
+  await expect(menu.getByText(/Diagnostic information sent with this report/)).toBeVisible();
+
+  // The first submit fails; no false success and all data stays in the form.
+  let failOnce = true;
+  await alice.route('**/api/problem-reports', async (route) => {
+    if (route.request().method() === 'POST' && failOnce) {
+      failOnce = false;
+      await route.abort('failed');
+    } else {
+      await route.continue();
+    }
+  });
+  const submit = menu.getByRole('button', { name: 'Submit Problem Report' });
+  await submit.click();
+  await expect(menu.getByRole('alert')).toContainText(/Failed to fetch|Could not submit/i);
+  await expect(menu.getByLabel('Problem title')).toHaveValue(createdReportTitle);
+  await expect(menu.getByLabel('Problem description')).toHaveValue(/direct messages do not load/);
+  await expect(menu.getByText('bug.png')).toBeVisible();
+  await expect(menu.getByText('Report submitted')).toHaveCount(0);
+
+  // Retry after the backend is reachable again.
+  await submit.click();
+  await expect(menu.getByText('Report submitted')).toBeVisible({ timeout: 15_000 });
+  createdReportId = (await menu.locator('.font-mono').innerText()).trim();
+  expect(createdReportId).toMatch(/^PR-\d{8}-[A-F0-9]{6}$/);
+  await alice.unroute('**/api/problem-reports');
+
+  await menu.getByRole('button', { name: 'View My Problem Reports' }).click();
+  await expect(menu.getByText(createdReportId)).toBeVisible({ timeout: 15_000 });
+  const reportButton = menu.locator('button').filter({ hasText: createdReportTitle }).first();
+  await expect(reportButton).toContainText('Pending');
+  await reportButton.click();
+  await expect(menu.getByRole('heading', { name: createdReportTitle })).toBeVisible();
+  await expect(menu.getByText(/After I refresh the page, my direct messages do not load at all\./)).toBeVisible();
+  await expect(menu.getByText('No public response yet.')).toBeVisible();
+  await expect(menu.getByRole('img', { name: 'bug.png' })).toBeVisible({ timeout: 15_000 });
+  await menu.getByRole('button', { name: 'Back to my reports' }).click();
+  await expect(menu.getByText(createdReportId)).toBeVisible();
+  await menu.getByRole('button', { name: 'Close menu' }).click();
+});
+
+test('a platform administrator investigates a report and the reporter sees only the public update', async ({ browser }) => {
+  const internalNote = `INTERNAL-${Date.now()}`;
+  const publicReply = `PUBLIC-${Date.now()}`;
+  const adminUser = {
+    username: OWNER_USERNAME,
+    email: `${OWNER_USERNAME}@qa.test`,
+    password: 'Passw0rd!2345',
+    displayName: 'Owner',
+  };
+  const adminSession = await signIn(browser, adminUser);
+  const admin = adminSession.page;
+  try {
+    const menu = await openSidebar(admin);
+    await expect(menu.getByRole('button', { name: 'Problem Reports Management' })).toBeVisible();
+    await menu.getByRole('button', { name: 'Problem Reports Management' }).click();
+    await menu.getByLabel('Search reports').fill(createdReportId);
+    const card = menu.locator('button').filter({ hasText: createdReportId }).first();
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await card.click();
+    await expect(menu.getByText(/After I refresh the page, my direct messages do not load at all\./)).toBeVisible();
+    await menu.getByLabel('Status', { exact: true }).selectOption('under_review');
+    await menu.getByLabel('Assigned platform administrator (username)').fill(adminUser.username);
+    await menu.getByLabel('Add internal investigation note').fill(internalNote);
+    await menu.getByLabel('Add public response to reporter').fill(publicReply);
+    await menu.getByRole('button', { name: 'Save changes' }).click();
+    await expect(menu.getByRole('status')).toContainText('Report updated.');
+    await expect(menu.getByText(internalNote).first()).toBeVisible();
+    await expect(menu.getByText(/status changed/i).first()).toBeVisible();
+  } finally {
+    await adminSession.context.close();
+  }
+
+  await alice.reload();
+  await expect(messageInput(alice)).toBeEnabled({ timeout: 30_000 });
+  const menu = await openSidebar(alice);
+  await menu.getByRole('button', { name: 'My Problem Reports' }).click();
+  const reportButton = menu.locator('button').filter({ hasText: createdReportTitle }).first();
+  await expect(reportButton).toContainText('Under Review', { timeout: 15_000 });
+  await reportButton.click();
+  await expect(menu.getByText(publicReply)).toBeVisible({ timeout: 15_000 });
+  await expect(menu.getByText('INTERNAL-')).toHaveCount(0);
+  await menu.getByRole('button', { name: 'Close menu' }).click();
+});
+
+test('problem report admin APIs reject normal users and report ownership is enforced', async ({ request: apiRequest }) => {
+  const unauthAdmin = await apiRequest.get(`${API_URL}/api/problem-reports/admin`);
+  expect(unauthAdmin.status()).toBe(401);
+  const aliceAdmin = await aliceContext.request.get(`${API_URL}/api/problem-reports/admin`);
+  expect(aliceAdmin.status()).toBe(403);
+  const alicePatch = await aliceContext.request.patch(`${API_URL}/api/problem-reports/admin/${createdReportId}`, {
+    data: { status: 'resolved' },
+  });
+  expect(alicePatch.status()).toBe(403);
+
+  const bobTitle = `Bob API report ${Date.now()}`;
+  const bobCreate = await bobContext.request.post(`${API_URL}/api/problem-reports`, {
+    data: { category: 'bug_technical', title: bobTitle, description: 'Bob creates this report through the API.' },
+  });
+  expect(bobCreate.status()).toBe(201);
+  const bobBody = await bobCreate.json();
+  const bobId = bobBody.report.id;
+  const aliceRead = await aliceContext.request.get(`${API_URL}/api/problem-reports/mine/${bobId}`);
+  expect([403, 404]).toContain(aliceRead.status());
+  const bobRead = await bobContext.request.get(`${API_URL}/api/problem-reports/mine/${bobId}`);
+  expect(bobRead.status()).toBe(200);
+
+  await alice.reload();
+  await expect(messageInput(alice)).toBeEnabled({ timeout: 30_000 });
+  const menu = await openSidebar(alice);
+  await expect(menu.getByRole('button', { name: 'Problem Reports Management' })).toHaveCount(0);
+  await expect(menu.getByRole('button', { name: 'My Problem Reports' })).toBeVisible();
+  await menu.getByRole('button', { name: 'Close menu' }).click();
+});
+
+test('mobile sidebar help and problem reporting fit the viewport without horizontal overflow', async () => {
+  await alice.setViewportSize({ width: 390, height: 844 });
+  await alice.reload();
+  await expect(messageInput(alice)).toBeEnabled({ timeout: 30_000 });
+  const menu = await openSidebar(alice);
+  await alice.keyboard.press('Escape');
+  await alice.getByRole('button', { name: 'Open menu' }).click();
+  await expect(menu).toBeVisible();
+
+  const expectNoOverflow = async () => {
+    const overflow = await alice.evaluate(() => ({
+      doc: document.documentElement.scrollWidth - window.innerWidth,
+      menu: (() => {
+        const drawer = document.querySelector('div[role="dialog"][aria-label="Main menu"] > div:nth-child(2)') as HTMLElement | null;
+        return drawer ? drawer.scrollWidth - drawer.clientWidth : 0;
+      })(),
+    }));
+    expect(overflow.doc).toBeLessThanOrEqual(1);
+    expect(overflow.menu).toBeLessThanOrEqual(1);
+  };
+
+  await expectNoOverflow();
+  for (const label of ['Help / FAQ', 'Report a Problem', 'Terms & Privacy Policy', 'About']) {
+    await menu.getByRole('button', { name: label, exact: true }).click();
+    await expectNoOverflow();
+    const back = menu.getByRole('button', { name: 'Go back' });
+    await back.scrollIntoViewIfNeeded();
+    await back.click();
+    await expectNoOverflow();
+  }
+
+  const mobileTitle = `Mobile report ${Date.now()}`;
+  await menu.getByRole('button', { name: 'Report a Problem' }).click();
+  await menu.getByLabel('Problem category').selectOption('ui_design');
+  await menu.getByLabel('Problem title').fill(mobileTitle);
+  await menu.getByLabel('Problem description').fill('Buttons overlap on a narrow mobile screen.');
+  await menu.getByRole('button', { name: 'Submit Problem Report' }).click();
+  await expect(menu.getByText('Report submitted')).toBeVisible({ timeout: 15_000 });
+  await menu.getByRole('button', { name: 'View My Problem Reports' }).click();
+  const card = menu.locator('button').filter({ hasText: mobileTitle }).first();
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await card.click();
+  await expect(menu.getByRole('heading', { name: mobileTitle })).toBeVisible();
+  await expectNoOverflow();
+  await menu.getByRole('button', { name: 'Back to my reports' }).click();
+  await expect(menu.getByText(mobileTitle)).toBeVisible();
+  await menu.getByRole('button', { name: 'Go back' }).click();
+  await expect(menu.getByRole('button', { name: 'Help / FAQ' })).toBeVisible();
+  await menu.getByRole('button', { name: 'Close menu' }).click();
+  await alice.setViewportSize({ width: 1280, height: 800 });
 });

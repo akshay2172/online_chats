@@ -8,6 +8,9 @@ export type ProfileReportReason =
   | 'impersonation'
   | 'offensive_content'
   | 'harassment'
+  | 'hate_speech'
+  | 'threats'
+  | 'sexual_content'
   | 'scam'
   | 'spam'
   | 'inappropriate_profile'
@@ -48,6 +51,9 @@ export class ProfileReport {
       'impersonation',
       'offensive_content',
       'harassment',
+      'hate_speech',
+      'threats',
+      'sexual_content',
       'scam',
       'spam',
       'inappropriate_profile',
@@ -55,6 +61,36 @@ export class ProfileReport {
     ],
   })
   reason: ProfileReportReason;
+
+  // A complaint can be about a profile or a single chat message. Both use the
+  // same moderation queue and the same "My Complaints" history.
+  @Prop({ type: String, enum: ['profile', 'message'], default: 'profile', index: true })
+  reportKind: 'profile' | 'message';
+
+  @Prop({ type: String, maxlength: 128 })
+  messageId?: string;
+
+  @Prop({ type: String, enum: ['room', 'dm'] })
+  conversationType?: 'room' | 'dm';
+
+  @Prop({ type: String, maxlength: 128 })
+  conversationId?: string;
+
+  @Prop({ type: String, maxlength: 50 })
+  roomName?: string;
+
+  @Prop({ type: String, maxlength: 500 })
+  messagePreview?: string;
+
+  @Prop({ type: String, maxlength: 30 })
+  messageType?: string;
+
+  @Prop({ type: Date })
+  messageCreatedAt?: Date;
+
+  // One open message complaint per reporter and message.
+  @Prop({ type: String, unique: true, sparse: true })
+  openReporterMessageKey?: string;
 
   @Prop({ type: String, maxlength: 2000 })
   details?: string;

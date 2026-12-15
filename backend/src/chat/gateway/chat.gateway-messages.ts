@@ -524,6 +524,21 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       }
 
       const skip = data.skip || 0;
+      if (data.scope === 'all') {
+        const isGuest = client.data.user?.type === 'guest' || username.startsWith('Guest_');
+        if (isGuest) {
+          client.emit('error', { message: 'Log in to search across your conversations.' });
+          return;
+        }
+        const results = await this.chatService.searchAllUserMessages(username, query, 50, data.filters, skip);
+        client.emit('searchResults', {
+          results,
+          hasMore: results.length === 50,
+          append: skip > 0,
+          scope: 'all',
+        });
+        return;
+      }
       const results = await this.chatService.searchMessages(access.name, query, 50, data.filters, skip);
       client.emit('searchResults', {
         results,
@@ -659,6 +674,45 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
     }
   }
 
+
+  @SubscribeMessage('getMessageContext')
+  async handleGetMessageContext(
+    @MessageBody() data: Dto.RoomMessageDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+      const access = await this.authorizeRoomAccess(client, data.room);
+      if (!access) {
+        client.emit('error', { message: 'You are not authorized to view this message.' });
+        return;
+      }
+      const context = await this.chatService.getMessageContext(access.name, data.messageId);
+      if (context.status !== 'ok') {
+        client.emit('messageUnavailable', {
+          room: access.name,
+          messageId: data.messageId,
+          reason: context.status,
+          message: context.status === 'deleted'
+            ? 'This message was deleted.'
+            : 'This message is not available.',
+        });
+        return;
+      }
+      client.emit('messageContext', {
+        room: access.name,
+        targetMessageId: context.targetMessageId,
+        messages: context.messages,
+      });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'getMessageContext', user: client.data.user?.username });
+      client.emit('error', { message: 'Could not load this message.' });
+    }
+  }
 
   @SubscribeMessage('reportMessage')
   async handleReportMessage(

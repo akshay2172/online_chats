@@ -29,6 +29,7 @@ import LinkPreview from './LinkPreview';
 import MessageText from './MessageText';
 import ReplyPreview from './ReplyPreview';
 import ForwardDialog, { ForwardDestination } from './ForwardDialog';
+import ReportMessageDialog, { ReportConversation } from './ReportMessageDialog';
 import { resolveMediaUrl } from '../utils/media-url';
 
 export interface Message {
@@ -103,6 +104,8 @@ interface Props {
   forwardRooms?: Array<{ name: string; displayName?: string }>;
   forwardConversations?: Array<{ id: string; label: string }>;
   onForwardMessage?: (messageId: string, destinations: ForwardDestination[], caption?: string) => void;
+  reportConversation?: ReportConversation;
+  onReportSubmitted?: (result: { duplicate: boolean; reportId?: string; message?: string }) => void;
 }
 
 const ChatWindow: React.FC<Props> = ({
@@ -136,6 +139,8 @@ const ChatWindow: React.FC<Props> = ({
   forwardRooms = [],
   forwardConversations = [],
   onForwardMessage,
+  reportConversation,
+  onReportSubmitted,
 }) => {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<HTMLDivElement | null>(null);
@@ -147,6 +152,7 @@ const ChatWindow: React.FC<Props> = ({
   const [menuCoords, setMenuCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const [menuMaxHeight, setMenuMaxHeight] = useState(400);
   const [forwardingMessage, setForwardingMessage] = useState<Message | null>(null);
+  const [reportingMessage, setReportingMessage] = useState<Message | null>(null);
   const [editingMessage, setEditingMessage] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [showPinned, setShowPinned] = useState(false);
@@ -924,16 +930,18 @@ const ChatWindow: React.FC<Props> = ({
                               )}
 
                               {/* Report */}
-                              <button
-                                onClick={() => {
-                                  onReportMessage?.(msgId);
-                                  setActiveMenu(null);
-                                }}
-                                className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-orange-600 hover:bg-orange-50 dark:hover:bg-orange-900/20"
-                              >
-                                <Flag className="w-4 h-4" />
-                                {t('Report')}
-                              </button>
+                              {!isMe && (
+                                <button
+                                  onClick={() => {
+                                    setReportingMessage(msg);
+                                    setActiveMenu(null);
+                                  }}
+                                  className="w-full px-4 py-2 text-sm flex items-center gap-2 theme-menu-item text-orange-600 hover:bg-orange-50 dark:hover:bg-orange-900/20"
+                                >
+                                  <Flag className="w-4 h-4" />
+                                  {t('Report')}
+                                </button>
+                              )}
 
                               {/* Delete */}
                               {(isMe || canModerate(msg.sender)) && (
@@ -1045,6 +1053,23 @@ const ChatWindow: React.FC<Props> = ({
         )}
         <div ref={messagesEndRef} />
       </div>
+
+      {reportingMessage && reportConversation && (
+        <ReportMessageDialog
+          message={{
+            _id: getMessageId(reportingMessage),
+            sender: reportingMessage.sender,
+            message: reportingMessage.message,
+            messageType: reportingMessage.messageType,
+            fileData: reportingMessage.fileData,
+          }}
+          senderDisplayName={getUserDisplayName(reportingMessage.sender)}
+          senderAvatar={getUserAvatar(reportingMessage.sender) || reportingMessage.avatar}
+          conversation={reportConversation}
+          onClose={() => setReportingMessage(null)}
+          onSubmitted={onReportSubmitted}
+        />
+      )}
 
       {forwardingMessage && onForwardMessage && (
         <ForwardDialog

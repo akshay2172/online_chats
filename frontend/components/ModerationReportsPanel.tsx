@@ -31,6 +31,13 @@ interface ReportRecord {
     createdAt?: string;
     additionalEvidence?: Array<{ reason: string; details?: string; submittedAt?: string }>;
     duplicateSubmissions?: number;
+    reportKind?: 'profile' | 'message';
+    messageId?: string;
+    conversationType?: 'room' | 'dm';
+    conversationId?: string;
+    roomName?: string;
+    messagePreview?: string;
+    messageType?: string;
 }
 
 interface ReportDetail {
@@ -59,9 +66,12 @@ const USER_PAGE_SIZE = 25;
 const REASONS: Record<string, string> = {
     impersonation: 'Fake account or impersonation',
     offensive_content: 'Offensive profile content',
-    harassment: 'Harassment',
-    scam: 'Scam or fraud',
-    spam: 'Spam',
+    harassment: 'Harassment or bullying',
+    hate_speech: 'Hate speech',
+    threats: 'Threats or violence',
+    sexual_content: 'Sexual or inappropriate content',
+    scam: 'Scam or malicious links',
+    spam: 'Spam or unwanted content',
     inappropriate_profile: 'Inappropriate profile',
     other: 'Other',
 };
@@ -508,6 +518,14 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
                                 </div>
                                 <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{t(REASONS[selected.report.reason] || selected.report.reason)}</p>
                                 <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('Reported by')} @{selected.report.reporterUsername}</p>
+                                {selected.report.reportKind === 'message' && (
+                                    <div className="rounded-md border p-2" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}>
+                                        <p className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                                            {selected.report.conversationType === 'room' ? `${t('Room')}: ${selected.report.roomName || selected.report.conversationId}` : t('Direct message')}
+                                        </p>
+                                        <p className="mt-1 whitespace-pre-wrap break-words text-sm" style={{ color: 'var(--text-primary)' }}>{selected.report.messagePreview || t('Message unavailable')}</p>
+                                    </div>
+                                )}
                                 {selected.report.details && <p className="whitespace-pre-wrap break-words text-sm" style={{ color: 'var(--text-primary)' }}>{selected.report.details}</p>}
                                 {!!selected.report.additionalEvidence?.length && (
                                     <div className="mt-3 space-y-2 border-t pt-2" style={{ borderColor: 'var(--border-color)' }}>

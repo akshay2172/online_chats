@@ -75,8 +75,16 @@ export class ChatService implements OnModuleInit {
   }
 
   async consumeProfileReportSubmission(reporterUsername: string, limit = 5): Promise<boolean> {
+    return this.consumeReportSubmission('profile-report', reporterUsername, limit);
+  }
+
+  async consumeMessageReportSubmission(reporterUsername: string, limit = 10): Promise<boolean> {
+    return this.consumeReportSubmission('message-report', reporterUsername, limit);
+  }
+
+  private async consumeReportSubmission(bucket: string, reporterUsername: string, limit: number): Promise<boolean> {
     const hourBucket = Math.floor(Date.now() / (60 * 60 * 1000));
-    const key = `profile-report:limit:${reporterUsername}:${hourBucket}`;
+    const key = `${bucket}:limit:${reporterUsername}:${hourBucket}`;
     const count = await this.redis.eval(
       'local count = redis.call("INCR", KEYS[1]); if count == 1 then redis.call("EXPIRE", KEYS[1], ARGV[1]); end; return count',
       { keys: [key], arguments: ['3601'] },
@@ -693,6 +701,246 @@ export class ChatService implements OnModuleInit {
       .limit(limit)
       .skip(skip)
       .exec();
+  }
+
+  // DM message search within one conversation (only after the caller has
+  // verified DM access). Same filters as room search.
+  async searchDMMessages(
+    conversationId: string,
+    query: string,
+    limit: number = 50,
+    filters?: {
+      from?: string;
+      has?: string;
+      before?: string;
+      after?: string;
+      mentions?: string;
+    },
+    skip: number = 0,
+  ): Promise<DMMessageDocument[]> {
+    const effectiveFilters = { ...(filters || {}) };
+    let modifiedQuery = query || '';
+    if (modifiedQuery.toLowerCase().includes('has:link')) {
+      effectiveFilters.has = 'link';
+      modifiedQuery = modifiedQuery.replace(/has:link/gi, '').trim();
+    }
+    const conditions: any[] = [{ conversationId }, { isDeleted: false }];
+    if (modifiedQuery) {
+      const escapedQuery = modifiedQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      conditions.push({
+        $or: [
+          { message: { $regex: escapedQuery, $options: 'i' } },
+          { sender: { $regex: escapedQuery, $options: 'i' } },
+        ],
+      });
+    }
+    if (effectiveFilters.from) {
+      const escapedFrom = effectiveFilters.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      conditions.push({ sender: { $regex: `^${escapedFrom}$`, $options: 'i' } });
+    }
+    if (effectiveFilters.has) {
+      switch (effectiveFilters.has) {
+        case 'image': conditions.push({ messageType: 'image' }); break;
+        case 'file': conditions.push({ messageType: 'file' }); break;
+        case 'gif': conditions.push({ messageType: 'gif' }); break;
+        case 'voice': conditions.push({ messageType: { $in: ['voice', 'audio'] } }); break;
+        case 'link': conditions.push({ message: { $regex: 'https?://', $options: 'i' } }); break;
+      }
+    }
+    if (effectiveFilters.before) conditions.push({ createdAt: { $lt: new Date(effectiveFilters.before) } });
+    if (effectiveFilters.after) conditions.push({ createdAt: { $gt: new Date(effectiveFilters.after) } });
+    if (effectiveFilters.mentions) {
+      const escapedMention = effectiveFilters.mentions.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      conditions.push({ 'replyToMessage.sender': { $regex: `^${escapedMention}$`, $options: 'i' } });
+    }
+    return await this.dmMessageModel
+      .find({ $and: conditions })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .skip(skip)
+      .exec();
+  }
+
+  // Search across every room and DM conversation the authenticated user can
+  // access. Results carry their conversation context so the client can switch
+  // to the right conversation before jumping to the message.
+  async searchAllUserMessages(
+    username: string,
+    query: string,
+    limit: number = 50,
+    filters?: {
+      from?: string;
+      has?: string;
+      before?: string;
+      after?: string;
+      mentions?: string;
+    },
+    skip: number = 0,
+  ): Promise<any[]> {
+    const [rooms, conversations, activeBans] = await Promise.all([
+      this.roomModel
+        .find({ isActive: true, $or: [{ type: 'public' }, { type: { $exists: false } }, { members: username }] })
+        .select('name displayName')
+        .lean(),
+      this.dmConversationModel.find({ participants: username }).select('_id participants').lean(),
+      this.roomBanModel
+        .find({
+          username,
+          isActive: true,
+          $or: [{ banType: 'permanent' }, { banType: 'temporary', expiresAt: { $gt: new Date() } }],
+        })
+        .select('roomName')
+        .lean(),
+    ]);
+    const bannedRoomNames = new Set(activeBans.map(ban => ban.roomName));
+    const allowedRooms = rooms.filter(room => !bannedRoomNames.has(room.name));
+    const roomByName = new Map(allowedRooms.map(room => [room.name, room]));
+    const roomNames = allowedRooms.map(room => room.name);
+    const conversationIds = conversations.map(conv => String(conv._id));
+    const fetchLimit = skip + limit;
+    const effectiveFilters = { ...(filters || {}) };
+    let modifiedQuery = query || '';
+    if (modifiedQuery.toLowerCase().includes('has:link')) {
+      effectiveFilters.has = 'link';
+      modifiedQuery = modifiedQuery.replace(/has:link/gi, '').trim();
+    }
+
+    const buildConditions = (base: any[], includeMentionsField: boolean) => {
+      const conditions: any[] = [...base];
+      if (modifiedQuery) {
+        const escapedQuery = modifiedQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        conditions.push({
+          $or: [
+            { message: { $regex: escapedQuery, $options: 'i' } },
+            { sender: { $regex: escapedQuery, $options: 'i' } },
+          ],
+        });
+      }
+      if (effectiveFilters.from) {
+        const escapedFrom = effectiveFilters.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        conditions.push({ sender: { $regex: `^${escapedFrom}$`, $options: 'i' } });
+      }
+      if (effectiveFilters.has) {
+        switch (effectiveFilters.has) {
+          case 'image': conditions.push({ messageType: 'image' }); break;
+          case 'file': conditions.push({ messageType: 'file' }); break;
+          case 'gif': conditions.push({ messageType: 'gif' }); break;
+          case 'voice': conditions.push({ messageType: { $in: ['voice', 'audio'] } }); break;
+          case 'link': conditions.push({ message: { $regex: 'https?://', $options: 'i' } }); break;
+        }
+      }
+      if (effectiveFilters.before) conditions.push({ createdAt: { $lt: new Date(effectiveFilters.before) } });
+      if (effectiveFilters.after) conditions.push({ createdAt: { $gt: new Date(effectiveFilters.after) } });
+      if (effectiveFilters.mentions) {
+        const escapedMention = effectiveFilters.mentions.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const mentionConditions: any[] = [
+          { 'replyToMessage.sender': { $regex: `^${escapedMention}$`, $options: 'i' } },
+        ];
+        if (includeMentionsField) {
+          mentionConditions.push({ mentions: { $regex: `^${escapedMention}$`, $options: 'i' } });
+        }
+        conditions.push({ $or: mentionConditions });
+      }
+      return { $and: conditions };
+    };
+
+    const [roomMessages, dmMessages] = await Promise.all([
+      roomNames.length
+        ? this.messageModel
+            .find(buildConditions([{ room: { $in: roomNames } }, { isDeleted: false }], true))
+            .sort({ createdAt: -1 })
+            .limit(fetchLimit)
+            .exec()
+        : Promise.resolve([]),
+      conversationIds.length
+        ? this.dmMessageModel
+            .find(buildConditions([{ conversationId: { $in: conversationIds } }, { isDeleted: false }], false))
+            .sort({ createdAt: -1 })
+            .limit(fetchLimit)
+            .exec()
+        : Promise.resolve([]),
+    ]);
+
+    const mapped: any[] = [
+      ...roomMessages.map((msg: any) => {
+        const room = roomByName.get(msg.room);
+        return {
+          ...msg.toObject(),
+          conversationType: 'room',
+          conversationId: msg.room,
+          room: msg.room,
+          contextLabel: room?.displayName || msg.room,
+        };
+      }),
+      ...dmMessages.map((msg: any) => ({
+        ...msg.toObject(),
+        conversationType: 'dm',
+        conversationId: msg.conversationId,
+        contextLabel: 'Direct message',
+      })),
+    ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    const page = mapped.slice(skip, skip + limit);
+    const senderNames = [...new Set(page.map(item => item.sender).filter(Boolean))];
+    const users = senderNames.length
+      ? await this.userModel.find({ username: { $in: senderNames } }).select('username displayName avatar').lean()
+      : [];
+    const userByUsername = new Map(users.map(user => [user.username, user]));
+    return page.map(item => ({
+      ...item,
+      senderDisplayName: userByUsername.get(item.sender)?.displayName || item.sender,
+      senderAvatar: userByUsername.get(item.sender)?.avatar,
+    }));
+  }
+
+  // Fetch one message plus a window around it. Used when a search result or a
+  // deep link points to a message older than the loaded chat history.
+  async getMessageContext(room: string, messageId: string, limit: number = 25): Promise<{ status: 'ok' | 'not_found' | 'deleted' | 'wrong_room'; messages?: any[]; targetMessageId?: string }> {
+    if (!/^[a-f0-9]{24}$/i.test(messageId)) return { status: 'not_found' };
+    const target = await this.messageModel.findById(messageId).exec();
+    if (!target) return { status: 'not_found' };
+    if (target.room !== room) return { status: 'wrong_room' };
+    if (target.isDeleted) return { status: 'deleted' };
+    const [before, fromTarget] = await Promise.all([
+      this.messageModel
+        .find({ room, isDeleted: false, createdAt: { $lt: target.createdAt } })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .exec(),
+      this.messageModel
+        .find({ room, isDeleted: false, createdAt: { $gte: target.createdAt } })
+        .sort({ createdAt: 1 })
+        .limit(limit)
+        .exec(),
+    ]);
+    const messages = [...before.reverse(), ...fromTarget]
+      .filter((msg, index, arr) => arr.findIndex(other => String(other._id) === String(msg._id)) === index)
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+    return { status: 'ok', messages, targetMessageId: String(target._id) };
+  }
+
+  async getDMMessageContext(conversationId: string, messageId: string, limit: number = 25): Promise<{ status: 'ok' | 'not_found' | 'deleted' | 'wrong_room'; messages?: any[]; targetMessageId?: string }> {
+    if (!/^[a-f0-9]{24}$/i.test(messageId)) return { status: 'not_found' };
+    const target = await this.dmMessageModel.findById(messageId).exec();
+    if (!target) return { status: 'not_found' };
+    if (String(target.conversationId) !== conversationId) return { status: 'wrong_room' };
+    if (target.isDeleted) return { status: 'deleted' };
+    const [before, fromTarget] = await Promise.all([
+      this.dmMessageModel
+        .find({ conversationId, isDeleted: false, createdAt: { $lt: target.createdAt } })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .exec(),
+      this.dmMessageModel
+        .find({ conversationId, isDeleted: false, createdAt: { $gte: target.createdAt } })
+        .sort({ createdAt: 1 })
+        .limit(limit)
+        .exec(),
+    ]);
+    const messages = [...before.reverse(), ...fromTarget]
+      .filter((msg, index, arr) => arr.findIndex(other => String(other._id) === String(msg._id)) === index)
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+    return { status: 'ok', messages, targetMessageId: String(target._id) };
   }
 
   // Pin/Unpin Messages

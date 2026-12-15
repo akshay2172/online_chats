@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 const crypto = require('node:crypto');
 const { createClient } = require('redis');
-const { MONGO, HttpClient, LiveSocket, signup, login, uniqueName } = require('./helpers');
+const { BASE, MONGO, HttpClient, LiveSocket, signup, login, uniqueName } = require('./helpers');
 
 const OWNER = process.env.OWNER_ID || 'chatroom345';
 const PASSWORD = 'Passw0rd!2345';
@@ -103,6 +103,10 @@ function codeFromMail(raw) {
   return span ? span[1] : null;
 }
 
+async function resetMessageRateLimit(...keys) {
+  await redis.del(keys.map((key) => `ratelimit:${users[key] || key}`));
+}
+
 async function reportIdFor(reporter, reported) {
   const doc = await db.collection('profilereports')
     .findOne({ reporterUsername: reporter, reportedUsername: reported }, { sort: { createdAt: -1 } });
@@ -134,6 +138,10 @@ before(async () => {
   // Clear per-run throttles that would otherwise fail the next run.
   const reportKeys = await redis.keys('profile-report:limit:*');
   if (reportKeys.length) await redis.del(reportKeys);
+  const messageReportKeys = await redis.keys('message-report:limit:*');
+  if (messageReportKeys.length) await redis.del(messageReportKeys);
+  const problemReportKeys = await redis.keys('problem-report:limit:*');
+  if (problemReportKeys.length) await redis.del(problemReportKeys);
   for (const username of fixtureUsernames) {
     await redis.del(`ratelimit:${username}`);
   }
@@ -149,6 +157,11 @@ before(async () => {
       { reporterUsername: { $in: fixtureUsernames } },
       { reportedUsername: { $in: fixtureUsernames } },
     ],
+  });
+  await db.collection('problemreports').deleteMany({ reporterUsername: { $in: fixtureUsernames } });
+  await db.collection('notifications').deleteMany({
+    recipientUsername: { $in: fixtureUsernames },
+    type: 'problem_report_update',
   });
 
   for (const key of ['alice', 'bob', 'carol', 'dave', 'erin', 'frank', 'tina']) {
@@ -1496,4 +1509,577 @@ test('MEDIA: a DM reply cannot quote a message from another conversation', async
   await pause(700);
   const stored = await db.collection('dmmessages').findOne({ conversationId: second.conversation._id, message: 'cross reply' });
   assert.equal(stored, null, 'a reply must reference a message in the same conversation');
+});
+
+// ------------------------------------------------------------------ PHASE 4: message reporting, search context
+
+test('REPORT: a room message report is stored and appears in the reporter complaints', async () => {
+  await resetMessageRateLimit('alice', 'bob', 'carol');
+  await socketFor('bob').join(rooms.pub);
+  socketFor('bob').clear();
+  const text = `report target ${Date.now()}`;
+  socketFor('bob').emit('sendMessage', { room: rooms.pub, message: text });
+  const message = await socketFor('bob').waitFor('receiveMessage', { predicate: (m) => m && m.message === text });
+
+  const res = await clients.alice.post('/api/reports/message', {
+    messageId: message._id,
+    reason: 'harassment',
+    details: 'reported from live test',
+  });
+  assert.equal(okStatus(res.status), true, JSON.stringify(res.data));
+  assert.equal(res.data.duplicate, false);
+
+  const stored = await db.collection('profilereports').findOne({ _id: new mongoose.Types.ObjectId(res.data.reportId) });
+  assert.ok(stored, 'the complaint must be persisted');
+  assert.equal(stored.reportKind, 'message');
+  assert.equal(stored.reporterUsername, users.alice, 'reporter must come from the session');
+  assert.equal(stored.reportedUsername, users.bob);
+  assert.equal(stored.messageId, message._id);
+  assert.equal(stored.conversationType, 'room');
+  assert.equal(stored.conversationId, rooms.pub);
+  assert.equal(stored.messagePreview, text);
+  assert.equal(stored.reason, 'harassment');
+  assert.equal(stored.details, 'reported from live test');
+  assert.ok(stored.createdAt, 'timestamp must be stored');
+
+  const mine = await clients.alice.get('/api/reports/mine');
+  assert.equal(mine.status, 200);
+  const complaint = mine.data.reports.find((r) => r._id === res.data.reportId);
+  assert.ok(complaint, 'the complaint must be in My Complaints');
+  assert.equal(complaint.messagePreview, text);
+  assert.equal(complaint.conversationType, 'room');
+  assert.equal(complaint.roomName, rooms.pub);
+
+  const detail = await clients.alice.get(`/api/reports/mine/${res.data.reportId}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.messageId, message._id);
+
+  const notOwner = await clients.bob.get(`/api/reports/mine/${res.data.reportId}`);
+  assert.equal(notOwner.status, 404, 'another user must not read this complaint');
+
+  const moderationList = await clients.alice.get('/api/reports');
+  assert.equal(moderationList.status, 403, 'a normal user must not access moderation reports');
+
+  const duplicate = await clients.alice.post('/api/reports/message', {
+    messageId: message._id,
+    reason: 'spam',
+  });
+  assert.equal(okStatus(duplicate.status), true);
+  assert.equal(duplicate.data.duplicate, true, 'a duplicate open report must be reported as duplicate');
+  assert.equal(duplicate.data.reportId, res.data.reportId);
+
+  const invalid = await clients.alice.post('/api/reports/message', {
+    messageId: 'not-a-message-id',
+    reason: 'harassment',
+  });
+  assert.equal(invalid.status, 400);
+  const otherWithoutDetails = await clients.carol.post('/api/reports/message', {
+    messageId: message._id,
+    reason: 'other',
+  });
+  assert.equal(otherWithoutDetails.status, 400, 'Other requires an explanation');
+
+  // A moderator decision is reflected in the reporter's complaint status.
+  const resolved = await clients.owner.patch(`/api/reports/${res.data.reportId}/resolve`, {
+    action: 'dismiss',
+    note: 'checked by live test',
+  });
+  assert.equal(okStatus(resolved.status), true, JSON.stringify(resolved.data));
+  const rejected = await clients.alice.get('/api/reports/mine?status=rejected');
+  assert.equal(rejected.status, 200);
+  assert.ok(
+    rejected.data.reports.some((r) => r._id === res.data.reportId && r.status === 'dismissed'),
+    'the updated status must show in My Complaints',
+  );
+});
+
+test('REPORT: a DM message report is stored with DM context and only participants can report it', async () => {
+  await resetMessageRateLimit('alice', 'bob');
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.bob });
+  const started = await socketFor('alice').expect('dmConversationStarted');
+  const conversationId = started.conversation._id;
+  socketFor('alice').clear();
+  const text = `report dm ${Date.now()}`;
+  socketFor('alice').emit('sendDMMessage', { conversationId, receiver: users.bob, message: text });
+  const message = await socketFor('alice').waitFor('receiveDMMessage', { predicate: (m) => m && m.message === text });
+
+  const outsider = await clients.carol.post('/api/reports/message', {
+    messageId: message._id,
+    reason: 'harassment',
+  });
+  assert.equal(outsider.status, 403, 'a non-participant must not report a private DM message');
+
+  const res = await clients.bob.post('/api/reports/message', {
+    messageId: message._id,
+    reason: 'spam',
+    details: 'dm complaint',
+  });
+  assert.equal(okStatus(res.status), true, JSON.stringify(res.data));
+  const stored = await db.collection('profilereports').findOne({ _id: new mongoose.Types.ObjectId(res.data.reportId) });
+  assert.equal(stored.conversationType, 'dm');
+  assert.equal(stored.conversationId, conversationId);
+  assert.equal(stored.messagePreview, text);
+
+  const detail = await clients.bob.get(`/api/reports/mine/${res.data.reportId}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.conversationType, 'dm');
+});
+
+test('SECURITY: reporting own, deleted, or private-room messages is rejected', async () => {
+  await resetMessageRateLimit('alice', 'bob', 'owner');
+  await socketFor('alice').join(rooms.pub);
+  socketFor('alice').clear();
+  const ownText = `own report ${Date.now()}`;
+  socketFor('alice').emit('sendMessage', { room: rooms.pub, message: ownText });
+  const ownMessage = await socketFor('alice').waitFor('receiveMessage', { predicate: (m) => m && m.message === ownText });
+  const ownReport = await clients.alice.post('/api/reports/message', {
+    messageId: ownMessage._id,
+    reason: 'spam',
+  });
+  assert.equal(ownReport.status, 400, 'a user must not report their own message');
+
+  socketFor('alice').clear();
+  const deletedText = `deleted report ${Date.now()}`;
+  socketFor('alice').emit('sendMessage', { room: rooms.pub, message: deletedText });
+  const deletedMessage = await socketFor('alice').waitFor('receiveMessage', { predicate: (m) => m && m.message === deletedText });
+  socketFor('alice').emit('deleteMessage', { room: rooms.pub, messageId: deletedMessage._id });
+  await socketFor('alice').waitFor('messageDeleted', { predicate: (p) => p && p.messageId === deletedMessage._id });
+  const deletedReport = await clients.bob.post('/api/reports/message', {
+    messageId: deletedMessage._id,
+    reason: 'spam',
+  });
+  assert.equal(deletedReport.status, 400, 'a deleted message cannot be reported');
+
+  socketFor('owner').clear();
+  const privText = `private report ${Date.now()}`;
+  socketFor('owner').emit('sendMessage', { room: rooms.priv, message: privText });
+  const privMessage = await socketFor('owner').waitFor('receiveMessage', { predicate: (m) => m && m.message === privText });
+  const privReport = await clients.bob.post('/api/reports/message', {
+    messageId: privMessage._id,
+    reason: 'harassment',
+  });
+  assert.equal(privReport.status, 403, 'a non-member must not report a private-room message');
+
+  const anonymous = new HttpClient();
+  const anonReport = await anonymous.post('/api/reports/message', {
+    messageId: privMessage._id,
+    reason: 'harassment',
+  });
+  assert.equal(anonReport.status, 401, 'an unauthenticated request must be rejected');
+});
+
+test('SEARCH: all-scope search returns conversations the user can access and hides private rooms', async () => {
+  await resetMessageRateLimit('alice', 'bob', 'owner');
+  await socketFor('alice').join(rooms.pub);
+  await socketFor('bob').join(rooms.pub);
+  await socketFor('owner').join(rooms.priv);
+  const token = `allscope${Date.now()}`;
+  socketFor('bob').clear();
+  socketFor('bob').emit('sendMessage', { room: rooms.pub, message: `public ${token}` });
+  await socketFor('bob').waitFor('receiveMessage', { predicate: (m) => m && m.message === `public ${token}` });
+  socketFor('owner').clear();
+  socketFor('owner').emit('sendMessage', { room: rooms.priv, message: `private ${token}` });
+  await socketFor('owner').waitFor('receiveMessage', { predicate: (m) => m && m.message === `private ${token}` });
+
+  socketFor('alice').clear();
+  socketFor('alice').emit('searchMessages', { room: rooms.pub, scope: 'all', query: token });
+  const aliceResults = await socketFor('alice').waitFor('searchResults', { predicate: (p) => p && Array.isArray(p.results) });
+  assert.ok(aliceResults.results.some((r) => r.message === `public ${token}` && r.room === rooms.pub && r.conversationType === 'room'));
+  assert.equal(aliceResults.results.some((r) => r.message === `private ${token}`), false, 'private room messages must not leak');
+
+  socketFor('owner').clear();
+  socketFor('owner').emit('searchMessages', { room: rooms.pub, scope: 'all', query: token });
+  const ownerResults = await socketFor('owner').waitFor('searchResults', { predicate: (p) => p && Array.isArray(p.results) });
+  assert.ok(ownerResults.results.some((r) => r.message === `private ${token}` && r.room === rooms.priv));
+});
+
+test('SEARCH: DM message search works for participants only', async () => {
+  await resetMessageRateLimit('alice');
+  socketFor('alice').clear();
+  socketFor('alice').emit('startDM', { targetUsername: users.bob });
+  const started = await socketFor('alice').expect('dmConversationStarted');
+  const conversationId = started.conversation._id;
+  const token = `dmsearch${Date.now()}`;
+  socketFor('alice').clear();
+  socketFor('alice').emit('sendDMMessage', { conversationId, receiver: users.bob, message: `dm ${token}` });
+  await socketFor('alice').waitFor('receiveDMMessage', { predicate: (m) => m && m.message === `dm ${token}` });
+
+  socketFor('alice').clear();
+  socketFor('alice').emit('searchDMMessages', { conversationId, query: token });
+  const results = await socketFor('alice').waitFor('searchResults', { predicate: (p) => p && Array.isArray(p.results) });
+  assert.equal(results.results.length > 0, true);
+  assert.equal(results.results[0].conversationType, 'dm');
+  assert.equal(results.results[0].conversationId, conversationId);
+
+  socketFor('carol').clear();
+  socketFor('carol').emit('searchDMMessages', { conversationId, query: token });
+  await pause(600);
+  const leaked = socketFor('carol').events.some((entry) => entry.event === 'searchResults' && entry.payload.results?.some((r) => r.message === `dm ${token}`));
+  assert.equal(leaked, false, 'a non-participant must not search private DM messages');
+});
+
+test('SEARCH: message context fetches a target message and refuses private or deleted messages', async () => {
+  await resetMessageRateLimit('alice', 'bob', 'carol', 'owner');
+  await socketFor('carol').join(rooms.pub);
+  socketFor('carol').clear();
+  const text = `context target ${Date.now()}`;
+  socketFor('carol').emit('sendMessage', { room: rooms.pub, message: text });
+  const message = await socketFor('carol').waitFor('receiveMessage', { predicate: (m) => m && m.message === text });
+
+  socketFor('bob').clear();
+  socketFor('bob').emit('getMessageContext', { room: rooms.pub, messageId: message._id });
+  const context = await socketFor('bob').waitFor('messageContext', { predicate: (p) => p && p.targetMessageId === message._id });
+  assert.ok(context.messages.some((m) => String(m._id) === String(message._id)), 'the context must include the target message');
+
+  socketFor('owner').clear();
+  const privText = `context private ${Date.now()}`;
+  socketFor('owner').emit('sendMessage', { room: rooms.priv, message: privText });
+  const privMessage = await socketFor('owner').waitFor('receiveMessage', { predicate: (m) => m && m.message === privText });
+  socketFor('bob').clear();
+  socketFor('bob').emit('getMessageContext', { room: rooms.priv, messageId: privMessage._id });
+  await pause(600);
+  const leakedContext = socketFor('bob').events.some((entry) => entry.event === 'messageContext' && entry.payload.room === rooms.priv);
+  assert.equal(leakedContext, false, 'a non-member must not fetch private-room messages');
+
+  socketFor('carol').clear();
+  const deletedText = `context deleted ${Date.now()}`;
+  socketFor('carol').emit('sendMessage', { room: rooms.pub, message: deletedText });
+  const deleted = await socketFor('carol').waitFor('receiveMessage', { predicate: (m) => m && m.message === deletedText });
+  socketFor('carol').emit('deleteMessage', { room: rooms.pub, messageId: deleted._id });
+  await socketFor('carol').waitFor('messageDeleted', { predicate: (p) => p && p.messageId === deleted._id });
+  socketFor('bob').clear();
+  socketFor('bob').emit('getMessageContext', { room: rooms.pub, messageId: deleted._id });
+  const unavailable = await socketFor('bob').waitFor('messageUnavailable', { predicate: (p) => p && p.messageId === deleted._id });
+  assert.equal(unavailable.reason, 'deleted');
+});
+
+// ------------------------------------------------------------ APPLICATION PROBLEM REPORTS
+
+const problemState = {};
+
+async function submitProblemReport(client, overrides = {}) {
+  return client.post('/api/problem-reports', {
+    category: 'bug_technical',
+    title: 'Test problem report title',
+    description: 'Something is broken in the application right now.',
+    ...overrides,
+  });
+}
+
+async function multipartProblemReport(client, fields, files = []) {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined) form.append(key, value);
+  }
+  for (const file of files) {
+    form.append('attachments', new Blob([file.buffer], { type: file.type }), file.name);
+  }
+  const res = await fetch(`${BASE}/api/problem-reports`, {
+    method: 'POST',
+    headers: { origin: 'http://localhost:3000', cookie: client.cookieHeader() },
+    body: form,
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+test('PROBLEM REPORTS: authentication, validation and persistence', async () => {
+  const anonymous = new HttpClient();
+  let res = await anonymous.post('/api/problem-reports', {
+    category: 'bug_technical',
+    title: 'Anonymous report',
+    description: 'This report has no session and must be rejected.',
+  });
+  assert.equal(res.status, 401, 'unauthenticated users must not submit reports');
+
+  res = await anonymous.get('/api/problem-reports/mine');
+  assert.equal(res.status, 401);
+
+  res = await submitProblemReport(clients.alice, { category: 'made_up' });
+  assert.equal(res.status, 400);
+  assert.match(String(res.data.message), /valid problem category/i);
+
+  res = await submitProblemReport(clients.alice, { title: '' });
+  assert.equal(res.status, 400);
+  assert.match(String(res.data.message), /Title is required/i);
+
+  res = await submitProblemReport(clients.alice, { description: '' });
+  assert.equal(res.status, 400);
+  assert.match(String(res.data.message), /Description is required/i);
+
+  const title = `Messages do not load ${Date.now()}`;
+  const created = await submitProblemReport(clients.alice, {
+    title,
+    description: 'After refresh the direct message list is empty.',
+    stepsToReproduce: '1. Open a DM\n2. Refresh the page',
+    expectedBehaviour: 'Messages appear',
+    actualBehaviour: 'History is empty',
+    diagnostics: JSON.stringify({
+      browser: 'Chrome',
+      browserVersion: '131.0.0.0',
+      os: 'Windows',
+      deviceType: 'desktop',
+      appVersion: '1.0.0',
+      currentPage: '/room/general',
+      accessToken: 'must-not-be-stored',
+      password: 'must-not-be-stored',
+    }),
+    // Mass-assignment attempts must be ignored.
+    status: 'resolved',
+    assignedTo: users.erin,
+    internalNotes: [{ note: 'should be ignored' }],
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.success, true);
+  const reportId = created.data.report.reportId;
+  const id = created.data.report.id;
+  problemState.reportId = reportId;
+  problemState.reportInternalId = id;
+  problemState.reportTitle = title;
+  assert.match(reportId, /^PR-\d{8}-[A-F0-9]{6}$/);
+  assert.equal(created.data.report.status, 'pending');
+  assert.equal(created.data.report.assignedTo, undefined);
+
+  const doc = await db.collection('problemreports').findOne({ reportId });
+  assert.ok(doc, 'the report must be persisted in MongoDB');
+  assert.equal(doc.reporterUsername, users.alice);
+  assert.equal(doc.status, 'pending');
+  assert.equal(doc.title, title);
+  assert.equal(doc.stepsToReproduce, '1. Open a DM\n2. Refresh the page');
+  assert.equal(doc.expectedBehaviour, 'Messages appear');
+  assert.equal(doc.actualBehaviour, 'History is empty');
+  assert.equal(doc.assignedTo, undefined);
+  assert.equal(doc.internalNotes.length, 0);
+  assert.equal(doc.diagnostics.browser, 'Chrome');
+  assert.equal(JSON.stringify(doc.diagnostics).includes('must-not-be-stored'), false);
+
+  const mine = await clients.alice.get('/api/problem-reports/mine');
+  assert.equal(mine.status, 200);
+  assert.ok(mine.data.reports.some((report) => report.reportId === reportId && report.title === title));
+
+  const detail = await clients.alice.get(`/api/problem-reports/mine/${id}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.reportId, reportId);
+  assert.equal(detail.data.description, 'After refresh the direct message list is empty.');
+  assert.equal(detail.data.status, 'pending');
+  assert.equal('internalNotes' in detail.data, false);
+  assert.equal('history' in detail.data, false);
+  assert.equal('assignedTo' in detail.data, false);
+});
+
+test('PROBLEM REPORTS: users can only read their own reports', async () => {
+  const bobCreated = await submitProblemReport(clients.bob, {
+    title: `Bob private report ${Date.now()}`,
+    description: 'Bob only details for ownership testing.',
+  });
+  assert.equal(bobCreated.status, 201, JSON.stringify(bobCreated.data));
+  const bobId = bobCreated.data.report.id;
+  const bobReportId = bobCreated.data.report.reportId;
+
+  let res = await clients.alice.get(`/api/problem-reports/mine/${bobId}`);
+  assert.ok([403, 404].includes(res.status), 'another user must not read a report by database id');
+  res = await clients.alice.get(`/api/problem-reports/mine/${bobReportId}`);
+  assert.ok([403, 404].includes(res.status), 'another user must not read a report by report ID');
+
+  res = await clients.bob.get(`/api/problem-reports/mine/${bobId}`);
+  assert.equal(res.status, 200);
+  assert.equal(res.data.reportId, bobReportId);
+
+  res = await clients.alice.get('/api/problem-reports/mine?page=0');
+  assert.equal(res.status, 200);
+  assert.equal(res.data.reports.some((report) => report.reportId === bobReportId), false);
+});
+
+test('PROBLEM REPORTS: only platform administrators can use management endpoints', async () => {
+  // alice/bob are normal users, carol is a room moderator, dave is a global moderator.
+  for (const key of ['alice', 'bob', 'carol', 'dave']) {
+    const list = await clients[key].get('/api/problem-reports/admin');
+    assert.equal(list.status, 403, `${key} must not list admin problem reports`);
+    const detail = await clients[key].get(`/api/problem-reports/admin/${problemState.reportId}`);
+    assert.equal(detail.status, 403, `${key} must not read admin problem report details`);
+    const patch = await clients[key].patch(`/api/problem-reports/admin/${problemState.reportId}`, { status: 'resolved' });
+    assert.equal(patch.status, 403, `${key} must not update problem reports`);
+  }
+  const adminList = await clients.erin.get('/api/problem-reports/admin');
+  assert.equal(adminList.status, 200);
+  assert.ok(Array.isArray(adminList.data.reports));
+  const ownerList = await clients.owner.get('/api/problem-reports/admin');
+  assert.equal(ownerList.status, 200);
+});
+
+test('PROBLEM REPORTS: platform admin updates status, assigns, notes and responds without leaking notes', async () => {
+  const found = await clients.erin.get(`/api/problem-reports/admin?q=${encodeURIComponent(problemState.reportId)}`);
+  assert.equal(found.status, 200);
+  assert.ok(found.data.reports.some((report) => report.reportId === problemState.reportId));
+
+  const detail = await clients.erin.get(`/api/problem-reports/admin/${problemState.reportId}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.reporter.username, users.alice);
+  assert.ok(Array.isArray(detail.data.history));
+
+  const secret = `INTERNAL-NOTE-${Date.now()}`;
+  const publicMessage = `PUBLIC-RESPONSE-${Date.now()}`;
+  const updated = await clients.erin.patch(`/api/problem-reports/admin/${problemState.reportId}`, {
+    status: 'under_review',
+    assignedTo: users.erin,
+    internalNote: secret,
+    publicResponse: publicMessage,
+  });
+  assert.equal(updated.status, 200, JSON.stringify(updated.data));
+  assert.equal(updated.data.status, 'under_review');
+  assert.equal(updated.data.assignedTo, users.erin);
+  assert.ok(updated.data.internalNotes.some((note) => note.note === secret));
+  assert.ok(updated.data.publicResponses.some((response) => response.message === publicMessage));
+  const historyActions = updated.data.history.map((entry) => entry.action);
+  for (const action of ['status_changed', 'assigned', 'internal_note', 'public_response']) {
+    assert.ok(historyActions.includes(action), `missing history action ${action}`);
+  }
+
+  const reporterView = await clients.alice.get(`/api/problem-reports/mine/${problemState.reportId}`);
+  assert.equal(reporterView.status, 200);
+  assert.equal(reporterView.data.status, 'under_review');
+  assert.equal(reporterView.data.publicResponse, publicMessage);
+  assert.ok(reporterView.data.publicResponses.some((response) => response.message === publicMessage));
+  assert.equal(JSON.stringify(reporterView.data).includes(secret), false, 'internal notes must stay private');
+  assert.equal('assignedTo' in reporterView.data, false);
+
+  const unknownField = await clients.erin.patch(`/api/problem-reports/admin/${problemState.reportId}`, {
+    reporterUsername: 'someoneelse',
+  });
+  assert.equal(unknownField.status, 400, 'mass assignment fields must be rejected');
+  const invalidAssignee = await clients.erin.patch(`/api/problem-reports/admin/${problemState.reportId}`, {
+    assignedTo: users.alice,
+  });
+  assert.equal(invalidAssignee.status, 400, 'reports can only be assigned to a platform administrator');
+
+  const notificationsBefore = await db.collection('notifications').countDocuments({
+    recipientUsername: users.alice,
+    type: 'problem_report_update',
+    'data.reportId': problemState.reportId,
+  });
+  assert.ok(notificationsBefore >= 2, 'receipt and status notifications should exist');
+
+  const repeatStatus = await clients.erin.patch(`/api/problem-reports/admin/${problemState.reportId}`, {
+    status: 'under_review',
+  });
+  assert.equal(repeatStatus.status, 400, 'an unchanged status must not be saved as a change');
+  const secondNote = await clients.erin.patch(`/api/problem-reports/admin/${problemState.reportId}`, {
+    internalNote: `SECOND-${Date.now()}`,
+  });
+  assert.equal(secondNote.status, 200);
+  const notificationsAfter = await db.collection('notifications').countDocuments({
+    recipientUsername: users.alice,
+    type: 'problem_report_update',
+    'data.reportId': problemState.reportId,
+  });
+  assert.equal(notificationsAfter, notificationsBefore, 'unchanged status must not send duplicate notifications');
+});
+
+test('PROBLEM REPORTS: duplicate linking validates the original and records history', async () => {
+  const original = await submitProblemReport(clients.bob, {
+    title: `Original issue ${Date.now()}`,
+    description: 'Original description for the duplicate test.',
+  });
+  assert.equal(original.status, 201);
+  const duplicate = await submitProblemReport(clients.bob, {
+    title: `Duplicate issue ${Date.now()}`,
+    description: 'Duplicate description for the duplicate test.',
+  });
+  assert.equal(duplicate.status, 201);
+  const originalId = original.data.report.reportId;
+  const duplicateId = duplicate.data.report.reportId;
+
+  let res = await clients.erin.patch(`/api/problem-reports/admin/${duplicateId}`, { duplicateOf: originalId });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(res.data.status, 'duplicate');
+  assert.equal(res.data.duplicateOf, originalId);
+  assert.ok(res.data.history.some((entry) => entry.action === 'duplicate_linked' && entry.duplicateOf === originalId));
+
+  const reporterView = await clients.bob.get(`/api/problem-reports/mine/${duplicateId}`);
+  assert.equal(reporterView.data.duplicateOf, originalId);
+
+  res = await clients.erin.patch(`/api/problem-reports/admin/${duplicateId}`, { duplicateOf: duplicateId });
+  assert.equal(res.status, 400, 'self links must be rejected');
+  res = await clients.erin.patch(`/api/problem-reports/admin/${duplicateId}`, { duplicateOf: 'PR-20000101-000000' });
+  assert.equal(res.status, 400, 'missing original reports must be rejected');
+
+  const other = await submitProblemReport(clients.bob, {
+    title: `Another issue ${Date.now()}`,
+    description: 'Another description for the duplicate test.',
+  });
+  assert.equal(other.status, 201);
+  const otherId = other.data.report.reportId;
+  res = await clients.erin.patch(`/api/problem-reports/admin/${otherId}`, { duplicateOf: duplicateId });
+  assert.equal(res.status, 400, 'linking to another duplicate must be rejected');
+  res = await clients.erin.patch(`/api/problem-reports/admin/${otherId}`, { status: 'resolved', duplicateOf: originalId });
+  assert.equal(res.status, 400, 'a linked duplicate must use the duplicate status');
+});
+
+test('PROBLEM REPORTS: invalid screenshots are rejected and valid screenshots are private', async () => {
+  const sharp = require('sharp');
+  const png = await sharp({
+    create: { width: 4, height: 4, channels: 4, background: { r: 20, g: 120, b: 220, alpha: 1 } },
+  }).png().toBuffer();
+  const fields = {
+    category: 'ui_design',
+    title: 'Screenshot report',
+    description: 'The layout overlaps on a small screen.',
+  };
+
+  let res = await multipartProblemReport(clients.alice, fields, [
+    { buffer: Buffer.from('this is not an image at all'), type: 'image/png', name: 'fake.png' },
+  ]);
+  assert.equal(res.status, 400, 'files with a spoofed image MIME type must be rejected');
+
+  res = await multipartProblemReport(clients.alice, fields, [
+    { buffer: Buffer.from('%PDF-1.4 not allowed here'), type: 'application/pdf', name: 'doc.pdf' },
+  ]);
+  assert.equal(res.status, 400, 'non-image attachments must be rejected');
+
+  res = await multipartProblemReport(clients.alice, fields, [
+    { buffer: png, type: 'image/png', name: 'layout.png' },
+  ]);
+  assert.equal(res.status, 201, JSON.stringify(res.data));
+  const report = res.data.report;
+  assert.equal(report.attachments.length, 1);
+  assert.equal(report.attachments[0].mimetype, 'image/png');
+  assert.equal(report.attachments[0].filename, 'layout.png');
+  const attachmentUrl = report.attachments[0].url;
+
+  let download = await fetch(`${BASE}${attachmentUrl}`, {
+    headers: { cookie: clients.alice.cookieHeader() },
+  });
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get('content-type'), 'image/png');
+  const bytes = Buffer.from(await download.arrayBuffer());
+  assert.equal(bytes.equals(png), true);
+
+  download = await fetch(`${BASE}${attachmentUrl}`, {
+    headers: { cookie: clients.bob.cookieHeader() },
+  });
+  assert.equal(download.status, 404, 'other users must not access private screenshots');
+
+  download = await fetch(`${BASE}${attachmentUrl}`, {
+    headers: { cookie: clients.erin.cookieHeader() },
+  });
+  assert.equal(download.status, 200, 'platform admins can review screenshots');
+
+  download = await fetch(`${BASE}${attachmentUrl}`);
+  assert.equal(download.status, 401, 'screenshots require authentication');
+});
+
+test('PROBLEM REPORTS: submissions are rate limited', async () => {
+  for (let index = 0; index < 5; index += 1) {
+    const res = await submitProblemReport(clients.tina, {
+      title: `Rate limit ${index} ${Date.now()}`,
+      description: 'Testing the submission rate limit behavior.',
+    });
+    assert.equal(res.status, 201, `submission ${index} failed: ${JSON.stringify(res.data)}`);
+  }
+  const blocked = await submitProblemReport(clients.tina, {
+    title: 'Rate limit blocked',
+    description: 'This report should be blocked by the hourly limit.',
+  });
+  assert.equal(blocked.status, 429);
 });

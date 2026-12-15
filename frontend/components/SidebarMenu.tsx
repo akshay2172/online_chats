@@ -4,7 +4,7 @@ import {
     User, Users, Bell, MessageCircle, Home, Settings, FileText, Pin,
     HelpCircle, AlertTriangle, Shield, Info, LogOut, X, ChevronRight,
     ChevronLeft, Moon, Sun, Eye, Lock, Palette, Globe,
-    UserPlus, Ban, Search, ExternalLink, ScrollText
+    UserPlus, Ban, Search, ExternalLink, ScrollText, ClipboardList
 } from 'lucide-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import NotificationCenter from './NotificationCenter';
@@ -19,6 +19,12 @@ import FollowingPanel from './FollowingPanel';
 import ModerationReportsPanel from './ModerationReportsPanel';
 import ModerationLogsPanel from './ModerationLogsPanel';
 import MyComplaintsPanel from './MyComplaintsPanel';
+import HelpPanel from './HelpPanel';
+import ReportProblemPanel from './ReportProblemPanel';
+import MyProblemReportsPanel from './MyProblemReportsPanel';
+import ProblemReportsAdminPanel from './ProblemReportsAdminPanel';
+import TermsPrivacyPanel from './TermsPrivacyPanel';
+import AboutPanel from './AboutPanel';
 import { disconnectSocket } from '../utils/socket';
 
 // ─── Types ────────────────────────────────────────────────────
@@ -99,6 +105,8 @@ type PanelType =
     | 'moderationReports'
     | 'moderationLogs'
     | 'myComplaints'
+    | 'myProblemReports'
+    | 'problemReportsAdmin'
     | 'siteUsers'
     | 'notifications'
     | 'directMessages'
@@ -119,8 +127,6 @@ export default function SidebarMenu(props: SidebarMenuProps) {
     const [activePanel, setActivePanel] = useState<PanelType>(null);
     const [siteUsersTab, setSiteUsersTab] = useState<SiteUsersTab>('all');
     const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
-    const [reportText, setReportText] = useState('');
-    const [reportSubmitted, setReportSubmitted] = useState(false);
     const [siteUserSearch, setSiteUserSearch] = useState('');
     const [blockedUserSearch, setBlockedUserSearch] = useState('');
     const [viewingProfileUsername, setViewingProfileUsername] = useState<string>('');
@@ -131,6 +137,10 @@ export default function SidebarMenu(props: SidebarMenuProps) {
         ['owner', 'admin', 'global_mod'].includes(props.currentUserGlobalRole || '') ||
         ['owner', 'moderator'].includes(props.currentUserRole)
     );
+    // Platform-level only. Room admins/moderators (currentUserRole) must not gain
+    // access to application problem report management.
+    const canManageProblemReports = !props.isGuest &&
+        ['owner', 'admin'].includes(props.currentUserGlobalRole || '');
 
     const handleStartDM = (username: string) => {
         if (props.isGuest) return;
@@ -205,6 +215,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
             { icon: <UserPlus className="w-5 h-5" />, label: t('Friends'), panel: 'friends', count: props.friends?.length, guestHidden: true },
             { icon: <UserPlus className="w-5 h-5" />, label: t('Following'), panel: 'following', guestHidden: true },
             { icon: <Shield className="w-5 h-5" />, label: t('My Complaints'), panel: 'myComplaints', guestHidden: true },
+            { icon: <HelpCircle className="w-5 h-5" />, label: t('My Problem Reports'), panel: 'myProblemReports', guestHidden: true },
             { icon: <Users className="w-5 h-5" />, label: t('Site Users'), panel: 'siteUsers' },
             { icon: <Bell className="w-5 h-5" />, label: t('Notifications'), panel: 'notifications', badge: props.notificationUnreadCount },
             { icon: <MessageCircle className="w-5 h-5" />, label: t('Direct Messages'), action: () => window.dispatchEvent(new CustomEvent('openDMCard')), badge: props.dmUnreadTotal, guestHidden: true },
@@ -216,6 +227,11 @@ export default function SidebarMenu(props: SidebarMenuProps) {
             { icon: <AlertTriangle className="w-5 h-5" />, label: t('Report a Problem'), panel: 'report' },
             { icon: <Shield className="w-5 h-5" />, label: t('Terms & Privacy Policy'), panel: 'terms' },
             { icon: <Info className="w-5 h-5" />, label: t('About'), panel: 'about', dividerAfter: true },
+            ...(canManageProblemReports
+                ? [
+                    { icon: <ClipboardList className="w-5 h-5" />, label: t('Problem Reports Management'), panel: 'problemReportsAdmin' as PanelType },
+                ]
+                : []),
             ...(canAccessModerationReports
                 ? [
                     { icon: <Shield className="w-5 h-5" />, label: t('Moderation Reports'), panel: 'moderationReports' as PanelType },
@@ -300,6 +316,12 @@ export default function SidebarMenu(props: SidebarMenuProps) {
             case 'myComplaints':
                 return <MyComplaintsPanel />;
 
+            case 'myProblemReports':
+                return <MyProblemReportsPanel />;
+
+            case 'problemReportsAdmin':
+                return canManageProblemReports ? <ProblemReportsAdminPanel /> : null;
+
             case 'siteUsers':
                 return renderSiteUsersPanel();
 
@@ -360,16 +382,16 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                 return renderPinnedPanel();
 
             case 'help':
-                return renderHelpPanel();
+                return <HelpPanel />;
 
             case 'report':
-                return renderReportPanel();
+                return <ReportProblemPanel isGuest={props.isGuest} onOpenMyReports={() => setActivePanel('myProblemReports')} />;
 
             case 'terms':
-                return renderTermsPanel();
+                return <TermsPrivacyPanel />;
 
             case 'about':
-                return renderAboutPanel();
+                return <AboutPanel />;
 
             default:
                 return null;
@@ -803,102 +825,6 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                     <p className="text-base font-medium" style={{ color: 'var(--text-muted)' }}>{t('No pinned messages')}</p>
                 </div>
             )}
-        </div>
-    );
-
-    // ─── Help / FAQ Panel ───────────────────────────────────────
-    const renderHelpPanel = () => {
-        const faqs = [
-            { q: t('How do I create a room?'), a: t('Open the Rooms panel from the menu and click "Create Room". Choose a name and visibility (public or private).') },
-            { q: t('How do I send a direct message?'), a: t('Click on a user in the user list or go to Direct Messages from the menu.') },
-            { q: t('How do I block someone?'), a: t('Click on their profile and use the block option. You can manage blocked users from Site Users > Blocked.') },
-            { q: t('How do I change my avatar?'), a: t('Go to your Profile and click on your avatar image to upload a new one.') },
-            { q: t('How do I use dark mode?'), a: t('Go to Settings > Appearance and toggle the dark mode switch.') },
-        ];
-        return (
-            <div className="space-y-3">
-                {faqs.map((faq, i) => (
-                    <details key={i} className="rounded-lg border overflow-hidden" style={{ borderColor: 'var(--border-color)' }}>
-                        <summary className="p-3.5 cursor-pointer text-base font-medium select-none" style={{ color: 'var(--text-primary)', backgroundColor: 'var(--bg-secondary)' }}>
-                            {faq.q}
-                        </summary>
-                        <div className="p-3.5 text-sm" style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-primary)' }}>
-                            {faq.a}
-                        </div>
-                    </details>
-                ))}
-            </div>
-        );
-    };
-
-    // ─── Report a Problem Panel ─────────────────────────────────
-    const renderReportPanel = () => (
-        <div className="space-y-4">
-            {reportSubmitted ? (
-                <div className="text-center py-8">
-                    <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
-                        <svg className="w-8 h-8 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                        </svg>
-                    </div>
-                    <h4 className="font-semibold text-lg mb-1" style={{ color: 'var(--text-primary)' }}>{t('Thank you!')}</h4>
-                    <p className="text-base" style={{ color: 'var(--text-secondary)' }}>{t("Your report has been submitted. We'll look into it.")}</p>
-                </div>
-            ) : (
-                <>
-                    <p className="text-base" style={{ color: 'var(--text-secondary)' }}>
-                        {t("Found a bug or issue? Let us know and we'll fix it as soon as possible.")}
-                    </p>
-                    <textarea
-                        value={reportText}
-                        onChange={(e) => setReportText(e.target.value)}
-                        placeholder={t('Describe the problem...')}
-                        rows={5}
-                        className="w-full p-3 rounded-lg border text-base outline-none focus:ring-2 focus:ring-blue-500 resize-none"
-                        style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
-                    />
-                    <button
-                        onClick={() => { if (reportText.trim()) { setReportSubmitted(true); setReportText(''); } }}
-                        disabled={!reportText.trim()}
-                        className="w-full py-2.5 rounded-lg text-base font-medium text-white transition-colors disabled:opacity-50"
-                        style={{ backgroundColor: 'var(--accent-color)' }}
-                    >
-                        {t('Submit Report')}
-                    </button>
-                </>
-            )}
-        </div>
-    );
-
-    // ─── Terms & Privacy Policy ─────────────────────────────────
-    const renderTermsPanel = () => (
-        <div className="space-y-4 text-base" style={{ color: 'var(--text-secondary)' }}>
-            <h4 className="font-semibold text-lg" style={{ color: 'var(--text-primary)' }}>{t('Terms of Service')}</h4>
-            <p>{t('By using Online Hangout, you agree to conduct yourself respectfully. Harassment, hate speech, and illegal content are strictly prohibited and may result in permanent bans.')}</p>
-            <h4 className="font-semibold text-lg" style={{ color: 'var(--text-primary)' }}>{t('Privacy Policy')}</h4>
-            <p>{t('We collect minimal data necessary to provide the service. Your messages, profile information, and activity data are stored securely. We do not sell your personal information to third parties.')}</p>
-            <p>{t('Profile pictures and uploaded files are stored on our servers. You can delete your account and associated data at any time.')}</p>
-            <h4 className="font-semibold text-lg" style={{ color: 'var(--text-primary)' }}>{t('Content Policy')}</h4>
-            <p>{t('Users are responsible for the content they share. Moderators may remove content that violates community guidelines. Repeated violations will result in account suspension.')}</p>
-        </div>
-    );
-
-    // ─── About Panel ────────────────────────────────────────────
-    const renderAboutPanel = () => (
-        <div className="text-center space-y-4 py-4">
-            <div className="w-20 h-20 mx-auto rounded-2xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center shadow-lg">
-                <MessageCircle className="w-10 h-10 text-white" />
-            </div>
-            <div>
-                <h4 className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>Online Hangout</h4>
-                <p className="text-base" style={{ color: 'var(--text-secondary)' }}>Version 1.0.0</p>
-            </div>
-            <p className="text-base" style={{ color: 'var(--text-secondary)' }}>
-                {t('A real-time chat application built with Next.js and NestJS. Connect with people, join rooms, and have conversations.')}
-            </p>
-            <div className="pt-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-                © {new Date().getFullYear()} Online Hangout. All rights reserved.
-            </div>
         </div>
     );
 

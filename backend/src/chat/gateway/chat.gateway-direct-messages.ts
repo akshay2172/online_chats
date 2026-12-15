@@ -472,6 +472,90 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
   }
 
 
+  @SubscribeMessage('searchDMMessages')
+  async handleSearchDMMessages(
+    @MessageBody() data: Dto.SearchDMMessagesDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+      const rawQuery = data.query?.trim() || '';
+      const query = rawQuery ? InputSanitizer.sanitizeSearchQuery(rawQuery) : '';
+      const hasFilters = Object.values(data.filters || {}).some(
+        value => typeof value === 'string' && value.trim().length > 0,
+      );
+      if (!query && !hasFilters) {
+        client.emit('error', { message: 'Enter a search term or select a filter.' });
+        return;
+      }
+      if (query && InputSanitizer.detectInjection(query)) {
+        client.emit('error', { message: 'Invalid search query' });
+        return;
+      }
+      const skip = data.skip || 0;
+      const results = await this.chatService.searchDMMessages(data.conversationId, query, 50, data.filters, skip);
+      client.emit('searchResults', {
+        results: results.map((msg: any) => ({
+          ...(msg.toObject ? msg.toObject() : msg),
+          conversationType: 'dm',
+          conversationId: data.conversationId,
+          contextLabel: 'Direct message',
+        })),
+        hasMore: results.length === 50,
+        append: skip > 0,
+      });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'searchDMMessages', user: client.data.user?.username });
+      client.emit('error', { message: 'Search failed' });
+    }
+  }
+
+  @SubscribeMessage('getDMMessageContext')
+  async handleGetDMMessageContext(
+    @MessageBody() data: Dto.DmMessageRefDto,
+    @ConnectedSocket() client: AuthenticatedSocket,
+  ) {
+    try {
+      const username = client.data.user?.username;
+      if (!username) {
+        client.emit('error', { message: 'Authentication required.' });
+        return;
+      }
+      if (!(await this.canAccessDM(username, data.conversationId))) {
+        this.denyDMAccess(client);
+        return;
+      }
+      const context = await this.chatService.getDMMessageContext(data.conversationId, data.messageId);
+      if (context.status !== 'ok') {
+        client.emit('dmMessageUnavailable', {
+          conversationId: data.conversationId,
+          messageId: data.messageId,
+          reason: context.status,
+          message: context.status === 'deleted'
+            ? 'This message was deleted.'
+            : 'This message is not available.',
+        });
+        return;
+      }
+      client.emit('dmMessageContext', {
+        conversationId: data.conversationId,
+        targetMessageId: context.targetMessageId,
+        messages: context.messages,
+      });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'getDMMessageContext', user: client.data.user?.username });
+      client.emit('error', { message: 'Could not load this message.' });
+    }
+  }
+
   @SubscribeMessage('reportDMMessage')
   async handleReportDMMessage(
     @MessageBody() data: Dto.DmMessageRefDto,

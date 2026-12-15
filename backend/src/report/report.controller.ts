@@ -39,6 +39,24 @@ export class ReportController {
     );
   }
 
+  @Post('message')
+  submitMessageReport(
+    @Req() req: any,
+    @Body()
+    body: {
+      messageId: string;
+      reason: ProfileReportReason;
+      details?: string;
+    },
+  ) {
+    return this.reportService.submitMessageReport(
+      req.user.username,
+      body?.messageId,
+      body?.reason,
+      body?.details,
+    );
+  }
+
   @Get()
   listReports(
     @Req() req: any,

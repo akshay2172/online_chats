@@ -26,7 +26,8 @@ export type NotificationType =
   | 'platform_warning'
   | 'platform_unbanned'
   | 'platform_unsuspended'
-  | 'report_resolved';
+  | 'report_resolved'
+  | 'problem_report_update';
 
 @Schema({ timestamps: true })
 export class Notification {

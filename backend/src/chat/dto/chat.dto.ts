@@ -42,7 +42,8 @@ export class RoomMessageDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLeng
 export class ReactMessageDto extends RoomMessageDto { @IsString() @MaxLength(10) emoji: string; @IsEnum(['add','remove']) action: 'add'|'remove'; }
 export class MarkAsReadDto extends RoomMessageDto {}
 export class MarkRoomAsReadDto extends RoomDto {}
-export class SearchMessagesDto extends RoomDto { @IsOptional() @IsString() @MaxLength(500) query?: string; @IsOptional() @ValidateNested() @Type(() => SearchFiltersDto) filters?: SearchFiltersDto; @IsOptional() @IsInt() @Min(0) @Max(100000) skip?: number; }
+export class SearchMessagesDto extends RoomDto { @IsOptional() @IsString() @MaxLength(500) query?: string; @IsOptional() @ValidateNested() @Type(() => SearchFiltersDto) filters?: SearchFiltersDto; @IsOptional() @IsInt() @Min(0) @Max(100000) skip?: number; @IsOptional() @IsEnum(['room', 'all']) scope?: 'room' | 'all'; }
+export class SearchDMMessagesDto extends ConversationDto { @IsOptional() @IsString() @MaxLength(500) query?: string; @IsOptional() @ValidateNested() @Type(() => SearchFiltersDto) filters?: SearchFiltersDto; @IsOptional() @IsInt() @Min(0) @Max(100000) skip?: number; }
 export class UploadFileDto extends RoomDto { @ValidateNested() @Type(() => FileDataDto) fileData: FileDataDto; }
 export class ReportMessageDto extends RoomMessageDto { @IsOptional() @IsString() @MaxLength(1000) reason?: string; }
 export class TypingDto extends RoomDto { @IsBoolean() isTyping: boolean; }

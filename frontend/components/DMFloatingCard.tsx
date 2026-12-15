@@ -6,7 +6,7 @@ import {
     MessageCircle, Search, X, User as UserIcon, MoreVertical, Trash2,
     ArrowLeft, Send, Paperclip, Image as ImageIcon, Loader2, Check, CheckCheck,
     Minimize2, Maximize2, Settings, Smile, Edit2, FileIcon, MessageSquare, PlusCircle,
-    Mic, MicOff, Copy, Reply, Ban, Forward, Pin, PinOff, Flag, AtSign, Sparkles
+    Mic, MicOff, Copy, Reply, Ban, Forward, Pin, PinOff, Flag, AtSign, Sparkles, Filter
 } from 'lucide-react';
 import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
@@ -15,6 +15,7 @@ import { resolveMediaUrl } from '../utils/media-url';
 import MessageText from './MessageText';
 import ReplyPreview from './ReplyPreview';
 import ForwardDialog, { ForwardDestination } from './ForwardDialog';
+import ReportMessageDialog from './ReportMessageDialog';
 import { GIPHY_API_KEY, searchGiphy, type GiphyGif } from '../utils/giphy';
 
 interface DMConversation {
@@ -96,6 +97,8 @@ interface DMFloatingCardProps {
     onSendDMSticker?: (conversationId: string, receiver: string, stickerUrl: string) => void;
     onForwardMessage?: (conversationId: string, messageId: string, destinations: ForwardDestination[], caption?: string) => void;
     forwardRooms?: Array<{ name: string; displayName?: string }>;
+    jumpTarget?: { conversationId: string; messageId: string; nonce: number } | null;
+    onReportSubmitted?: (result: { duplicate: boolean; reportId?: string; message?: string }) => void;
 }
 
 const getStatusColor = (status?: string) => {
@@ -113,7 +116,7 @@ export default function DMFloatingCard({
     onMarkDMAsRead, onLoadDMMessages, onViewProfile, onReactDM, onDeleteDMMessage,
     onEditDMMessage, onSendDMGif, onDMFileUpload, blockedInfo, onClearBlockedInfo,
     onPinDMMessage, onUnpinDMMessage, onReportDMMessage, onSendDMSticker,
-    onForwardMessage, forwardRooms = []
+    onForwardMessage, forwardRooms = [], jumpTarget, onReportSubmitted
 }: DMFloatingCardProps) {
     const [isMinimized, setIsMinimized] = useState(false);
     const [search, setSearch] = useState('');
@@ -135,6 +138,8 @@ export default function DMFloatingCard({
     const [isLoadingStickers, setIsLoadingStickers] = useState(false);
     const [showPinned, setShowPinned] = useState(false);
     const [forwardingMessage, setForwardingMessage] = useState<DMMsg | null>(null);
+    const [reportingMessage, setReportingMessage] = useState<DMMsg | null>(null);
+    const lastHandledJumpRef = useRef<number | null>(null);
 
     // Hover & Edit & Menu
     const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -251,6 +256,21 @@ export default function DMFloatingCard({
             setHighlightedPinnedMessageId(current => current === messageId ? null : current);
         }, 3000);
     };
+
+    // Jump to a message chosen from search results once its conversation and
+    // message window are loaded.
+    useEffect(() => {
+        if (!jumpTarget || !activeChat || activeChat._id !== jumpTarget.conversationId) return;
+        if (lastHandledJumpRef.current === jumpTarget.nonce) return;
+        if (!dmMessages.some(msg => msg._id === jumpTarget.messageId)) return;
+        lastHandledJumpRef.current = jumpTarget.nonce;
+        const timer = window.setTimeout(() => {
+            setShowDMSearch(false);
+            setDmSearchQuery('');
+            jumpToPinnedMessage(jumpTarget.messageId);
+        }, 120);
+        return () => window.clearTimeout(timer);
+    }, [jumpTarget, activeChat, dmMessages]);
 
     const openChat = (conv: DMConversation) => {
         setActiveChat(conv);
@@ -690,6 +710,20 @@ export default function DMFloatingCard({
                             <div className="flex gap-1">
                                 <button
                                     className="p-1.5 rounded-lg transition-colors"
+                                    style={{ color: 'var(--text-muted)' }}
+                                    onClick={() => window.dispatchEvent(new CustomEvent('openDMAdvancedSearch', {
+                                        detail: {
+                                            conversationId: activeChat._id,
+                                            label: activeChat.otherUser.displayName || activeChat.otherUser.username,
+                                        },
+                                    }))}
+                                    title="Advanced search"
+                                    aria-label="Advanced search in this conversation"
+                                >
+                                    <Filter className="w-4 h-4" />
+                                </button>
+                                <button
+                                    className="p-1.5 rounded-lg transition-colors"
                                     style={{ color: showDMSearch ? 'var(--accent-color)' : 'var(--text-muted)' }}
                                     onClick={() => { setShowDMSearch(!showDMSearch); setDmSearchQuery(''); }}
                                     title="Search messages"
@@ -883,12 +917,14 @@ export default function DMFloatingCard({
                                                         </button>
                                                     )}
 
-                                                    <button
-                                                        onClick={() => { onReportDMMessage?.(activeChat._id, msg._id); setActiveMenuId(null); }}
-                                                        className="w-full px-4 py-2 text-sm flex items-center gap-2 text-orange-600 transition-colors hover:opacity-80"
-                                                    >
-                                                        <Flag className="w-4 h-4" /> Report
-                                                    </button>
+                                                    {!isMine && (
+                                                        <button
+                                                            onClick={() => { setReportingMessage(msg); setActiveMenuId(null); }}
+                                                            className="w-full px-4 py-2 text-sm flex items-center gap-2 text-orange-600 transition-colors hover:opacity-80"
+                                                        >
+                                                            <Flag className="w-4 h-4" /> Report
+                                                        </button>
+                                                    )}
 
                                                     {isMine && msg.messageType === 'text' && (
                                                         <button
@@ -1220,6 +1256,25 @@ export default function DMFloatingCard({
                     )}
 
                 </div>
+            )}
+
+            {reportingMessage && activeChat && (
+                <ReportMessageDialog
+                    message={{
+                        _id: reportingMessage._id,
+                        sender: reportingMessage.sender,
+                        message: reportingMessage.message,
+                        messageType: reportingMessage.messageType,
+                        fileData: reportingMessage.fileData,
+                    }}
+                    senderDisplayName={reportingMessage.sender === activeChat.otherUser.username
+                        ? (activeChat.otherUser.displayName || activeChat.otherUser.username)
+                        : reportingMessage.sender}
+                    senderAvatar={reportingMessage.sender === activeChat.otherUser.username ? activeChat.otherUser.avatar : undefined}
+                    conversation={{ type: 'dm', id: activeChat._id, label: activeChat.otherUser.displayName || activeChat.otherUser.username }}
+                    onClose={() => setReportingMessage(null)}
+                    onSubmitted={onReportSubmitted}
+                />
             )}
 
             {forwardingMessage && activeChat && onForwardMessage && (
