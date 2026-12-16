@@ -8,6 +8,7 @@ import socket, { handleAuthExpiry } from '../utils/socket';
 import { useLanguageRegion } from '../pages/_app';
 import { canModerateProfileTarget, getUserRoleBadges, resolveEffectiveGlobalRole } from '../utils/roleLabels';
 import UserBadges from './badges/UserBadges';
+import AchievementsSection from './badges/AchievementsSection';
 import { useBadgeProfiles } from '../utils/badge-api';
 
 type ProfileReportReason =
@@ -141,6 +142,19 @@ export default function ProfileCard({
 
     const fileInputRef = useRef<HTMLInputElement>(null);
     const coverInputRef = useRef<HTMLInputElement>(null);
+    const achievementsRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        const handleOpenBadgeCollection = (event: Event) => {
+            const detail = (event as CustomEvent<{ username?: string }>).detail;
+            if (!detail?.username || detail.username.toLowerCase() !== username.toLowerCase()) return;
+            achievementsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            achievementsRef.current?.focus({ preventScroll: true });
+        };
+
+        window.addEventListener('openBadgeCollection', handleOpenBadgeCollection);
+        return () => window.removeEventListener('openBadgeCollection', handleOpenBadgeCollection);
+    }, [username]);
     const badgeProfiles = useBadgeProfiles([username], roomModeration?.roomName);
 
     useEffect(() => {
@@ -1180,6 +1194,18 @@ export default function ProfileCard({
                     </div>
                 </div>
             )}
+
+            <div
+                ref={achievementsRef}
+                tabIndex={-1}
+                data-testid="profile-achievements-anchor"
+                className="px-5 pb-5 outline-none"
+            >
+                <AchievementsSection
+                    username={displayProfile.username}
+                    isOwnProfile={!!isOwnProfile}
+                />
+            </div>
 
             {showBanDialog && roomModeration && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" onClick={() => setShowBanDialog(false)}>
