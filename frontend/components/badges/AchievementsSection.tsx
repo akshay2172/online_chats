@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   completeChallenge,
   fetchAchievements,
   fetchChallenge,
-  updateFeaturedBadges,
   type AchievementsData,
   type BadgeInfo,
   type ChallengeInfo,
@@ -40,21 +39,20 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [category, setCategory] = useState<string>('all');
-  const [selected, setSelected] = useState<string[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [saveMessage, setSaveMessage] = useState('');
   const [challenge, setChallenge] = useState<ChallengeInfo | null>(null);
   const [challengeAnswers, setChallengeAnswers] = useState<number[]>([]);
   const [challengeError, setChallengeError] = useState('');
   const [challengeBusy, setChallengeBusy] = useState(false);
-  const [selectedEarnedBadge, setSelectedEarnedBadge] = useState<BadgeInfo | null>(null);
+  const [showBadgePopup, setShowBadgePopup] = useState(false);
+  const [popupMode, setPopupMode] = useState<'single' | 'all'>('all');
+  const [selectedBadge, setSelectedBadge] = useState<BadgeInfo | null>(null);
+  const badgeContainerRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     try {
       setError('');
       const result = await fetchAchievements(username);
       setData(result);
-      setSelected(result.featuredBadgeCodes || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load achievements.');
     } finally {
@@ -70,6 +68,24 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
     return () => window.removeEventListener('badgesChanged', onChange);
   }, [load]);
 
+  useEffect(() => {
+    if (!showBadgePopup) return;
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (badgeContainerRef.current && !badgeContainerRef.current.contains(event.target as Node)) {
+        setShowBadgePopup(false);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowBadgePopup(false);
+    };
+    document.addEventListener('mousedown', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [showBadgePopup]);
+
   const filtered = useMemo(() => {
     if (!data) return { earned: [] as BadgeInfo[], inProgress: [] as BadgeInfo[], locked: [] as BadgeInfo[] };
     if (category === 'all') {
@@ -81,37 +97,6 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
       locked: data.locked.filter(b => b.category === category),
     };
   }, [data, category]);
-
-  const ownGlobalEarned = useMemo(
-    () => (data?.earned || []).filter(b => b.scope === 'global'),
-    [data],
-  );
-
-  const toggleFeatured = (code: string) => {
-    setSaveMessage('');
-    setSelected(previous => {
-      if (previous.includes(code)) return previous.filter(item => item !== code);
-      if (previous.length >= 4) {
-        setSaveMessage('You can feature up to four badges.');
-        return previous;
-      }
-      return [...previous, code];
-    });
-  };
-
-  const saveFeatured = async () => {
-    setSaving(true);
-    setSaveMessage('');
-    try {
-      await updateFeaturedBadges(selected);
-      setSaveMessage('Featured badges updated.');
-      await load();
-    } catch (err) {
-      setSaveMessage(err instanceof Error ? err.message : 'Could not update featured badges.');
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const openPureSoulChallenge = async () => {
     setChallengeError('');
@@ -173,57 +158,6 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
           </button>
         )}
       </div>
-
-      {isOwnProfile && (
-        <div className="rounded-xl border p-3" style={cardStyle}>
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Featured badges</p>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Choose up to 4 earned global badges to feature in your profile.</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => { void saveFeatured(); }}
-              disabled={saving}
-              className="rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-              style={{ backgroundColor: 'var(--accent-color)' }}
-            >
-              {saving ? 'Saving…' : 'Save featured'}
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {ownGlobalEarned.length === 0 && (
-              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>Earn a global badge to feature it here.</span>
-            )}
-            {ownGlobalEarned.map(badge => {
-              const isSelected = selected.includes(badge.code);
-              return (
-                <button
-                  key={badge.code}
-                  type="button"
-                  onClick={() => toggleFeatured(badge.code)}
-                  aria-pressed={isSelected}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs transition-colors ${isSelected ? 'ring-2 ring-blue-400' : ''}`}
-                  style={cardStyle}
-                  title={badge.description}
-                >
-                  <span>{badge.icon}</span>
-                  <span>{badge.name}</span>
-                </button>
-              );
-            })}
-          </div>
-          {saveMessage && <p className="mt-2 text-xs" style={{ color: 'var(--text-secondary)' }}>{saveMessage}</p>}
-          <button
-            type="button"
-            onClick={() => setSelected([])}
-            className="mt-2 text-xs underline"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            Remove all featured badges
-          </button>
-        </div>
-      )}
 
       <div className="flex flex-wrap gap-1.5">
         <button
@@ -308,49 +242,69 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
       )}
 
       {filtered.earned.length > 0 && (
-        <div>
+        <div className="relative" ref={badgeContainerRef}>
           <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
             Earned · {filtered.earned.length}
           </h4>
-          <div className="flex flex-wrap items-center gap-3">
-            {filtered.earned.map((badge, index) => {
-              const isSelected = selectedEarnedBadge?.code === badge.code
-                && (selectedEarnedBadge?.roomId || '') === (badge.roomId || '');
-              return (
-                <button
-                  key={`${badge.code}-${badge.roomId || 'global'}-${index}`}
-                  type="button"
-                  onClick={() => setSelectedEarnedBadge(isSelected ? null : badge)}
-                  aria-label={`View ${badge.name} badge details`}
-                  aria-expanded={isSelected}
-                  className={`flex h-14 w-14 items-center justify-center rounded-xl border text-3xl transition-transform hover:scale-110 focus:outline-none focus:ring-2 focus:ring-blue-400 ${isSelected ? 'ring-2 ring-blue-400' : ''}`}
-                  style={cardStyle}
-                  data-testid={`earned-badge-${badge.code}${badge.roomName ? `-${badge.roomName}` : ''}`}
-                >
-                  <span aria-hidden="true">{badge.icon}</span>
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2" data-testid="earned-badges-strip">
+            {filtered.earned.slice(0, 4).map((badge, index) => (
+              <button
+                key={`${badge.code}-${badge.roomId || 'global'}-${index}`}
+                type="button"
+                onClick={() => {
+                  if (showBadgePopup && popupMode === 'single' && selectedBadge?.code === badge.code && selectedBadge?.roomId === badge.roomId) {
+                    setShowBadgePopup(false);
+                  } else {
+                    setSelectedBadge(badge);
+                    setPopupMode('single');
+                    setShowBadgePopup(true);
+                  }
+                }}
+                aria-label={`View ${badge.name} badge details`}
+                aria-expanded={showBadgePopup}
+                data-testid={`earned-badge-${badge.code}${badge.roomName ? `-${badge.roomName}` : ''}`}
+                title={`${badge.icon} ${badge.name} — ${badge.description}`}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full text-2xl leading-none transition-transform hover:scale-110 focus:outline-none focus:ring-2 focus:ring-blue-400"
+              >
+                <span aria-hidden="true">{badge.icon}</span>
+              </button>
+            ))}
+            {filtered.earned.length > 4 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (showBadgePopup && popupMode === 'all') {
+                    setShowBadgePopup(false);
+                  } else {
+                    setPopupMode('all');
+                    setSelectedBadge(null);
+                    setShowBadgePopup(true);
+                  }
+                }}
+                data-testid="earned-badges-more"
+                className="rounded-full px-2 py-1 text-xs font-semibold transition-colors hover:underline"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                +{filtered.earned.length - 4} more
+              </button>
+            )}
           </div>
-          {selectedEarnedBadge && filtered.earned.some(badge =>
-            badge.code === selectedEarnedBadge.code && (badge.roomId || '') === (selectedEarnedBadge.roomId || '')
-          ) && (
-            <div className="mt-3 rounded-xl border p-3 shadow-sm" style={cardStyle} role="region" aria-label={`${selectedEarnedBadge.name} badge details`}>
-              <div className="flex items-start gap-3">
-                <span className="text-4xl leading-none">{selectedEarnedBadge.icon}</span>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{selectedEarnedBadge.name}</p>
-                  <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>{selectedEarnedBadge.description}</p>
-                  <div className="mt-1"><BadgeMeta badge={selectedEarnedBadge} /></div>
-                  {selectedEarnedBadge.earnedAt && (
-                    <p className="mt-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      Earned {new Date(selectedEarnedBadge.earnedAt).toLocaleDateString()}
-                    </p>
-                  )}
-                </div>
+          {showBadgePopup && (
+            <div
+              role="dialog"
+              aria-label="Earned badges"
+              data-testid="earned-badges-popup"
+              className="absolute left-0 right-0 top-full z-[120] mt-2 max-h-64 overflow-y-auto rounded-xl border p-3 shadow-2xl"
+              style={cardStyle}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {popupMode === 'single' && selectedBadge ? `${selectedBadge.icon} ${selectedBadge.name}` : 'Earned badges'}
+                </p>
                 <button
                   type="button"
-                  onClick={() => setSelectedEarnedBadge(null)}
+                  onClick={() => setShowBadgePopup(false)}
                   className="rounded-md px-2 py-1 text-xs"
                   style={{ color: 'var(--text-muted)' }}
                   aria-label="Close badge details"
@@ -358,9 +312,35 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
                   ✕
                 </button>
               </div>
+              <div className="space-y-2">
+                {(popupMode === 'single' && selectedBadge ? [selectedBadge] : filtered.earned).map((badge, index) => (
+                  <div
+                    key={`${badge.code}-${badge.roomId || 'global'}-${index}`}
+                    className="flex items-start gap-3 rounded-lg border p-2"
+                    style={cardStyle}
+                    data-testid={`earned-badge-detail-${badge.code}${badge.roomName ? `-${badge.roomName}` : ''}`}
+                  >
+                    <span className="text-3xl leading-none">{badge.icon}</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{badge.name}</p>
+                      <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>{badge.description}</p>
+                      <div className="mt-1"><BadgeMeta badge={badge} /></div>
+                      {badge.earnedAt && (
+                        <p className="mt-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          Earned {new Date(badge.earnedAt).toLocaleDateString()}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
+      )}
+
+      {filtered.earned.length === 0 && (
+        <p className="text-xs" style={{ color: 'var(--text-muted)' }} data-testid="earned-badges-empty">No badges earned yet.</p>
       )}
 
       {children}

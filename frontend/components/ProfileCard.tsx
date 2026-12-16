@@ -1023,7 +1023,7 @@ export default function ProfileCard({
                     isOwnProfile={!!isOwnProfile}
                 >
             {/* ── Edit Form / Bio ─────────────────────────────────── */}
-            <div className="px-5">
+            <div className="pb-5">
                 {isEditing ? (
                     <div className="space-y-3 pb-4">
                         <p className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>{t('Edit Your Profile')}</p>
@@ -1104,7 +1104,7 @@ export default function ProfileCard({
 
             {/* ── Info Fields ──────────────────────────────────────── */}
             {!isEditing && (
-                <div className="px-5 pb-5">
+                <div className="pb-5">
                     <p className="text-xs font-bold uppercase tracking-wider mb-2" style={{ color: 'var(--text-muted)' }}>{t('Details')}</p>
                     <div className="space-y-0.5">
                         <InfoRow icon={<User className="w-4 h-4" />} label={t('Username')} value={`@${displayProfile.username}`} />
@@ -1125,9 +1125,6 @@ export default function ProfileCard({
             )}
                 </AchievementsSection>
             </div>
-
-            {/* ── Divider ────────────────────────────────────────── */}
-            <div className="mx-5 my-4" style={{ borderTop: '1px solid var(--border-color)' }} />
 
             {isOwnProfile && emailVerified === false && (
                 <div className="mx-5 mb-4 rounded-lg border p-4" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}>
@@ -1186,9 +1183,6 @@ export default function ProfileCard({
                         )}
                     </div>
                 </div>
-            )}
-            {isOwnProfile && emailVerified === true && (
-                <p className="mx-5 mb-4 text-xs font-medium text-green-600">{t('Email verified')}</p>
             )}
             {isOwnProfile && emailVerified === null && verificationStatusError && (
                 <div role="status" className="mx-5 mb-4 text-xs" style={{ color: 'var(--text-muted)' }}>
