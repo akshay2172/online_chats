@@ -3,13 +3,31 @@ import { Response, Request } from 'express';
 import { AuthService } from './auth.service';
 import { SignupDto } from './dto/signup.dto';
 import { LoginDto } from './dto/login.dto';
+import {
+  ChangePasswordDto,
+  DeleteAccountDto,
+  DevOwnerLoginDto,
+  ForgotPasswordDto,
+  LogoutDto,
+  RefreshTokenDto,
+  ResetPasswordDto,
+  SendOtpDto,
+  UpdateAccountDto,
+  UpdateLanguageRegionSettingsDto,
+  UpdateNotificationSettingsDto,
+  UpdatePrivacySettingsDto,
+  VerifyAuthenticatedOtpDto,
+  VerifyOtpDto,
+} from './dto/auth.dto';
 import { JwtAuthGuard } from './jwt-auth.guard';
 
 const configuredSameSite = process.env.AUTH_COOKIE_SAME_SITE?.toLowerCase();
+// Default to Lax even in production. Cross-site deployments must opt in to
+// SameSite=None explicitly; CSRF origin checks protect all unsafe requests.
 const cookieSameSite: 'lax' | 'strict' | 'none' =
   configuredSameSite === 'strict' || configuredSameSite === 'lax' || configuredSameSite === 'none'
     ? configuredSameSite
-    : process.env.NODE_ENV === 'production' ? 'none' : 'lax';
+    : 'lax';
 const cookieSecure = process.env.AUTH_COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production' || cookieSameSite === 'none';
 const cookieDomain = process.env.AUTH_COOKIE_DOMAIN || undefined;
 const configuredRefreshDays = Number(process.env.REFRESH_TOKEN_INACTIVITY_DAYS || 7);
@@ -62,7 +80,7 @@ export class AuthController {
   // 🔧 Developer owner login. Disabled unless DEV_LOGIN_ENABLED=true on the server.
   @Post('dev-owner-login')
   async devOwnerLogin(
-    @Body() body: { secret?: string },
+    @Body() body: DevOwnerLoginDto,
     @Res({ passthrough: true }) res: Response,
   ) {
     const data = await this.authService.devOwnerLogin(body?.secret);
@@ -77,7 +95,7 @@ export class AuthController {
   @Post('refresh')
   async refreshAccessToken(
     @Req() req: Request,
-    @Body() body: { refreshToken?: string },
+    @Body() body: RefreshTokenDto,
     @Res({ passthrough: true }) res: Response,
   ) {
     const refreshToken = req.cookies?.refreshToken || body?.refreshToken;
@@ -95,7 +113,7 @@ export class AuthController {
   @Post('logout')
   async logout(
     @Req() req: Request,
-    @Body() _body: { userId?: string },
+    @Body() _body: LogoutDto,
     @Res({ passthrough: true }) res: Response,
   ) {
     await this.authService.logout(req.cookies?.accessToken, req.cookies?.refreshToken);
@@ -110,7 +128,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   async changePassword(
     @Req() req: any,
-    @Body() body: { oldPassword?: string; currentPassword?: string; newPassword: string },
+    @Body() body: ChangePasswordDto,
     @Res({ passthrough: true }) res: Response,
   ) {
     const userId = req.user.userId;
@@ -134,7 +152,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   async updateAccount(
     @Req() req: any,
-    @Body() body: { displayName?: string; username?: string; email?: string; currentPassword?: string },
+    @Body() body: UpdateAccountDto,
     @Res({ passthrough: true }) res: Response,
   ) {
     const account = await this.authService.updateAccount(req.user.userId, body);
@@ -160,12 +178,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   async updatePrivacySettings(
     @Req() req: any,
-    @Body() body: {
-      lastSeenVisibility?: 'everyone' | 'nobody';
-      showOnlineStatus?: boolean;
-      dmPrivacy?: 'everyone' | 'friends' | 'nobody';
-      roomInvitePrivacy?: 'everyone' | 'friends';
-    },
+    @Body() body: UpdatePrivacySettingsDto,
   ) {
     return await this.authService.updatePrivacySettings(req.user.userId, body);
   }
@@ -180,7 +193,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   async updateNotificationSettings(
     @Req() req: any,
-    @Body() body: { notificationMode?: 'all' | 'mentions_and_dms' | 'nothing' },
+    @Body() body: UpdateNotificationSettingsDto,
   ) {
     return await this.authService.updateNotificationSettings(req.user.userId, body);
   }
@@ -195,13 +208,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   async updateLanguageRegionSettings(
     @Req() req: any,
-    @Body() body: {
-      language?: 'en' | 'es' | 'fr' | 'de' | 'hi' | 'ar' | 'zh' | 'ja';
-      dateFormat?: 'DD/MM/YYYY' | 'MM/DD/YYYY';
-      timeFormat?: '12h' | '24h';
-      timeZoneMode?: 'automatic' | 'manual';
-      manualTimeZone?: string;
-    },
+    @Body() body: UpdateLanguageRegionSettingsDto,
   ) {
     return await this.authService.updateLanguageRegionSettings(req.user.userId, body);
   }
@@ -210,7 +217,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   async deleteAccount(
     @Req() req: any,
-    @Body() body: { password?: string },
+    @Body() body: DeleteAccountDto,
     @Res({ passthrough: true }) res: Response,
   ) {
     const result = await this.authService.deleteAccount(req.user.userId, body.password || '');
@@ -222,27 +229,27 @@ export class AuthController {
   // --- 📧 EMAIL OTP ENDPOINTS ---
   
   @Post('send-otp')
-  async sendOtp(@Body() body: { userId: string }) {
+  async sendOtp(@Body() body: SendOtpDto) {
     return await this.authService.generateAndSendOtp(body.userId);
   }
 
   @Post('verify-otp')
-  async verifyOtp(@Body() body: { userId: string; otp: string }) {
+  async verifyOtp(@Body() body: VerifyOtpDto) {
     return await this.authService.verifyOtp(body.userId, body.otp);
   }
 
   @Post('resend-otp')
-  async resendOtp(@Body() body: { userId: string }) {
+  async resendOtp(@Body() body: SendOtpDto) {
     return await this.authService.resendOtp(body.userId);
   }
 
   @Post('forgot-password')
-  async requestPasswordReset(@Body() body: { email: string }) {
+  async requestPasswordReset(@Body() body: ForgotPasswordDto) {
     return await this.authService.requestPasswordReset(body.email);
   }
 
   @Post('reset-password')
-  async resetPasswordWithOtp(@Body() body: { email: string; otp: string; newPassword: string }) {
+  async resetPasswordWithOtp(@Body() body: ResetPasswordDto) {
     return await this.authService.resetPasswordWithOtp(body.email, body.otp, body.newPassword);
   }
 
@@ -268,7 +275,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   async verifyAuthenticatedOtp(
     @Req() req: any,
-    @Body() body: { otp: string },
+    @Body() body: VerifyAuthenticatedOtpDto,
   ) {
     return await this.authService.verifyOtp(req.user.userId, body.otp);
   }

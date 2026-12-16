@@ -19,8 +19,7 @@ import { NotificationModule } from '../notification/notification.module';
 import { InviteModule } from '../invite/invite.module';
 import { UploadModule } from '../upload/upload.module';
 import { RedisModule } from '../redis/redis.module';
-import { diskStorage } from 'multer';
-import { extname } from 'path';
+import { memoryStorage } from 'multer';
 
 @Module({
   controllers: [ChatModerationController],
@@ -40,40 +39,12 @@ import { extname } from 'path';
     UploadModule,
     RedisModule,
     MulterModule.register({
-      storage: diskStorage({
-        destination: './uploads',
-        filename: (req, file, callback) => {
-          const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-          const ext = extname(file.originalname);
-          callback(null, `${file.fieldname}-${uniqueSuffix}${ext}`);
-        },
-      }),
+      // Never trust client MIME/extension here. Content validation happens in
+      // UploadService when the buffer is stored.
+      storage: memoryStorage(),
       limits: {
         fileSize: 10 * 1024 * 1024, // 10MB
-      },
-      fileFilter: (req, file, callback) => {
-        // Allow images, documents, and archives
-        const allowedMimes = [
-          'image/jpeg',
-          'image/png',
-          'image/gif',
-          'image/webp',
-          'application/pdf',
-          'application/msword',
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          'application/zip',
-          'application/x-zip-compressed',
-          'audio/mpeg',
-          'audio/wav',
-          'audio/ogg',
-          'audio/webm',
-        ];
-
-        if (allowedMimes.includes(file.mimetype)) {
-          callback(null, true);
-        } else {
-          callback(new Error('Invalid file type'), false);
-        }
+        files: 1,
       },
     }),
   ],

@@ -15,6 +15,12 @@ import {
   ProfileReportReason,
 } from '../schemas/profile-report.schema';
 import { ReportService } from './report.service';
+import {
+  LiftPlatformBlockDto,
+  ResolveReportDto,
+  SubmitMessageReportDto,
+  SubmitProfileReportDto,
+} from './dto/report.dto';
 
 @Controller('api/reports')
 @UseGuards(JwtAuthGuard)
@@ -24,12 +30,7 @@ export class ReportController {
   @Post()
   submitReport(
     @Req() req: any,
-    @Body()
-    body: {
-      username: string;
-      reason: ProfileReportReason;
-      details?: string;
-    },
+    @Body() body: SubmitProfileReportDto,
   ) {
     return this.reportService.submitReport(
       req.user.username,
@@ -42,12 +43,7 @@ export class ReportController {
   @Post('message')
   submitMessageReport(
     @Req() req: any,
-    @Body()
-    body: {
-      messageId: string;
-      reason: ProfileReportReason;
-      details?: string;
-    },
+    @Body() body: SubmitMessageReportDto,
   ) {
     return this.reportService.submitMessageReport(
       req.user.username,
@@ -128,7 +124,7 @@ export class ReportController {
   unbanUser(
     @Req() req: any,
     @Param('username') username: string,
-    @Body() body: { note?: string },
+    @Body() body: LiftPlatformBlockDto,
     @Query('room') roomName?: string,
   ) {
     return this.reportService.liftBan(req.user.username, username, body?.note, roomName);
@@ -138,7 +134,7 @@ export class ReportController {
   unsuspendUser(
     @Req() req: any,
     @Param('username') username: string,
-    @Body() body: { note?: string },
+    @Body() body: LiftPlatformBlockDto,
     @Query('room') roomName?: string,
   ) {
     return this.reportService.liftSuspension(req.user.username, username, body?.note, roomName);
@@ -193,13 +189,7 @@ export class ReportController {
   resolveReport(
     @Req() req: any,
     @Param('id') id: string,
-    @Body()
-    body: {
-      action: ProfileReportAction;
-      durationDays?: number;
-      note?: string;
-      notifyReporter?: boolean;
-    },
+    @Body() body: ResolveReportDto,
     @Query('room') roomName?: string,
   ) {
     return this.reportService.resolveReport(

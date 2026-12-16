@@ -3,6 +3,7 @@ import 'dotenv/config';
 import { Socket } from 'socket.io';
 import * as jwt from 'jsonwebtoken';
 import { createClient } from 'redis';
+import { checkSessionRevocation } from '../src/auth/session-check';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET) {
@@ -31,22 +32,28 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }, {} as Record<string, string>);
 }
 
+export function extractSocketToken(handshake: any): string | null {
+    const cookies = parseCookies(handshake?.headers?.cookie);
+    const authorization = handshake?.headers?.authorization;
+    let token =
+        cookies.accessToken ||
+        handshake?.auth?.token ||
+        (typeof authorization === 'string' ? authorization.split(' ')[1] : undefined) ||
+        null;
+    // Catch stringified nulls/undefined often sent by frontend local storage.
+    // Query-string tokens are intentionally not accepted: URLs leak into logs.
+    if (token === 'null' || token === 'undefined' || token === '') {
+        token = null;
+    }
+    return typeof token === 'string' ? token : null;
+}
+
 export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Function) => {
     try {
-        // Get token from cookie header first, then fallback to auth/headers/query
         const cookies = parseCookies(socket.handshake.headers.cookie);
-        let token =
-            cookies.accessToken ||
-            socket.handshake.auth?.token ||
-            socket.handshake.headers.authorization?.split(' ')[1] ||
-            (socket.handshake.query?.token as string);
+        const token = extractSocketToken(socket.handshake);
         const refreshCookie = cookies.refreshToken;
         const registeredClient = socket.handshake.auth?.registered === true;
-
-        // Catch stringified nulls/undefined often sent by frontend local storage
-        if (token === 'null' || token === 'undefined' || token === '') {
-            token = null;
-        }
 
         if (!token) {
             if (refreshCookie || registeredClient) {
@@ -69,21 +76,18 @@ export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Fu
             return next(new Error('auth_invalid_token'));
         }
 
-        if (redisRateClient && redisRateClient.isOpen && decoded.userId) {
-            const deletedAccount = await redisRateClient.get(`account_deleted:${decoded.userId}`);
-            if (deletedAccount) {
+        const revocation = await checkSessionRevocation(redisRateClient, decoded);
+        if (!revocation.ok) {
+            if (revocation.reason === 'unavailable') {
+                socket.data.authError = 'Authentication temporarily unavailable';
+                return next(new Error('auth_unavailable'));
+            }
+            if (revocation.reason === 'deleted') {
                 socket.data.authError = 'Account has been deleted';
                 return next(new Error('auth_account_deleted'));
             }
-            const invalidatedAt = Number(await redisRateClient.get(`session_invalidated:${decoded.userId}`) || 0);
-            if (invalidatedAt && Number(decoded.iat || 0) * 1000 <= invalidatedAt) {
-                socket.data.authError = 'Session invalidated';
-                return next(new Error('auth_expired'));
-            }
-            if (decoded.sid && await redisRateClient.get(`session_revoked:${decoded.sid}`)) {
-                socket.data.authError = 'Session revoked';
-                return next(new Error('auth_expired'));
-            }
+            socket.data.authError = revocation.reason === 'revoked' ? 'Session revoked' : 'Session invalidated';
+            return next(new Error('auth_expired'));
         }
 
         // Attach user info to socket

@@ -289,8 +289,8 @@ export default function AccountSettings({
                 </div>
                 <form onSubmit={changePassword} className="space-y-2">
                     <input aria-label={t('Current password')} className={inputClass} style={inputStyle} type="password" autoComplete="current-password" placeholder={t('Current password')} value={currentPassword} required onChange={event => setCurrentPassword(event.target.value)} />
-                    <input aria-label={t('New password')} className={inputClass} style={inputStyle} type="password" autoComplete="new-password" placeholder={t('New password (at least 6 characters)')} minLength={6} value={newPassword} required onChange={event => setNewPassword(event.target.value)} />
-                    <input aria-label={t('Confirm new password')} className={inputClass} style={inputStyle} type="password" autoComplete="new-password" placeholder={t('Confirm new password')} minLength={6} value={confirmPassword} required onChange={event => setConfirmPassword(event.target.value)} />
+                    <input aria-label={t('New password')} className={inputClass} style={inputStyle} type="password" autoComplete="new-password" placeholder={t('New password (at least 12 characters)')} minLength={12} value={newPassword} required onChange={event => setNewPassword(event.target.value)} />
+                    <input aria-label={t('Confirm new password')} className={inputClass} style={inputStyle} type="password" autoComplete="new-password" placeholder={t('Confirm new password')} minLength={12} value={confirmPassword} required onChange={event => setConfirmPassword(event.target.value)} />
                     <button className={buttonClass} style={{ backgroundColor: 'var(--accent-color)' }} disabled={!!busyAction}>
                         {busyAction === 'password' ? <Loader2 className="h-4 w-4 animate-spin" /> : t('Change password')}
                     </button>

@@ -18,6 +18,7 @@ import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ProblemReportService } from './problem-report.service';
+import { AdminUpdateProblemReportDto, SubmitProblemReportDto } from './dto/problem-report.dto';
 
 const MAX_SCREENSHOT_SIZE = 5 * 1024 * 1024;
 
@@ -41,7 +42,7 @@ export class ProblemReportController {
   )
   submitReport(
     @Req() req: any,
-    @Body() body: Record<string, any>,
+    @Body() body: SubmitProblemReportDto,
     @UploadedFiles() files?: { attachments?: Express.Multer.File[] },
   ) {
     return this.problemReportService.submitReport(req.user, body, files?.attachments || []);
@@ -69,7 +70,7 @@ export class ProblemReportController {
   }
 
   @Patch('admin/:id')
-  async adminUpdate(@Req() req: any, @Param('id') id: string, @Body() body: Record<string, any>) {
+  async adminUpdate(@Req() req: any, @Param('id') id: string, @Body() body: AdminUpdateProblemReportDto) {
     await this.problemReportService.requirePlatformAdmin(req.user);
     return this.problemReportService.adminUpdate(req.user, id, body);
   }

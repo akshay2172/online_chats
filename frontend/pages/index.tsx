@@ -187,8 +187,8 @@ export default function Home() {
       return;
     }
     
-    if (password.length < 6) {
-      addToast('Password must be at least 6 characters');
+    if (password.length < 12) {
+      addToast('Password must be at least 12 characters');
       return;
     }
     
@@ -353,8 +353,8 @@ export default function Home() {
       addToast('Enter the 6-digit code from your email.');
       return;
     }
-    if (newPassword.length < 6) {
-      addToast('Your new password must be at least 6 characters long.');
+    if (newPassword.length < 12) {
+      addToast('Your new password must be at least 12 characters long.');
       return;
     }
     if (newPassword !== confirmNewPassword) {
@@ -667,9 +667,9 @@ export default function Home() {
               <input
                 id="new-password"
                 type="password"
-                placeholder="New password (at least 6 characters)"
+                placeholder="New password (at least 12 characters)"
                 autoComplete="new-password"
-                minLength={6}
+                minLength={12}
                 required
                 className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
                 value={newPassword}
@@ -681,7 +681,7 @@ export default function Home() {
                 type="password"
                 placeholder="Confirm new password"
                 autoComplete="new-password"
-                minLength={6}
+                minLength={12}
                 required
                 className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
                 value={confirmNewPassword}

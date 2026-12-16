@@ -2,25 +2,44 @@
 import 'dotenv/config';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
-import { join } from 'path';
+import { join, extname, basename } from 'path';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { ValidationPipe } from '@nestjs/common';
 import helmet from 'helmet';
 import * as cookieParser from 'cookie-parser';
+import { getAllowedOrigins } from './utils/allowed-origins';
+import { csrfOriginProtection } from './utils/csrf-origin.middleware';
+
+const INLINE_UPLOAD_EXTENSIONS = new Set([
+  '.jpg', '.jpeg', '.png', '.gif', '.webp', '.mp3', '.wav', '.ogg', '.mp4', '.webm', '.mov', '.m4a',
+]);
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
-  
-  // Security headers with Helmet
+  const allowedOrigins = getAllowedOrigins();
+  const isProduction = process.env.NODE_ENV === 'production';
+
+  // Security headers with Helmet. Scripts are self-only; inline script use is
+  // not needed by the API. Network/image origins are restricted to the
+  // configured frontend origins and HTTPS in production.
+  const connectSources = [
+    "'self'",
+    ...allowedOrigins,
+    ...allowedOrigins.map((origin) => origin.replace(/^http/, 'ws')),
+  ];
+  const imageSources = ["'self'", 'data:', 'blob:', 'https:', ...(isProduction ? [] : ['http:'])];
   app.use(helmet({
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'"],
+        scriptSrc: ["'self'"],
         styleSrc: ["'self'", "'unsafe-inline'"],
-        imgSrc: ["'self'", "data:", "blob:", "http:", "https:"],
-        connectSrc: ["'self'", "ws:", "wss:", "http:", "https:"],
+        imgSrc: imageSources,
+        connectSrc: connectSources,
         frameAncestors: ["'none'"],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
       },
     },
     crossOriginEmbedderPolicy: false,
@@ -30,22 +49,31 @@ async function bootstrap() {
   const cookieParserFn: any = typeof cookieParser === 'function' ? cookieParser : (cookieParser as any).default || cookieParser;
   app.use(cookieParserFn());
 
+  // Reject cross-site cookie-authenticated mutations (CSRF defense).
+  app.use(csrfOriginProtection);
+
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
 
-  // Serve static files with proper headers
+  // Serve static files with safe headers so uploaded content cannot run as
+  // active content in the application origin.
   app.useStaticAssets(join(process.cwd(), 'uploads'), {
     prefix: '/uploads/',
-    setHeaders: (res) => {
+    setHeaders: (res, filePath) => {
       res.set('Access-Control-Allow-Origin', '*');
       res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.set('Content-Security-Policy', "default-src 'none'; sandbox");
+      const extension = extname(filePath).toLowerCase();
+      if (!INLINE_UPLOAD_EXTENSIONS.has(extension)) {
+        const safeName = basename(filePath).replace(/["\\\r\n]/g, '_');
+        res.set('Content-Disposition', `attachment; filename="${safeName}"`);
+      }
     },
   });
 
   // Enhanced CORS configuration for cookies
-  const allowedOrigins = process.env.ALLOWED_ORIGINS
-    ?.split(',').map(origin => origin.trim()).filter(Boolean);
   app.enableCors({
-    origin: allowedOrigins?.length ? allowedOrigins : ['http://localhost:3000'],
+    origin: allowedOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],

@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { AppealService } from './appeal.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { ReviewAppealDto, SubmitAppealDto } from './dto/appeal.dto';
 
 @Controller('appeals')
 @UseGuards(JwtAuthGuard)
@@ -27,7 +28,7 @@ export class AppealController {
     @HttpCode(HttpStatus.CREATED)
     async submitAppeal(
         @Req() req: any,
-        @Body() body: { reason: string },
+        @Body() body: SubmitAppealDto,
     ) {
         const username = req.user?.username;
         return this.appealService.submitAppeal(username, body.reason);
@@ -71,7 +72,7 @@ export class AppealController {
     async reviewAppeal(
         @Req() req: any,
         @Param('id') id: string,
-        @Body() body: { decision: 'approved' | 'rejected'; adminNote?: string },
+        @Body() body: ReviewAppealDto,
     ) {
         const username = req.user?.username;
         return this.appealService.reviewAppeal(id, username, body.decision, body.adminNote);

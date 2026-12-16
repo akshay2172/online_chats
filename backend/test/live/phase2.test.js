@@ -4,6 +4,9 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const sharp = require('sharp');
 const { createClient } = require('redis');
 const { BASE, MONGO, HttpClient, LiveSocket, signup, login, uniqueName } = require('./helpers');
 
@@ -999,13 +1002,15 @@ test('OTP: signup, verify the email code from Redis, and reject code reuse', asy
   const sent = await client.post('/api/auth/send-otp', { userId });
   assert.equal(sent.status, 201, `${sent.status} ${JSON.stringify(sent.data)}`);
 
-  const otp = await readRedis(`otp:${userId}`);
-  assert.ok(otp, 'the OTP must be stored in Redis');
-  assert.match(otp, /^\d{6}$/);
+  const storedOtpHash = await readRedis(`otp:${userId}`);
+  assert.ok(storedOtpHash, 'the OTP hash must be stored in Redis');
+  assert.match(storedOtpHash, /^[a-f0-9]{64}$/, 'Redis must store a keyed hash, not the plaintext OTP');
 
   const mail = await latestMailFor(email);
   assert.ok(mail, 'the verification email must be delivered');
-  assert.equal(codeFromMail(mail), otp, 'the emailed code must match the stored code');
+  const otp = codeFromMail(mail);
+  assert.match(otp, /^\d{6}$/, 'the emailed code must be six digits');
+  assert.notEqual(otp, storedOtpHash, 'the plaintext OTP must not be stored in Redis');
 
   const bad = await client.post('/api/auth/verify-otp', { userId, otp: '000000' });
   assert.equal(bad.status, 400);
@@ -1029,12 +1034,14 @@ test('OTP: password reset flow works with the emailed code', async () => {
   const requested = await client.post('/api/auth/forgot-password', { email });
   assert.ok(okStatus(requested.status), `${requested.status} ${JSON.stringify(requested.data)}`);
   const otpKey = `password_reset_otp:${sha256(email)}`;
-  const storedOtp = await readRedis(otpKey);
-  assert.ok(storedOtp, 'the reset code must stay stored');
+  const storedOtpHash = await readRedis(otpKey);
+  assert.ok(storedOtpHash, 'the reset code hash must stay stored');
+  assert.match(storedOtpHash, /^[a-f0-9]{64}$/, 'Redis must store a keyed hash, not the plaintext reset code');
   const mail = await latestMailFor(email);
   assert.ok(mail, 'the reset email must be delivered');
   const otp = codeFromMail(mail);
-  assert.equal(otp, storedOtp, 'the emailed reset code must match the stored code');
+  assert.match(otp, /^\d{6}$/);
+  assert.notEqual(otp, storedOtpHash, 'the plaintext reset code must not be stored in Redis');
 
   const wrong = await client.post('/api/auth/reset-password', { email, otp: '111111', newPassword: 'NewPass!2345' });
   assert.equal(wrong.status, 400);
@@ -1809,6 +1816,15 @@ test('PROBLEM REPORTS: authentication, validation and persistence', async () => 
   assert.match(String(res.data.message), /Description is required/i);
 
   const title = `Messages do not load ${Date.now()}`;
+  // Mass-assignment attempts must be rejected by runtime DTO validation.
+  const massAssignment = await submitProblemReport(clients.alice, {
+    title: `Mass assignment attempt ${Date.now()}`,
+    description: 'This report tries to set admin-only fields.',
+    status: 'resolved',
+    assignedTo: users.erin,
+    internalNotes: [{ note: 'should be ignored' }],
+  });
+  assert.equal(massAssignment.status, 400, 'unknown problem report fields must be rejected');
   const created = await submitProblemReport(clients.alice, {
     title,
     description: 'After refresh the direct message list is empty.',
@@ -1825,10 +1841,6 @@ test('PROBLEM REPORTS: authentication, validation and persistence', async () => 
       accessToken: 'must-not-be-stored',
       password: 'must-not-be-stored',
     }),
-    // Mass-assignment attempts must be ignored.
-    status: 'resolved',
-    assignedTo: users.erin,
-    internalNotes: [{ note: 'should be ignored' }],
   });
   assert.equal(created.status, 201, JSON.stringify(created.data));
   assert.equal(created.data.success, true);
@@ -2082,4 +2094,160 @@ test('PROBLEM REPORTS: submissions are rate limited', async () => {
     description: 'This report should be blocked by the hourly limit.',
   });
   assert.equal(blocked.status, 429);
+});
+
+// ------------------------------------------------------------------ SECURITY HARDENING
+
+test('SECURITY: unsafe cookie-authenticated requests require an allowed Origin', async () => {
+  const evil = await clients.alice.request('/api/auth/privacy', {
+    method: 'PATCH',
+    body: { dmPrivacy: 'everyone' },
+    headers: { origin: 'https://evil.example' },
+  });
+  assert.equal(evil.status, 403, 'untrusted origin must be rejected');
+
+  const missingOrigin = await fetch(`${BASE}/api/auth/privacy`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie: clients.alice.cookieHeader() },
+    body: JSON.stringify({ dmPrivacy: 'everyone' }),
+  });
+  assert.equal(missingOrigin.status, 403, 'cookie mutation without origin must be rejected');
+
+  const simpleRequest = await fetch(`${BASE}/api/auth/privacy`, {
+    method: 'PATCH',
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      origin: 'https://evil.example',
+      cookie: clients.alice.cookieHeader(),
+    },
+    body: 'dmPrivacy=everyone',
+  });
+  assert.equal(simpleRequest.status, 403, 'simple form requests must also be blocked');
+
+  const allowed = await clients.alice.patch('/api/auth/privacy', { dmPrivacy: 'everyone' });
+  assert.equal(allowed.status, 200, 'trusted frontend origin must still work');
+});
+
+test('SECURITY: developer login is disabled and socket query-string tokens are refused', async () => {
+  const dev = await new HttpClient().post('/api/auth/dev-owner-login', { secret: 'anything' });
+  assert.equal(dev.status, 403, 'developer login must be disabled by default');
+
+  const { io } = require('socket.io-client');
+  const socket = io(BASE, {
+    transports: ['websocket'],
+    query: { token: clients.alice.cookies.accessToken },
+    extraHeaders: { Origin: 'http://localhost:3000' },
+    reconnection: false,
+    forceNew: true,
+  });
+  try {
+    const joined = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('query-token socket timeout')), 8000);
+      socket.on('connect', () => {
+        socket.emit('joinRoom', { room: rooms.pub, username: 'querytokenuser' });
+      });
+      socket.on('roomJoined', (payload) => { clearTimeout(timer); resolve(payload); });
+      socket.on('connect_error', (error) => { clearTimeout(timer); reject(error); });
+    });
+    assert.equal(joined.isGuest, true, 'query-string token must not authenticate a socket');
+    assert.match(joined.username, /^Guest_/);
+  } finally {
+    socket.disconnect();
+  }
+});
+
+test('SECURITY: link preview rejects private, local, credentialed, and non-HTTP URLs', async () => {
+  const urls = [
+    'http://127.0.0.1:3001/api/auth/account',
+    'http://localhost:3001/',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://[::1]/',
+    'http://user:pass@example.com/',
+    'file:///etc/passwd',
+    'http://example.com:8080/',
+  ];
+  for (const url of urls) {
+    const res = await fetch(`${BASE}/api/link-preview?url=${encodeURIComponent(url)}`, {
+      headers: { origin: 'http://localhost:3000' },
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.success, false, `${url} must not return a preview`);
+  }
+});
+
+test('SECURITY: upload rejects spoofed content and serves valid uploads with safe headers', async () => {
+  const htmlForm = new FormData();
+  htmlForm.append('file', new Blob(['<html><script>alert(1)</script></html>'], { type: 'image/jpeg' }), 'evil.jpg');
+  const htmlRes = await fetch(`${BASE}/api/upload`, {
+    method: 'POST',
+    headers: { origin: 'http://localhost:3000', cookie: clients.alice.cookieHeader() },
+    body: htmlForm,
+  });
+  assert.ok([400, 415, 422].includes(htmlRes.status), `spoofed html got ${htmlRes.status}`);
+
+  const svgForm = new FormData();
+  svgForm.append('file', new Blob(['<svg xmlns="http://www.w3.org/2000/svg"></svg>'], { type: 'image/svg+xml' }), 'evil.svg');
+  const svgRes = await fetch(`${BASE}/api/upload`, {
+    method: 'POST',
+    headers: { origin: 'http://localhost:3000', cookie: clients.alice.cookieHeader() },
+    body: svgForm,
+  });
+  assert.ok([400, 415, 422].includes(svgRes.status), `svg upload got ${svgRes.status}`);
+
+  const png = await sharp({
+    create: { width: 2, height: 2, channels: 3, background: { r: 255, g: 0, b: 0 } },
+  }).png().toBuffer();
+  const pngForm = new FormData();
+  pngForm.append('file', new Blob([png], { type: 'image/png' }), 'valid.png');
+  const pngRes = await fetch(`${BASE}/api/upload`, {
+    method: 'POST',
+    headers: { origin: 'http://localhost:3000', cookie: clients.alice.cookieHeader() },
+    body: pngForm,
+  });
+  if (pngRes.status !== 201) {
+    assert.fail(`valid png upload got ${pngRes.status}: ${await pngRes.text()}`);
+  }
+  const uploaded = await pngRes.json();
+  assert.match(uploaded.url, /^\/uploads\/\d+-[a-f0-9]{32}\.png$/);
+  assert.equal(uploaded.mimetype, 'image/png');
+  assert.equal(uploaded.url.includes('valid.png'), false, 'server filenames must be random');
+
+  const served = await fetch(`${BASE}${uploaded.url}`);
+  assert.equal(served.status, 200);
+  assert.equal(served.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(served.headers.get('content-security-policy') || '', /default-src 'none'/);
+  await fs.promises.unlink(path.join(process.cwd(), 'uploads', uploaded.filename)).catch(() => undefined);
+});
+
+test('SECURITY: signup and password reset enforce the 12-character password policy', async () => {
+  const username = uniqueName('pwp');
+  const email = `${username}@qa.test`;
+  const client = new HttpClient();
+  const short = await signup(client, username, email, 'Passw0rd!23');
+  assert.equal(short.status, 400, '11-character password must be rejected');
+  const accepted = await signup(client, username, email, PASSWORD);
+  assert.equal(accepted.status, 201, JSON.stringify(accepted.data));
+  const requested = await client.post('/api/auth/forgot-password', { email });
+  assert.ok(okStatus(requested.status));
+  const resetShort = await client.post('/api/auth/reset-password', {
+    email,
+    otp: '123456',
+    newPassword: 'short-password',
+  });
+  assert.equal(resetShort.status, 400, 'reset must use the same policy');
+});
+
+test('SECURITY: security headers enforce a strict script CSP and nosniff', async () => {
+  const res = await fetch(`${BASE}/api/auth/account`, { headers: { origin: 'http://localhost:3000' } });
+  const csp = res.headers.get('content-security-policy') || '';
+  assert.match(csp, /script-src 'self'/);
+  assert.equal(/script-src[^;]*unsafe-inline/.test(csp), false, 'script-src must not allow unsafe-inline');
+  const connectDirective = csp.split(';').map((part) => part.trim()).find((part) => part.startsWith('connect-src'));
+  assert.ok(connectDirective, 'connect-src directive must be present');
+  const connectTokens = connectDirective.split(/\s+/).slice(1);
+  assert.equal(connectTokens.includes('http:'), false, 'connect-src must not allow all http origins');
+  assert.equal(connectTokens.includes('https:'), false, 'connect-src must not allow all https origins');
+  assert.ok(connectTokens.includes('http://localhost:3000'), 'configured frontend origin must be allowed');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
 });

@@ -1,4 +1,4 @@
-import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -15,10 +15,12 @@ import { Notification, NotificationSchema } from '../schemas/notification.schema
 import { Invite, InviteSchema } from '../schemas/invite.schema';
 import { Appeal, AppealSchema } from '../schemas/appeal.schema';
 import { RefreshSession, RefreshSessionSchema } from '../schemas/refresh-session.schema';
-import { authRateLimiter } from './auth-rate-limit.middleware';
+import { authRateLimiter, devLoginRateLimiter } from './auth-rate-limit.middleware';
+import { ChatModule } from '../chat/chat.module';
 
 @Module({
   imports: [
+    ChatModule,
     MongooseModule.forFeature([
       { name: User.name, schema: UserSchema },
       { name: Message.name, schema: MessageSchema },
@@ -40,5 +42,9 @@ import { authRateLimiter } from './auth-rate-limit.middleware';
 export class AuthModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     consumer.apply(authRateLimiter).forRoutes(AuthController);
+    consumer.apply(devLoginRateLimiter).forRoutes({
+      path: 'api/auth/dev-owner-login',
+      method: RequestMethod.POST,
+    });
   }
 }

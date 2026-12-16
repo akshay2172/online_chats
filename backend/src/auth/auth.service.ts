@@ -1,5 +1,5 @@
 // backend/auth/auth.service.ts
-import { Injectable, BadRequestException, UnauthorizedException, NotFoundException, ForbiddenException, ConflictException } from '@nestjs/common';
+import { Injectable, BadRequestException, UnauthorizedException, NotFoundException, ForbiddenException, ConflictException, ServiceUnavailableException, Inject, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { User, UserDocument } from '../schemas/user.schema';
@@ -15,11 +15,17 @@ import { Invite, InviteDocument } from '../schemas/invite.schema';
 import { Appeal, AppealDocument } from '../schemas/appeal.schema';
 import * as bcrypt from 'bcrypt';
 import * as jwt from 'jsonwebtoken';
-import { createHash, randomInt, randomUUID, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { RefreshSession, RefreshSessionDocument } from '../schemas/refresh-session.schema';
 import { EmailService } from './email.service';
 import { RedisService } from '../redis/redis.service';
 import { InputSanitizer } from '../utils/input-sanitizer';
+import { CHAT_GATEWAY, ChatNotificationGateway } from '../chat/chat-gateway.token';
+import {
+  assertDevLoginConfiguration,
+  getPasswordPolicyError,
+  secretsMatch,
+} from './auth-security';
 
 @Injectable()
 export class AuthService {
@@ -44,6 +50,8 @@ export class AuthService {
     @InjectModel(RefreshSession.name) private refreshSessionModel: Model<RefreshSessionDocument>,
     private readonly emailService: EmailService,
     private readonly redisService: RedisService,
+    @Optional() @Inject(CHAT_GATEWAY)
+    private readonly chatGateway?: ChatNotificationGateway,
   ) {
     const jwtSecret = process.env.JWT_SECRET;
     if (!jwtSecret) {
@@ -57,6 +65,40 @@ export class AuthService {
 
     this.JWT_SECRET = jwtSecret;
     this.JWT_REFRESH_SECRET = jwtRefreshSecret;
+    assertDevLoginConfiguration();
+  }
+
+  private async disconnectUserSockets(username?: string): Promise<void> {
+    if (!username || !this.chatGateway) return;
+    try {
+      await this.chatGateway.disconnectUserSockets(username);
+    } catch {
+      // Session revocation already succeeded; a socket disconnect failure must not hide it.
+    }
+  }
+
+  private otpHashKey(): string {
+    return process.env.OTP_SECRET || this.JWT_SECRET;
+  }
+
+  private hashOtp(otp: string): string {
+    return createHmac('sha256', this.otpHashKey()).update(otp).digest('hex');
+  }
+
+  private otpMatches(storedHash: string, otp: unknown): boolean {
+    if (typeof otp !== 'string' || !/^\d{6}$/.test(otp)) return false;
+    if (typeof storedHash !== 'string' || !/^[a-f0-9]{64}$/i.test(storedHash)) return false;
+    const left = Buffer.from(storedHash, 'hex');
+    const right = Buffer.from(this.hashOtp(otp), 'hex');
+    return left.length === right.length && timingSafeEqual(left, right);
+  }
+
+  private async consumeOtpAtomically(key: string, expectedHash: string): Promise<boolean> {
+    const result = await this.redis.eval(
+      'local value = redis.call("GET", KEYS[1]); if value == ARGV[1] then redis.call("DEL", KEYS[1]); return 1 else return 0 end',
+      { keys: [key], arguments: [expectedHash] },
+    );
+    return Number(result) === 1;
   }
 
   private get redis() {
@@ -64,6 +106,10 @@ export class AuthService {
   }
 
   async signup(userData: any) {
+    const policyError = getPasswordPolicyError(userData.password);
+    if (policyError) {
+      throw new BadRequestException(policyError);
+    }
     const existingUsername = await this.userModel.findOne({ username: userData.username });
     if (existingUsername) {
       throw new BadRequestException('Username already exists. Please choose a different one.');
@@ -151,7 +197,12 @@ export class AuthService {
     }
 
     const requiredSecret = process.env.DEV_LOGIN_SECRET;
-    if (requiredSecret && secret !== requiredSecret) {
+    // A missing secret must never disable verification. Fail closed.
+    const minimumLength = process.env.NODE_ENV === 'production' ? 32 : 16;
+    if (!requiredSecret || requiredSecret.length < minimumLength) {
+      throw new ForbiddenException('Developer login is not configured.');
+    }
+    if (!secretsMatch(requiredSecret, secret)) {
       throw new UnauthorizedException('Invalid developer login secret.');
     }
 
@@ -204,6 +255,7 @@ export class AuthService {
         username,
         isOwner, // For frontend badge display only — never trusted server-side
         type: 'access',
+        jti: randomUUID(),
         ...(sessionId ? { sid: sessionId } : {}),
         iat: Math.floor(Date.now() / 1000)
       },
@@ -287,12 +339,14 @@ export class AuthService {
 
   async revokeRefreshToken(userId: string): Promise<void> {
     const sessions = await this.refreshSessionModel.find({ userId }).select('sessionId').lean().exec();
-    if (this.redis.isOpen) {
-      await Promise.all(sessions.map(session =>
-        this.redis.set(`session_revoked:${session.sessionId}`, Date.now().toString(), { EX: 15 * 60 })
-          .catch(() => undefined),
-      ));
+    if (!this.redis.isOpen) {
+      throw new ServiceUnavailableException('Session revocation is temporarily unavailable. Please try again.');
     }
+    // Write revocation records first. If this fails, keep the session rows so the
+    // caller can retry instead of reporting a logout that never took effect.
+    await Promise.all(sessions.map(session =>
+      this.redis.set(`session_revoked:${session.sessionId}`, Date.now().toString(), { EX: 15 * 60 }),
+    ));
     await Promise.all([
       this.refreshSessionModel.deleteMany({ userId }).exec(),
       this.userModel.findByIdAndUpdate(userId, { $unset: { refreshToken: 1 } }).exec(),
@@ -427,7 +481,8 @@ export class AuthService {
       if (
         error instanceof UnauthorizedException ||
         error instanceof NotFoundException ||
-        error instanceof ForbiddenException
+        error instanceof ForbiddenException ||
+        error instanceof ServiceUnavailableException
       ) {
         throw error;
       }
@@ -437,10 +492,11 @@ export class AuthService {
 
   // Logout - revoke refresh token
   async revokeSession(userId: string, sessionId: string): Promise<void> {
-    await this.refreshSessionModel.deleteOne({ userId, sessionId }).exec();
-    if (this.redis.isOpen) {
-      await this.redis.set(`session_revoked:${sessionId}`, Date.now().toString(), { EX: 15 * 60 }).catch(() => undefined);
+    if (!this.redis.isOpen) {
+      throw new ServiceUnavailableException('Session revocation is temporarily unavailable. Please try again.');
     }
+    await this.redis.set(`session_revoked:${sessionId}`, Date.now().toString(), { EX: 15 * 60 });
+    await this.refreshSessionModel.deleteOne({ userId, sessionId }).exec();
   }
 
   async logout(accessToken?: string, refreshToken?: string): Promise<void> {
@@ -460,6 +516,8 @@ export class AuthService {
     if (!claims?.userId) return;
     if (claims.sid) {
       await this.revokeSession(claims.userId, claims.sid);
+      const sessionUser = await this.userModel.findById(claims.userId).select('username').lean().catch(() => null);
+      await this.disconnectUserSockets((sessionUser as { username?: string } | null)?.username);
       return;
     }
     const user = await this.userModel.findById(claims.userId).select('+refreshToken').exec();
@@ -480,17 +538,20 @@ export class AuthService {
       throw new BadRequestException('Incorrect current password');
     }
 
-    if (!newPassword || newPassword.length < 6) {
-      throw new BadRequestException('New password must be at least 6 characters long');
+    const policyError = getPasswordPolicyError(newPassword);
+    if (policyError) {
+      throw new BadRequestException(policyError);
     }
 
     const hashedPassword = await this.hashPassword(newPassword);
-    user.password = hashedPassword;
-    await user.save();
 
-    // Invalidate refresh token & session
+    // Invalidate sessions before changing the password so an outage cannot leave
+    // old access tokens valid after the password update succeeds.
     await this.revokeRefreshToken(userId);
     await this.redis.set(`session_invalidated:${userId}`, Date.now().toString(), { EX: 86400 });
+    user.password = hashedPassword;
+    await user.save();
+    await this.disconnectUserSockets(user.username);
 
     return { message: 'Password changed successfully. Please log in again with your new password.' };
   }
@@ -732,6 +793,7 @@ export class AuthService {
     await this.redis.set(`account_deleted:${userId}`, '1', { EX: 15 * 60 });
     await this.revokeRefreshToken(userId);
     await this.redis.set(`session_invalidated:${userId}`, Date.now().toString(), { EX: 86400 });
+    await this.disconnectUserSockets(user.username);
     await this.friendRequestModel.deleteMany({ $or: [{ from: user.username }, { to: user.username }] }).exec();
     await this.notificationModel.deleteMany({ recipientUsername: user.username }).exec();
     await this.userModel.deleteOne({ _id: userId }).exec();
@@ -883,8 +945,8 @@ export class AuthService {
 
     if (user) {
       const otp = randomInt(100000, 1000000).toString();
-      await this.redis.set(`password_reset_otp:${emailHash}`, otp, { EX: 600 });
-      await this.redis.del(`password_reset_verify_attempts:${emailHash}`);
+      await this.redis.set(`password_reset_otp:${emailHash}`, this.hashOtp(otp), { EX: 600 });
+      // Keep the verification-attempt budget across resends so a new code cannot reset it.
       const sent = await this.emailService.sendPasswordResetOtpEmail(user.email, otp);
       if (!sent) await this.redis.del(`password_reset_otp:${emailHash}`);
     }
@@ -893,8 +955,9 @@ export class AuthService {
   }
 
   async resetPasswordWithOtp(email: string, otp: string, newPassword: string): Promise<{ message: string }> {
-    if (typeof newPassword !== 'string' || newPassword.length < 6) {
-      throw new BadRequestException('New password must be at least 6 characters long.');
+    const policyError = getPasswordPolicyError(newPassword);
+    if (policyError) {
+      throw new BadRequestException(policyError);
     }
     const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     const emailHash = createHash('sha256').update(normalizedEmail).digest('hex');
@@ -906,7 +969,8 @@ export class AuthService {
       await this.redis.del(otpKey);
       throw new BadRequestException('The code is invalid or expired. Request a new code and try again.');
     }
-    if (typeof otp !== 'string' || !/^\d{6}$/.test(otp) || storedOtp !== otp) {
+    const storedOtpHash = String(storedOtp);
+    if (!this.otpMatches(storedOtpHash, otp)) {
       if (attempts === 0) await this.redis.set(attemptsKey, '1', { EX: 600 });
       else await this.redis.incr(attemptsKey);
       throw new BadRequestException('The code is invalid or expired. Request a new code and try again.');
@@ -918,11 +982,18 @@ export class AuthService {
     });
     if (!user) throw new BadRequestException('The code is invalid or expired. Request a new code and try again.');
 
-    user.password = await this.hashPassword(newPassword);
-    await user.save();
+    const consumed = await this.consumeOtpAtomically(otpKey, storedOtpHash);
+    if (!consumed) {
+      throw new BadRequestException('The code is invalid or expired. Request a new code and try again.');
+    }
+
+    const hashedPassword = await this.hashPassword(newPassword);
     await this.revokeRefreshToken(user._id.toString());
     await this.redis.set(`session_invalidated:${user._id}`, Date.now().toString(), { EX: 86400 });
+    user.password = hashedPassword;
+    await user.save();
     await this.redis.del([otpKey, attemptsKey, `password_reset_attempts:${emailHash}`, `password_reset_cooldown:${emailHash}`]);
+    await this.disconnectUserSockets(user.username);
     return { message: 'Password reset successfully. You can now log in with your new password.' };
   }
   
@@ -945,12 +1016,12 @@ export class AuthService {
       throw new BadRequestException('Too many OTP requests. Please try again later.');
     }
 
-    // Generate 6 digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate 6 digit OTP with a cryptographically secure generator
+    const otp = randomInt(100000, 1000000).toString();
 
-    // Store OTP with 10 minute expiration
+    // Store only a keyed hash of the OTP with 10 minute expiration
     const otpKey = `otp:${userId}`;
-    await this.redis.set(otpKey, otp, { EX: 600 });
+    await this.redis.set(otpKey, this.hashOtp(otp), { EX: 600 });
     
     // Store cooldown (1 minute)
     const cooldownKey = `otp_cooldown:${userId}`;
@@ -966,6 +1037,7 @@ export class AuthService {
     // Send email
     const success = await this.emailService.sendOtpEmail(user.email, otp);
     if (!success) {
+      await this.redis.del(otpKey);
       throw new BadRequestException('Failed to send email. Please try again later.');
     }
 
@@ -994,7 +1066,8 @@ export class AuthService {
       throw new BadRequestException('Too many failed attempts. Please request a new code.');
     }
 
-    if (storedOtp !== otp) {
+    const storedOtpHash = String(storedOtp);
+    if (!this.otpMatches(storedOtpHash, otp)) {
       if (verifyAttempts === 0) {
         await this.redis.set(verifyAttemptsKey, '1', { EX: 600 });
       } else {
@@ -1003,12 +1076,17 @@ export class AuthService {
       throw new BadRequestException('Invalid OTP.');
     }
 
+    // Single-use: consume atomically so two concurrent requests cannot both verify.
+    const consumed = await this.consumeOtpAtomically(otpKey, storedOtpHash);
+    if (!consumed) {
+      throw new BadRequestException('OTP expired or not requested.');
+    }
+
     // Match success!
     user.isVerified = true;
     await user.save();
 
     // Clean up
-    await this.redis.del(otpKey);
     await this.redis.del(verifyAttemptsKey);
     await this.redis.del(`otp_attempts:${userId}`);
     await this.redis.del(`otp_cooldown:${userId}`);

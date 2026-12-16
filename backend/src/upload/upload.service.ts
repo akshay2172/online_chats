@@ -1,155 +1,207 @@
 // backend/upload/upload.service.ts
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, UnsupportedMediaTypeException } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as path from 'path';
 import * as fs from 'fs';
 import { fileTypeFromBuffer } from 'file-type';
+import sharp from 'sharp';
 
-import sharp from 'sharp'; // For image validation
+interface FileRule {
+  kind: 'image' | 'file' | 'audio' | 'video';
+  extensions: string[];
+  declaredMimes: string[];
+}
+
+const FILE_RULES: Record<string, FileRule> = {
+  'image/jpeg': { kind: 'image', extensions: ['jpg', 'jpeg'], declaredMimes: ['image/jpeg', 'image/jpg', 'image/pjpeg'] },
+  'image/png': { kind: 'image', extensions: ['png'], declaredMimes: ['image/png'] },
+  'image/gif': { kind: 'image', extensions: ['gif'], declaredMimes: ['image/gif'] },
+  'image/webp': { kind: 'image', extensions: ['webp'], declaredMimes: ['image/webp'] },
+  'application/pdf': { kind: 'file', extensions: ['pdf'], declaredMimes: ['application/pdf'] },
+  'application/msword': { kind: 'file', extensions: ['doc'], declaredMimes: ['application/msword'] },
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {
+    kind: 'file',
+    extensions: ['docx'],
+    declaredMimes: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  },
+  'application/zip': {
+    kind: 'file',
+    extensions: ['zip'],
+    declaredMimes: ['application/zip', 'application/x-zip-compressed', 'application/x-zip'],
+  },
+  'application/x-cfb': { kind: 'file', extensions: ['doc'], declaredMimes: ['application/msword'] },
+  'audio/mpeg': { kind: 'audio', extensions: ['mp3'], declaredMimes: ['audio/mpeg', 'audio/mp3'] },
+  'audio/wav': { kind: 'audio', extensions: ['wav'], declaredMimes: ['audio/wav', 'audio/x-wav', 'audio/wave'] },
+  'audio/ogg': { kind: 'audio', extensions: ['ogg', 'oga', 'opus'], declaredMimes: ['audio/ogg', 'application/ogg'] },
+  'audio/mp4': { kind: 'audio', extensions: ['m4a', 'mp4'], declaredMimes: ['audio/mp4', 'audio/x-m4a'] },
+  'audio/webm': { kind: 'audio', extensions: ['webm'], declaredMimes: ['audio/webm'] },
+  'video/mp4': { kind: 'video', extensions: ['mp4', 'm4v'], declaredMimes: ['video/mp4'] },
+  'video/webm': { kind: 'video', extensions: ['webm'], declaredMimes: ['video/webm'] },
+  'video/ogg': { kind: 'video', extensions: ['ogv', 'ogg'], declaredMimes: ['video/ogg'] },
+  'video/quicktime': { kind: 'video', extensions: ['mov'], declaredMimes: ['video/quicktime'] },
+};
+
+const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+const MAX_IMAGE_DIMENSION = 5000;
+const MAX_IMAGE_PIXELS = 25_000_000;
 
 @Injectable()
 export class UploadService {
-    private readonly UPLOAD_DIR = './uploads';
-    private readonly AVATAR_DIR = './uploads/avatars';
     private readonly MAX_FILE_SIZE = 30 * 1024 * 1024; // 30MB
-    private readonly ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-    private readonly ALLOWED_FILE_TYPES = [
-        'application/pdf',
-        'application/msword',
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        'application/zip',
-        'application/x-zip-compressed',
-    ];
 
-    private readonly ALLOWED_AUDIO_TYPES = [
-        'audio/mpeg',      // mp3
-        'audio/wav',
-        'audio/mp4',
-        'audio/ogg',
-        'audio/webm',
-    ];
+    private get uploadDir(): string {
+        return path.join(process.cwd(), 'uploads');
+    }
 
-    private readonly ALLOWED_VIDEO_TYPES = [
-        'video/mp4',
-        'video/webm',
-        'video/ogg',
-        'video/quicktime', // .mov
-    ];
+    private get avatarDir(): string {
+        return path.join(this.uploadDir, 'avatars');
+    }
 
-    async validateAndUploadFile(file: Express.Multer.File): Promise<string> {
-        // 1. Check file size
-        if (file.size > this.MAX_FILE_SIZE) {
-            throw new Error('File size exceeds limit (30MB)');
+    private declaredMime(file: Express.Multer.File): string {
+        return String(file.mimetype || '').split(';')[0].trim().toLowerCase();
+    }
+
+    private originalExtension(file: Express.Multer.File): string {
+        const base = path.basename(String(file.originalname || ''));
+        return path.extname(base).replace(/^\./, '').toLowerCase();
+    }
+
+    private validateDeclaredMetadata(
+        file: Express.Multer.File,
+        detectedMime: string,
+        rule: FileRule,
+        options: { enforceDeclaredMime: boolean },
+    ): void {
+        const extension = this.originalExtension(file);
+        if (extension && !rule.extensions.includes(extension)) {
+            throw new UnsupportedMediaTypeException('File extension does not match the file content');
+        }
+        if (!options.enforceDeclaredMime) return;
+        const declared = this.declaredMime(file);
+        // application/octet-stream is a generic fallback some browsers send for
+        // known files; the detected content type still decides acceptance.
+        if (declared && declared !== 'application/octet-stream' && !rule.declaredMimes.includes(declared)) {
+            throw new UnsupportedMediaTypeException('Declared file type does not match the file content');
+        }
+        // Confirm the table entry is reachable for the detected type.
+        if (!FILE_RULES[detectedMime]) {
+            throw new UnsupportedMediaTypeException('Unsupported file format');
+        }
+    }
+
+    private async processImage(buffer: Buffer, mime: string): Promise<Buffer> {
+        let metadata;
+        try {
+            metadata = await sharp(buffer, { animated: mime === 'image/gif', limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
+        } catch {
+            throw new BadRequestException('Invalid or corrupted image file');
+        }
+        if (!metadata.width || !metadata.height) {
+            throw new BadRequestException('Invalid or corrupted image file');
+        }
+        if (metadata.width > MAX_IMAGE_DIMENSION || metadata.height > MAX_IMAGE_DIMENSION) {
+            throw new BadRequestException('Image dimensions exceed limits');
+        }
+        if (metadata.width * metadata.height > MAX_IMAGE_PIXELS) {
+            throw new BadRequestException('Image dimensions exceed limits');
+        }
+        try {
+            const format = mime === 'image/jpeg' ? 'jpeg' : mime === 'image/png' ? 'png' : mime === 'image/gif' ? 'gif' : 'webp';
+            return await sharp(buffer, {
+                animated: format === 'gif' || format === 'webp',
+                limitInputPixels: MAX_IMAGE_PIXELS,
+            })
+                .rotate()
+                .toFormat(format as any)
+                .toBuffer();
+        } catch {
+            throw new BadRequestException('Invalid or corrupted image file');
+        }
+    }
+
+    private async writeStoredFile(directory: string, extension: string, buffer: Buffer): Promise<string> {
+        await fs.promises.mkdir(directory, { recursive: true });
+        const safeExtension = extension.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'bin';
+        const secureFilename = `${Date.now()}-${crypto.randomBytes(16).toString('hex')}.${safeExtension}`;
+        const filePath = path.join(directory, secureFilename);
+        try {
+            await fs.promises.writeFile(filePath, buffer, { mode: 0o600 });
+        } catch (error) {
+            await fs.promises.unlink(filePath).catch(() => undefined);
+            throw error;
+        }
+        return secureFilename;
+    }
+
+    async validateAndUploadFile(file: Express.Multer.File): Promise<{
+        url: string;
+        filename: string;
+        originalName: string;
+        mimetype: string;
+        size: number;
+    }> {
+        if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
+            throw new BadRequestException('No file uploaded');
+        }
+        if (file.size > this.MAX_FILE_SIZE || file.buffer.length > this.MAX_FILE_SIZE) {
+            throw new BadRequestException('File size exceeds limit (30MB)');
         }
 
-        // 2. Validate MIME type using file-type (checks actual file content, not just extension)
-        const fileTypeResult = await fileTypeFromBuffer(file.buffer);
+        const detected = await fileTypeFromBuffer(file.buffer);
+        if (!detected) {
+            throw new UnsupportedMediaTypeException('Unsupported file format');
+        }
+        const rule = FILE_RULES[detected.mime];
+        if (!rule || !rule.extensions.includes(detected.ext.toLowerCase())) {
+            throw new UnsupportedMediaTypeException('File type not allowed');
+        }
+        this.validateDeclaredMetadata(file, detected.mime, rule, { enforceDeclaredMime: true });
 
-
-        if (!fileTypeResult) {
-            throw new Error('Unable to determine file type');
+        const storedBuffer = rule.kind === 'image'
+            ? await this.processImage(file.buffer, detected.mime)
+            : file.buffer;
+        if (storedBuffer.length > this.MAX_FILE_SIZE) {
+            throw new BadRequestException('File size exceeds limit (30MB)');
         }
 
-        const isAllowedImage = this.ALLOWED_IMAGE_TYPES.includes(fileTypeResult.mime);
-        const isAllowedFile = this.ALLOWED_FILE_TYPES.includes(fileTypeResult.mime);
-        const isAllowedAudio = this.ALLOWED_AUDIO_TYPES.includes(fileTypeResult.mime);
-        const isAllowedVideo = this.ALLOWED_VIDEO_TYPES.includes(fileTypeResult.mime);
-
-        if (!isAllowedImage && !isAllowedFile && !isAllowedAudio && !isAllowedVideo) {
-            throw new Error('File type not allowed');
-        }
-
-        // 3. Additional validation for images
-        if (isAllowedImage) {
-            await this.validateImage(file.buffer);
-        }
-
-        // 4. Generate secure filename
-        const secureFilename = this.generateSecureFilename(file.originalname, fileTypeResult.ext);
-
-        // 5. Scan for malware (if you have ClamAV installed)
-        // await this.scanForMalware(file.buffer);
-
-        // 6. Save file
-        const filePath = path.join(this.UPLOAD_DIR, secureFilename);
-        await fs.promises.writeFile(filePath, file.buffer);
-
-        return `/uploads/${secureFilename}`;
+        const filename = await this.writeStoredFile(this.uploadDir, detected.ext, storedBuffer);
+        return {
+            url: `/uploads/${filename}`,
+            filename,
+            originalName: path.basename(String(file.originalname || filename)),
+            mimetype: detected.mime,
+            size: storedBuffer.length,
+        };
     }
 
     async validateAndUploadAvatar(file: Express.Multer.File): Promise<string> {
-        // 1. Check file size (5MB max for avatars)
-        if (file.size > 5 * 1024 * 1024) {
-            throw new Error('Avatar size exceeds limit (5MB)');
+        if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
+            throw new BadRequestException('No avatar uploaded');
+        }
+        if (file.size > 5 * 1024 * 1024 || file.buffer.length > 5 * 1024 * 1024) {
+            throw new BadRequestException('Avatar size exceeds limit (5MB)');
         }
 
-        // 2. Validate MIME type
-        const fileTypeResult = await fileTypeFromBuffer(file.buffer);
-        if (!fileTypeResult || !this.ALLOWED_IMAGE_TYPES.includes(fileTypeResult.mime)) {
-            throw new Error('Avatar must be an image (JPEG, PNG, GIF, or WebP)');
+        const detected = await fileTypeFromBuffer(file.buffer);
+        if (!detected || !IMAGE_MIMES.has(detected.mime)) {
+            throw new UnsupportedMediaTypeException('Avatar must be an image (JPEG, PNG, GIF, or WebP)');
         }
+        const rule = FILE_RULES[detected.mime];
+        // Base64 socket uploads carry a generic filename/mimetype, so content
+        // detection and re-encoding are the authoritative checks here.
+        this.validateDeclaredMetadata(file, detected.mime, rule, { enforceDeclaredMime: false });
 
-        // 3. Validate image dimensions
-        await this.validateImage(file.buffer);
-
-        // 4. Ensure avatars directory exists
-        await fs.promises.mkdir(this.AVATAR_DIR, { recursive: true });
-
-        // 5. Generate secure filename
-        const secureFilename = this.generateSecureFilename(file.originalname, fileTypeResult.ext);
-
-        // 6. Save to avatars directory
-        const filePath = path.join(this.AVATAR_DIR, secureFilename);
-        await fs.promises.writeFile(filePath, file.buffer);
-
-        return `/uploads/avatars/${secureFilename}`;
-    }
-
-    private async validateImage(buffer: Buffer): Promise<void> {
-        try {
-            // Use sharp to validate and get image metadata
-            const metadata = await sharp(buffer).metadata();
-
-            // Check dimensions
-            if (metadata.width && metadata.width > 5000) {
-                throw new Error('Image width exceeds limit');
-            }
-            if (metadata.height && metadata.height > 5000) {
-                throw new Error('Image height exceeds limit');
-            }
-
-            // Strip metadata (EXIF data can contain malicious code)
-            await sharp(buffer).rotate().toBuffer();
-        } catch (error) {
-            throw new Error('Invalid or corrupted image file');
+        const storedBuffer = await this.processImage(file.buffer, detected.mime);
+        if (storedBuffer.length > 5 * 1024 * 1024) {
+            throw new BadRequestException('Avatar size exceeds limit (5MB)');
         }
-    }
-
-    private generateSecureFilename(originalName: string, extension: string): string {
-        // Generate random hash
-        const hash = crypto.randomBytes(16).toString('hex');
-
-        // Get timestamp
-        const timestamp = Date.now();
-
-        // Create secure filename
-        return `${timestamp}-${hash}.${extension}`;
-    }
-
-    // Optional: ClamAV malware scanning
-    private async scanForMalware(buffer: Buffer): Promise<void> {
-        // If you have ClamAV installed:
-        // const NodeClam = require('clamscan');
-        // const clamscan = await new NodeClam().init();
-        // const { isInfected } = await clamscan.scanBuffer(buffer);
-        // if (isInfected) {
-        //   throw new Error('File contains malware');
-        // }
+        const filename = await this.writeStoredFile(this.avatarDir, detected.ext, storedBuffer);
+        return `/uploads/avatars/${filename}`;
     }
 
     // Delete old files (cleanup job)
     async cleanupOldFiles(daysOld: number = 30): Promise<void> {
-        const files = await fs.promises.readdir(this.UPLOAD_DIR);
+        const files = await fs.promises.readdir(this.uploadDir);
         const now = Date.now();
         const maxAge = daysOld * 24 * 60 * 60 * 1000;
 
@@ -157,7 +209,7 @@ export class UploadService {
             // Skip the avatars directory — profile pictures should persist permanently
             if (file === 'avatars') continue;
 
-            const filePath = path.join(this.UPLOAD_DIR, file);
+            const filePath = path.join(this.uploadDir, file);
             const stats = await fs.promises.stat(filePath);
 
             // Skip directories

@@ -597,12 +597,14 @@ test('problem report admin APIs reject normal users and report ownership is enfo
   expect(aliceAdmin.status()).toBe(403);
   const alicePatch = await aliceContext.request.patch(`${API_URL}/api/problem-reports/admin/${createdReportId}`, {
     data: { status: 'resolved' },
+    headers: { Origin: 'http://localhost:3000' },
   });
   expect(alicePatch.status()).toBe(403);
 
   const bobTitle = `Bob API report ${Date.now()}`;
   const bobCreate = await bobContext.request.post(`${API_URL}/api/problem-reports`, {
     data: { category: 'bug_technical', title: bobTitle, description: 'Bob creates this report through the API.' },
+    headers: { Origin: 'http://localhost:3000' },
   });
   expect(bobCreate.status()).toBe(201);
   const bobBody = await bobCreate.json();

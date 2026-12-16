@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test --test-force-exit test/moderation-permission.service.test.js test/moderation-flow.test.js test/my-complaints.test.js test/moderation-logs.test.js test/role-management.test.js test/input-sanitizer.test.js test/problem-report.test.js",
+    "test": "node --test --test-force-exit test/moderation-permission.service.test.js test/moderation-flow.test.js test/my-complaints.test.js test/moderation-logs.test.js test/role-management.test.js test/input-sanitizer.test.js test/problem-report.test.js test/security-hardening.test.js",
     "start": "nest start",
     "start:dev": "nest start --watch",
     "test:live": "node --test --test-force-exit test/live/e2e.test.js",

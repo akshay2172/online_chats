@@ -1,7 +1,8 @@
 import { Controller, Get, Post, Delete, Body, Param, UseGuards, Req, UnauthorizedException, NotFoundException } from '@nestjs/common';
 import { Request } from 'express';
-import { InviteService, InviteDuration } from './invite.service';
+import { InviteService } from './invite.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { CreateInviteDto } from './dto/invite.dto';
 
 interface AuthenticatedRequest extends Request {
   user?: {
@@ -16,12 +17,7 @@ export class InviteController {
 
   @Post('create')
   @UseGuards(JwtAuthGuard)
-  async createInvite(@Body() body: {
-    roomName: string;
-    duration: InviteDuration;
-    maxUses?: number;
-    description?: string;
-  }, @Req() req: AuthenticatedRequest) {
+  async createInvite(@Body() body: CreateInviteDto, @Req() req: AuthenticatedRequest) {
     const createdBy = req.user?.username;
     if (!createdBy) throw new UnauthorizedException('Authentication required');
 
