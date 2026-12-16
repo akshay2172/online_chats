@@ -1021,86 +1021,7 @@ export default function ProfileCard({
                 <AchievementsSection
                     username={displayProfile.username}
                     isOwnProfile={!!isOwnProfile}
-                />
-            </div>
-
-            {/* ── Divider ────────────────────────────────────────── */}
-            <div className="mx-5 my-4" style={{ borderTop: '1px solid var(--border-color)' }} />
-
-            {isOwnProfile && emailVerified === false && (
-                <div className="mx-5 mb-4 rounded-lg border p-4" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}>
-                    <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Verify your email')}</p>
-                    <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                        {t('Verify your email to unlock all account features.')}
-                    </p>
-                    {verificationRequested && (
-                        <input
-                            type="text"
-                            inputMode="numeric"
-                            autoComplete="one-time-code"
-                            maxLength={6}
-                            value={verificationCode}
-                            onChange={event => setVerificationCode(event.target.value.replace(/\D/g, ''))}
-                            placeholder={t('6-digit code')}
-                            aria-label={t('Email verification code')}
-                            className="mt-3 w-full rounded-lg border p-2 text-sm"
-                            style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
-                        />
-                    )}
-                    {verificationError && <p role="alert" className="mt-2 text-xs text-red-500">{verificationError}</p>}
-                    {verificationMessage && <p role="status" className="mt-2 text-xs text-green-600">{verificationMessage}</p>}
-                    <div className="mt-3 flex gap-2">
-                        {!verificationRequested ? (
-                            <button
-                                type="button"
-                                disabled={verificationBusy}
-                                onClick={() => void submitEmailVerification('send-otp')}
-                                className="rounded-lg px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
-                                style={{ backgroundColor: 'var(--accent-color)' }}
-                            >
-                                {verificationBusy ? t('Sending...') : t('Send verification code')}
-                            </button>
-                        ) : (
-                            <>
-                                <button
-                                    type="button"
-                                    disabled={verificationBusy || verificationCode.length !== 6}
-                                    onClick={() => void submitEmailVerification('verify-otp')}
-                                    className="rounded-lg px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
-                                    style={{ backgroundColor: 'var(--accent-color)' }}
-                                >
-                                    {verificationBusy ? t('Verifying...') : t('Verify email')}
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={verificationBusy}
-                                    onClick={() => void submitEmailVerification('resend-otp')}
-                                    className="rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-50"
-                                    style={{ backgroundColor: 'var(--bg-primary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }}
-                                >
-                                    {t('Resend code')}
-                                </button>
-                            </>
-                        )}
-                    </div>
-                </div>
-            )}
-            {isOwnProfile && emailVerified === true && (
-                <p className="mx-5 mb-4 text-xs font-medium text-green-600">{t('Email verified')}</p>
-            )}
-            {isOwnProfile && emailVerified === null && verificationStatusError && (
-                <div role="status" className="mx-5 mb-4 text-xs" style={{ color: 'var(--text-muted)' }}>
-                    <p>{verificationStatusError}</p>
-                    <button
-                        type="button"
-                        onClick={() => setVerificationStatusAttempt(attempt => attempt + 1)}
-                        className="mt-1 underline"
-                    >
-                        {t('Retry')}
-                    </button>
-                </div>
-            )}
-
+                >
             {/* ── Edit Form / Bio ─────────────────────────────────── */}
             <div className="px-5">
                 {isEditing ? (
@@ -1202,6 +1123,87 @@ export default function ProfileCard({
                     </div>
                 </div>
             )}
+                </AchievementsSection>
+            </div>
+
+            {/* ── Divider ────────────────────────────────────────── */}
+            <div className="mx-5 my-4" style={{ borderTop: '1px solid var(--border-color)' }} />
+
+            {isOwnProfile && emailVerified === false && (
+                <div className="mx-5 mb-4 rounded-lg border p-4" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}>
+                    <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Verify your email')}</p>
+                    <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                        {t('Verify your email to unlock all account features.')}
+                    </p>
+                    {verificationRequested && (
+                        <input
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            maxLength={6}
+                            value={verificationCode}
+                            onChange={event => setVerificationCode(event.target.value.replace(/\D/g, ''))}
+                            placeholder={t('6-digit code')}
+                            aria-label={t('Email verification code')}
+                            className="mt-3 w-full rounded-lg border p-2 text-sm"
+                            style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
+                        />
+                    )}
+                    {verificationError && <p role="alert" className="mt-2 text-xs text-red-500">{verificationError}</p>}
+                    {verificationMessage && <p role="status" className="mt-2 text-xs text-green-600">{verificationMessage}</p>}
+                    <div className="mt-3 flex gap-2">
+                        {!verificationRequested ? (
+                            <button
+                                type="button"
+                                disabled={verificationBusy}
+                                onClick={() => void submitEmailVerification('send-otp')}
+                                className="rounded-lg px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                                style={{ backgroundColor: 'var(--accent-color)' }}
+                            >
+                                {verificationBusy ? t('Sending...') : t('Send verification code')}
+                            </button>
+                        ) : (
+                            <>
+                                <button
+                                    type="button"
+                                    disabled={verificationBusy || verificationCode.length !== 6}
+                                    onClick={() => void submitEmailVerification('verify-otp')}
+                                    className="rounded-lg px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                                    style={{ backgroundColor: 'var(--accent-color)' }}
+                                >
+                                    {verificationBusy ? t('Verifying...') : t('Verify email')}
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={verificationBusy}
+                                    onClick={() => void submitEmailVerification('resend-otp')}
+                                    className="rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-50"
+                                    style={{ backgroundColor: 'var(--bg-primary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }}
+                                >
+                                    {t('Resend code')}
+                                </button>
+                            </>
+                        )}
+                    </div>
+                </div>
+            )}
+            {isOwnProfile && emailVerified === true && (
+                <p className="mx-5 mb-4 text-xs font-medium text-green-600">{t('Email verified')}</p>
+            )}
+            {isOwnProfile && emailVerified === null && verificationStatusError && (
+                <div role="status" className="mx-5 mb-4 text-xs" style={{ color: 'var(--text-muted)' }}>
+                    <p>{verificationStatusError}</p>
+                    <button
+                        type="button"
+                        onClick={() => setVerificationStatusAttempt(attempt => attempt + 1)}
+                        className="mt-1 underline"
+                    >
+                        {t('Retry')}
+                    </button>
+                </div>
+            )}
+
+
 
             {showBanDialog && roomModeration && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" onClick={() => setShowBanDialog(false)}>
