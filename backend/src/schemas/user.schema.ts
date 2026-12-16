@@ -95,6 +95,9 @@ export class User {
   @Prop({ type: [String], default: [] })
   rooms: string[];
 
+  @Prop({ type: [String], default: [] })
+  featuredBadges: string[];
+
   @Prop({ default: false })
   isVerified: boolean;
 

@@ -127,8 +127,22 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       });
 
 
+      if ((message as any).__duplicate) {
+        client.emit('messageAcknowledged', {
+          messageId: message.messageId,
+          duplicate: true,
+          room: access.name,
+          message,
+        });
+        return;
+      }
+
       // 10. BROADCAST MESSAGE
       this.server.to(access.name).emit('receiveMessage', message);
+      const awards = (message as any).__awards;
+      if (Array.isArray(awards) && awards.length) {
+        await this.notifyBadgeAwards(username, awards);
+      }
 
       // 11. SEND MENTION NOTIFICATIONS
       // 11. SEND MENTION NOTIFICATIONS
@@ -213,6 +227,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         sender: username,
         message: data.gifUrl,
         messageType: 'gif',
+        messageId: data.messageId,
         replyTo: data.replyTo,
         fileData: {
           filename: 'animated.gif',
@@ -227,7 +242,12 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         readBy: [username],
       });
 
+      if ((message as any).__duplicate) {
+        client.emit('messageAcknowledged', { messageId: message.messageId, duplicate: true, room: access.name, message });
+        return;
+      }
       this.server.to(access.name).emit('receiveMessage', message);
+      if (Array.isArray((message as any).__awards)) await this.notifyBadgeAwards(username, (message as any).__awards);
     } catch (error) {
       client.emit('error', { message: 'Failed to send GIF' });
     }
@@ -278,6 +298,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         sender: username,
         message: data.stickerUrl,
         messageType: 'sticker',
+        messageId: data.messageId,
         replyTo: data.replyTo,
         replyToMessage,
         fileData: {
@@ -290,7 +311,12 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         readBy: [username],
       });
 
+      if ((message as any).__duplicate) {
+        client.emit('messageAcknowledged', { messageId: message.messageId, duplicate: true, room: access.name, message });
+        return;
+      }
       this.server.to(access.name).emit('receiveMessage', message);
+      if (Array.isArray((message as any).__awards)) await this.notifyBadgeAwards(username, (message as any).__awards);
     } catch (error) {
       SecurityLogger.logError(error, { event: 'sendSticker', user: client.data.user?.username });
       client.emit('error', { message: 'Failed to send sticker' });
@@ -422,6 +448,9 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
           messageId: data.messageId,
           reactions: updatedMessage.reactions,
         });
+        if (Array.isArray((updatedMessage as any).__awards) && (updatedMessage as any).__awards.length) {
+          await this.notifyBadgeAwards(updatedMessage.sender, (updatedMessage as any).__awards);
+        }
       }
     } catch (error) {
       SecurityLogger.logError(error, { event: 'reactMessage', user: client.data.user?.username });
@@ -664,9 +693,15 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         access.name,
         username,
         this.validateRoomFileData(data.fileData),
+        data.messageId,
       );
+      if ((message as any).__duplicate) {
+        client.emit('messageAcknowledged', { messageId: message.messageId, duplicate: true, room: access.name, message });
+        return;
+      }
 
       this.server.to(access.name).emit('receiveMessage', message);
+      if (Array.isArray((message as any).__awards)) await this.notifyBadgeAwards(username, (message as any).__awards);
     } catch (error) {
       SecurityLogger.logError(error, { event: 'uploadFile', user: client.data.user?.username });
       console.error('File upload error: - chat.gateway.ts:658', error);

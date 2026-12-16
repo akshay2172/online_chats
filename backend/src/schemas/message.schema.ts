@@ -19,6 +19,9 @@ export class Message {
   message: string;
 
   @Prop({ type: String })
+  messageId?: string;
+
+  @Prop({ type: String })
   editedMessage?: string;
 
   @Prop({ type: Date })
@@ -98,5 +101,9 @@ export const MessageSchema = SchemaFactory.createForClass(Message);
 // Add indexes for better query performance
 MessageSchema.index({ room: 1, createdAt: -1 });
 MessageSchema.index({ sender: 1 });
+MessageSchema.index(
+  { sender: 1, messageId: 1 },
+  { unique: true, partialFilterExpression: { messageId: { $type: 'string' } } },
+);
 MessageSchema.index({ mentions: 1 });
 MessageSchema.index({ threadId: 1 });

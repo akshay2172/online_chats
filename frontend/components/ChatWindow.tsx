@@ -27,6 +27,8 @@ import {
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import LinkPreview from './LinkPreview';
 import MessageText from './MessageText';
+import UserBadges from './badges/UserBadges';
+import type { BadgeProfile } from '../utils/badge-api';
 import ReplyPreview from './ReplyPreview';
 import ForwardDialog, { ForwardDestination } from './ForwardDialog';
 import ReportMessageDialog, { ReportConversation } from './ReportMessageDialog';
@@ -101,6 +103,8 @@ interface Props {
   highlightedMessageId?: string | null;
   users?: Array<{ name: string; displayName?: string; status?: string; avatar?: string; role?: string; globalRole?: string }>;
   profileUsers?: Array<{ name?: string; username?: string; avatar?: string }>;
+  badgeProfiles?: Record<string, BadgeProfile>;
+  roomId?: string;
   forwardRooms?: Array<{ name: string; displayName?: string }>;
   forwardConversations?: Array<{ id: string; label: string }>;
   onForwardMessage?: (messageId: string, destinations: ForwardDestination[], caption?: string) => void;
@@ -141,6 +145,8 @@ const ChatWindow: React.FC<Props> = ({
   onForwardMessage,
   reportConversation,
   onReportSubmitted,
+  badgeProfiles = {},
+  roomId,
 }) => {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<HTMLDivElement | null>(null);
@@ -980,10 +986,11 @@ const ChatWindow: React.FC<Props> = ({
 
                         {!isMe && (
                           <p
-                            className="text-xs font-medium mb-1 break-words"
+                            className="mb-1 flex flex-wrap items-center gap-1 break-words text-xs font-medium"
                             style={{ color: 'var(--text-secondary)' }}
                           >
-                            {getUserDisplayName(msg.sender)}
+                            <span>{getUserDisplayName(msg.sender)}</span>
+                            <UserBadges profile={badgeProfiles[msg.sender]} />
                           </p>
                         )}
 

@@ -19,10 +19,13 @@ import { NotificationModule } from '../notification/notification.module';
 import { InviteModule } from '../invite/invite.module';
 import { UploadModule } from '../upload/upload.module';
 import { RedisModule } from '../redis/redis.module';
+import { BadgesModule } from '../badges/badges.module';
+import { UserStatsModule } from '../user-stats/user-stats.module';
+import { BadgesController } from '../badges/badges.controller';
 import { memoryStorage } from 'multer';
 
 @Module({
-  controllers: [ChatModerationController],
+  controllers: [ChatModerationController, BadgesController],
   imports: [
     MongooseModule.forFeature([
       { name: Message.name, schema: MessageSchema },
@@ -38,6 +41,8 @@ import { memoryStorage } from 'multer';
     InviteModule,
     UploadModule,
     RedisModule,
+    BadgesModule,
+    UserStatsModule,
     MulterModule.register({
       // Never trust client MIME/extension here. Content validation happens in
       // UploadService when the buffer is stored.

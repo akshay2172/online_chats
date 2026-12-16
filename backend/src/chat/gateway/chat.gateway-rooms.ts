@@ -337,6 +337,9 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       const serializedRoom = this.serializeRoom(room);
       ack?.({ success: true });
       client.emit('roomCreated', serializedRoom);
+      if (Array.isArray((room as any).__awards) && (room as any).__awards.length) {
+        await this.notifyBadgeAwards(username, (room as any).__awards);
+      }
 
       try {
         const roomCount = await this.chatService.getUserRoomCount(username);

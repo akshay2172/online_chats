@@ -6,6 +6,8 @@ import {
 } from 'lucide-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import { resolveMediaUrl } from '../utils/media-url';
+import UserBadges from './badges/UserBadges';
+import { useBadgeProfiles } from '../utils/badge-api';
 
 interface DMConversation {
   _id: string;
@@ -77,6 +79,11 @@ export default function DirectMessages({
   const { formatTime, formatRelativeTimestamp, t } = useLanguageRegion();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const badgeProfiles = useBadgeProfiles([
+    activeChat?.otherUser?.username || '',
+    ...conversations.map(conv => conv.otherUser?.username || ''),
+    ...dmMessages.map(msg => msg.sender),
+  ]);
 
   // When activeDMConversation changes from parent (i.e., startDM was called), open it
   useEffect(() => {
@@ -169,9 +176,12 @@ export default function DirectMessages({
               />
             </div>
             <div>
-              <span className="font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>
-                {activeChat.otherUser.displayName || activeChat.otherUser.username}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>
+                  {activeChat.otherUser.displayName || activeChat.otherUser.username}
+                </span>
+                <UserBadges profile={badgeProfiles[activeChat.otherUser.username]} />
+              </div>
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                 {activeChat.otherUser.status === 'online' ? 'Online' : 'Offline'}
               </p>
@@ -217,6 +227,12 @@ export default function DirectMessages({
                     {msg.messageType === 'image' && msg.fileData?.url ? (
                       <img src={resolveMediaUrl(msg.fileData.url)} alt="" className="rounded-lg max-w-full mb-1" style={{ maxHeight: '200px' }} />
                     ) : null}
+                    {!isMine && (
+                      <div className="mb-0.5 flex flex-wrap items-center gap-1 text-[11px] font-medium opacity-80">
+                        <span>{msg.sender}</span>
+                        <UserBadges profile={badgeProfiles[msg.sender]} />
+                      </div>
+                    )}
                     <p className="text-sm whitespace-pre-wrap break-words">{msg.message}</p>
                     <div className={`flex items-center gap-1 mt-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
                       <span className="text-[10px] opacity-60">{formatTime(msg.createdAt)}</span>
@@ -372,8 +388,9 @@ export default function DirectMessages({
                   {/* Info */}
                   <div className="flex-1 min-w-0 text-left">
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold text-sm truncate" style={{ color: 'var(--text-primary)' }}>
-                        {conv.otherUser.displayName || conv.otherUser.username}
+                      <span className="flex min-w-0 items-center gap-1 truncate text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        <span className="truncate">{conv.otherUser.displayName || conv.otherUser.username}</span>
+                        <UserBadges profile={badgeProfiles[conv.otherUser.username]} />
                       </span>
                       <span className="text-[11px] shrink-0 ml-2" style={{ color: 'var(--text-muted)' }}>
                         {formatRelativeTimestamp(conv.lastMessageAt)}

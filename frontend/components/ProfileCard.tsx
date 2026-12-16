@@ -7,6 +7,8 @@ import {
 import socket, { handleAuthExpiry } from '../utils/socket';
 import { useLanguageRegion } from '../pages/_app';
 import { canModerateProfileTarget, getUserRoleBadges, resolveEffectiveGlobalRole } from '../utils/roleLabels';
+import UserBadges from './badges/UserBadges';
+import { useBadgeProfiles } from '../utils/badge-api';
 
 type ProfileReportReason =
     | 'impersonation'
@@ -139,6 +141,7 @@ export default function ProfileCard({
 
     const fileInputRef = useRef<HTMLInputElement>(null);
     const coverInputRef = useRef<HTMLInputElement>(null);
+    const badgeProfiles = useBadgeProfiles([username], roomModeration?.roomName);
 
     useEffect(() => {
         if (!roomModeration || isGuest || username === roomModeration.currentUser) {
@@ -719,9 +722,12 @@ export default function ProfileCard({
 
                     {/* Name + Status beside avatar */}
                     <div className="pb-1 min-w-0">
-                        <h3 className="text-lg font-bold leading-tight truncate" style={{ color: 'var(--text-primary)' }}>
-                            {displayProfile.displayName}
-                        </h3>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <h3 className="text-lg font-bold leading-tight truncate" style={{ color: 'var(--text-primary)' }}>
+                                {displayProfile.displayName}
+                            </h3>
+                            <UserBadges profile={badgeProfiles[username]} />
+                        </div>
                         <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
                             @{displayProfile.username}
                         </p>

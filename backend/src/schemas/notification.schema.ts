@@ -27,7 +27,9 @@ export type NotificationType =
   | 'platform_unbanned'
   | 'platform_unsuspended'
   | 'report_resolved'
-  | 'problem_report_update';
+  | 'problem_report_update'
+  | 'achievement_unlocked'
+  | 'achievement_revoked';
 
 @Schema({ timestamps: true })
 export class Notification {

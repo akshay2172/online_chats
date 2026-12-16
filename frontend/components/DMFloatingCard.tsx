@@ -17,6 +17,8 @@ import ReplyPreview from './ReplyPreview';
 import ForwardDialog, { ForwardDestination } from './ForwardDialog';
 import ReportMessageDialog from './ReportMessageDialog';
 import { GIPHY_API_KEY, searchGiphy, type GiphyGif } from '../utils/giphy';
+import UserBadges from './badges/UserBadges';
+import { useBadgeProfiles } from '../utils/badge-api';
 
 interface DMConversation {
     _id: string;
@@ -478,6 +480,13 @@ export default function DMFloatingCard({
         setRecordingDuration(0);
     };
 
+    const badgeProfiles = useBadgeProfiles([
+        activeChat?.otherUser?.username || '',
+        activeDMConversation?.otherUser?.username || '',
+        ...conversations.map(conv => conv.otherUser?.username || ''),
+        ...dmMessages.map(msg => msg.sender),
+    ]);
+
     const filteredConversations = conversations.filter((c) =>
         c.otherUser && (
             c.otherUser.username.toLowerCase().includes(search.toLowerCase()) ||
@@ -592,8 +601,9 @@ export default function DMFloatingCard({
 
                             <div className="flex-1 min-w-0 pr-6">
                                 <div className="flex justify-between items-center mb-0.5">
-                                    <span className="font-medium text-sm truncate" style={{ color: 'var(--text-primary)' }}>
-                                        {conv.otherUser.displayName || conv.otherUser.username}
+                                    <span className="flex min-w-0 items-center gap-1 text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+                                        <span className="truncate">{conv.otherUser.displayName || conv.otherUser.username}</span>
+                                        <UserBadges profile={badgeProfiles[conv.otherUser.username]} />
                                     </span>
                                     <span className="text-[10px] shrink-0 ml-2" style={{ color: 'var(--text-muted)' }}>
                                         {formatRelativeTimestamp(conv.lastMessageAt)}
@@ -701,7 +711,10 @@ export default function DMFloatingCard({
                                     <div className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2" style={{ backgroundColor: getStatusColor(activeChat.otherUser.status), borderColor: 'var(--bg-primary)' }} />
                                 </div>
                                 <div className="min-w-0">
-                                    <div className="font-semibold text-sm truncate" style={{ color: 'var(--text-primary)' }}>{activeChat.otherUser.displayName || activeChat.otherUser.username}</div>
+                                    <div className="flex items-center gap-1.5 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                        <span className="truncate">{activeChat.otherUser.displayName || activeChat.otherUser.username}</span>
+                                        <UserBadges profile={badgeProfiles[activeChat.otherUser.username]} />
+                                    </div>
                                     <div className="text-[10px]" style={{ color: 'var(--text-secondary)' }}>
                                         {activeChat.otherUser.status === 'online' ? 'Active now' : 'Offline'}
                                     </div>
@@ -956,6 +969,12 @@ export default function DMFloatingCard({
                                                     }`}
                                                 style={!isMine ? { backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', wordBreak: 'break-word' } : { wordBreak: 'break-word' }}
                                             >
+                                                {!isMine && (
+                                                    <div className="mb-0.5 flex flex-wrap items-center gap-1 text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                                                        <span>{msg.sender}</span>
+                                                        <UserBadges profile={badgeProfiles[msg.sender]} />
+                                                    </div>
+                                                )}
                                                 {msg.replyToMessage && (
                                                     <ReplyPreview data={msg.replyToMessage} light={isMine} />
                                                 )}

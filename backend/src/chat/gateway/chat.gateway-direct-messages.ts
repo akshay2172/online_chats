@@ -246,10 +246,25 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         data.fileData,
         data.replyTo,
         replyToMessage,
+        { messageId: data.messageId },
       );
+
+      if ((dmMessage as any).__duplicate) {
+        client.emit('messageAcknowledged', {
+          messageId: dmMessage.messageId,
+          duplicate: true,
+          conversationId: data.conversationId,
+          message: dmMessage,
+        });
+        return;
+      }
 
       // Emit to sender
       client.emit('receiveDMMessage', dmMessage);
+
+      if (Array.isArray((dmMessage as any).__awards) && (dmMessage as any).__awards.length) {
+        await this.notifyBadgeAwards(username, (dmMessage as any).__awards);
+      }
 
       // Emit to receiver's active sockets
       const receiverSockets = await this.chatService.getUserSocketIds(data.receiver);
@@ -615,6 +630,9 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
             const sockets = await this.chatService.getUserSocketIds(p);
             sockets.forEach(s => this.server.to(s).emit('dmMessageReaction', { messageId: data.messageId, reactions: msg.reactions }));
           }
+        }
+        if (Array.isArray((msg as any).__awards) && (msg as any).__awards.length) {
+          await this.notifyBadgeAwards(msg.sender, (msg as any).__awards);
         }
       }
     } catch (e) {

@@ -21,6 +21,9 @@ export class DMMessage {
     @Prop({ required: true })
     message: string;
 
+    @Prop({ type: String })
+    messageId?: string;
+
     @Prop({ type: String, default: 'text' })
     messageType: 'text' | 'image' | 'file' | 'voice' | 'gif' | 'sticker';
 
@@ -95,4 +98,8 @@ export const DMMessageSchema = SchemaFactory.createForClass(DMMessage);
 // Indexes
 DMMessageSchema.index({ conversationId: 1, createdAt: -1 });
 DMMessageSchema.index({ sender: 1 });
+DMMessageSchema.index(
+    { sender: 1, messageId: 1 },
+    { unique: true, partialFilterExpression: { messageId: { $type: 'string' } } },
+);
 DMMessageSchema.index({ receiver: 1 });

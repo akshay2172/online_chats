@@ -103,6 +103,22 @@ export class ChatGateway extends ChatGatewaySocialHandlers implements OnModuleDe
     this.server?.to(roomName).emit(event, payload);
   }
 
+  async broadcastProfileUpdate(username: string, updates: Record<string, any>): Promise<void> {
+    await this.broadcastProfileUpdateInternal(username, updates);
+  }
+
+  async emitBadgeRevoked(username: string, badge: any): Promise<void> {
+    try {
+      const socketIds = await this.chatService.getUserSocketIds(username);
+      const payload = { ...badge, recipientUsername: username };
+      for (const socketId of socketIds) {
+        this.server?.to(socketId).emit('badgeRevoked', payload);
+      }
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'emitBadgeRevoked', user: username });
+    }
+  }
+
   onModuleDestroy(): void {
     clearInterval(this.muteExpiryInterval);
   }

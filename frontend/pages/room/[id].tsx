@@ -17,6 +17,7 @@ import DMFloatingCard from '../../components/DMFloatingCard';
 import { SearchMessage, SearchFilters, SearchScope } from '../../components/SearchPanel';
 import { getInviteLink, isLocalInviteLink } from '../../utils/invite-link';
 import { resolveMediaUrl } from '../../utils/media-url';
+import { useBadgeProfiles } from '../../utils/badge-api';
 
 const API_BASE_URL = (
     process.env.NEXT_PUBLIC_API_URL ||
@@ -185,6 +186,13 @@ export default function Room() {
     const [activeDMConversation, setActiveDMConversation] = useState<any>(null);
     const activeDMConversationRef = useRef<any>(null);
     const [dmMessages, setDmMessages] = useState<any[]>([]);
+    const badgeProfiles = useBadgeProfiles([
+        activeUsername,
+        ...users.map((user: any) => user?.name).filter(Boolean),
+        ...messages.map((msg: any) => msg?.sender).filter(Boolean),
+        ...dmMessages.map((msg: any) => msg?.sender).filter(Boolean),
+        ...dmConversations.map((conv: any) => conv?.otherUser?.username).filter(Boolean),
+    ], id);
 
     const [inviteModalTargetUsername, setInviteModalTargetUsername] = useState<string | null>(null);
     const [dmUnreadTotal, setDmUnreadTotal] = useState(0);
@@ -1166,6 +1174,7 @@ export default function Room() {
         if (!messageText.trim()) return;
         socket.emit('sendMessage', {
             room: id,
+            messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
             message: messageText,
             ...(messageType && messageType !== 'text' ? { messageType } : {}),
             ...(replyToId ? { replyTo: replyToId } : {}),
@@ -1175,9 +1184,10 @@ export default function Room() {
     }, [id]);
 
     const handleSendSticker = useCallback((stickerUrl: string) => {
-        socket.emit('sendSticker', {
-            room: id,
-            stickerUrl,
+                    socket.emit('sendSticker', {
+                room: id,
+                messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
+                stickerUrl,
             ...(replyingTo ? { replyTo: String(replyingTo._id || replyingTo.id) } : {}),
         });
         setReplyingTo(null);
@@ -1215,7 +1225,7 @@ export default function Room() {
             });
             if (!response.ok) throw new Error(`Upload failed (${response.status})`);
             const { url, filename, originalName, mimetype, size } = await response.json();
-            socket.emit('uploadFile', { room: id, fileData: { filename, originalName, mimetype, size, url } });
+            socket.emit('uploadFile', { room: id, messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, fileData: { filename, originalName, mimetype, size, url } });
             addToast('File uploaded');
         } catch (error) {
             addToast('Upload failed');
@@ -1224,9 +1234,10 @@ export default function Room() {
     }, [id]);
 
     const handleSendGif = useCallback((gifUrl: string, gifData: any) => {
-        socket.emit('sendGif', {
-            room: id,
-            gifUrl,
+                    socket.emit('sendGif', {
+                room: id,
+                messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
+                gifUrl,
             gifData,
             ...(replyingTo ? { replyTo: String(replyingTo._id || replyingTo.id) } : {}),
         });
@@ -1249,7 +1260,7 @@ export default function Room() {
             if (!response.ok) throw new Error(`Upload failed (${response.status})`);
             const { url, filename, mimetype, size } = await response.json();
 
-            socket.emit('uploadFile', { room: id, fileData: { filename, originalName, mimetype, size, url } });
+            socket.emit('uploadFile', { room: id, messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, fileData: { filename, originalName, mimetype, size, url } });
             addToast('Voice sent');
         } catch { addToast('Voice failed'); }
     }, [id]);
@@ -1531,6 +1542,7 @@ export default function Room() {
     const handleSendDMMessage = useCallback((conversationId: string, message: string, receiver: string, messageType?: string, fileData?: any, replyTo?: string) => {
         socket.emit('sendDMMessage', {
             conversationId,
+            messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
             message,
             receiver,
             ...(messageType ? { messageType } : {}),
@@ -1556,11 +1568,11 @@ export default function Room() {
     }, []);
 
     const handleSendDMGif = useCallback((conversationId: string, receiver: string, gifUrl: string, gifData: any) => {
-        socket.emit('sendDMGif', { conversationId, receiver, gifUrl, gifData });
+        socket.emit('sendDMGif', { conversationId, receiver, messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, gifUrl, gifData });
     }, []);
 
     const handleSendDMSticker = useCallback((conversationId: string, receiver: string, stickerUrl: string) => {
-        socket.emit('sendDMSticker', { conversationId, receiver, stickerUrl });
+        socket.emit('sendDMSticker', { conversationId, receiver, messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, stickerUrl });
     }, []);
 
     const handleDMFileUpload = useCallback(async (conversationId: string, receiver: string, file: File) => {
@@ -1576,7 +1588,7 @@ export default function Room() {
             });
             if (!response.ok) throw new Error(`Upload failed (${response.status})`);
             const { url, filename, originalName, mimetype, size } = await response.json();
-            socket.emit('uploadDMFile', { conversationId, receiver, fileData: { filename, originalName, mimetype, size, url } });
+            socket.emit('uploadDMFile', { conversationId, receiver, messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, fileData: { filename, originalName, mimetype, size, url } });
         } catch { addToast('Upload failed'); }
     }, []);
 
@@ -2078,6 +2090,7 @@ export default function Room() {
                     </div>
 
                     <ChatWindow
+                        badgeProfiles={badgeProfiles}
                         messages={messages}
                         hasMoreMessages={hasMoreRoomMessages}
                         onLoadOlderMessages={loadOlderRoomMessages}
@@ -2149,7 +2162,7 @@ export default function Room() {
 
                 <div className={`shrink-0 transition-all duration-300 ease-in-out overflow-hidden h-full ${showUserList ? 'w-72' : 'w-0'} hidden lg:block`} style={{ opacity: showUserList ? 1 : 0 }}>
                     <div className="w-72 h-full">
-                        <UserList users={users} currentUser={activeUsername} isOpen={true} showToggle={false} onStartDM={!isGuest ? handleStartDM : undefined} onViewProfile={handleViewProfile} />
+                        <UserList users={users} currentUser={activeUsername} isOpen={true} showToggle={false} badgeProfiles={badgeProfiles} onStartDM={!isGuest ? handleStartDM : undefined} onViewProfile={handleViewProfile} />
                     </div>
                 </div>
 
@@ -2157,7 +2170,7 @@ export default function Room() {
                 <div className={`fixed inset-0 z-40 lg:hidden ${showUserList ? 'block' : 'hidden'}`}>
                     <div className="absolute inset-0 bg-black/50" onClick={() => setShowUserList(false)} />
                     <div className="absolute right-0 top-0 h-full w-80 max-w-[85vw] shadow-xl" style={{ backgroundColor: 'var(--bg-primary)' }}>
-                        <UserList users={users} currentUser={activeUsername} isOpen={true} showToggle={true} onToggle={() => setShowUserList(false)} onStartDM={!isGuest ? handleStartDM : undefined} onViewProfile={handleViewProfile} />
+                        <UserList users={users} currentUser={activeUsername} isOpen={true} showToggle={true} badgeProfiles={badgeProfiles} onToggle={() => setShowUserList(false)} onStartDM={!isGuest ? handleStartDM : undefined} onViewProfile={handleViewProfile} />
                     </div>
                 </div>
 

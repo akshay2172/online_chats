@@ -2,6 +2,7 @@ import '../styles/globals.css';
 import type { AppProps } from 'next/app';
 import { useState, useEffect, createContext, useContext, useCallback } from 'react';
 import { useRouter } from 'next/router';
+import { AchievementUnlockedToast, BadgeCollectionModal } from '../components/badges/BadgeOverlays';
 import {
   DEFAULT_LANGUAGE_REGION_PREFERENCES,
   LANGUAGE_REGION_STORAGE_KEY,
@@ -240,6 +241,8 @@ export default function App({ Component, pageProps }: AppProps) {
     <LanguageRegionContext.Provider value={localeContextValue}>
       <DarkModeContext.Provider value={{ darkMode, toggleDarkMode, setDarkMode }}>
         <Component {...pageProps} />
+        <AchievementUnlockedToast />
+        <BadgeCollectionModal />
       </DarkModeContext.Provider>
     </LanguageRegionContext.Provider>
   );

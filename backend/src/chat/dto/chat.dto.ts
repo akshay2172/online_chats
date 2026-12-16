@@ -4,6 +4,7 @@ import { ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsNotEmpty, IsNu
 const USER = /^[A-Za-z0-9_-]{1,50}$/;
 const ROOM = /^[a-zA-Z0-9\s\-_]{3,50}$/;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
+const CLIENT_MESSAGE_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
 export class FileDataDto {
   @IsString() @MaxLength(255) filename: string;
@@ -35,8 +36,8 @@ export class MessageRefDto { @IsString() @IsNotEmpty() @MaxLength(128) @Matches(
 export class JoinRoomDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(ROOM) room: string; @IsOptional() @IsString() @MaxLength(50) @Matches(USER) username?: string; @IsOptional() @IsString() @MaxLength(50) country?: string; @IsOptional() @IsEnum(['male','female','other']) gender?: 'male'|'female'|'other'; @IsOptional() @IsString() @MaxLength(100) displayName?: string; @IsOptional() @IsString() @MaxLength(2048) avatar?: string; }
 export class RoomInfoDto extends RoomDto {}
 export class RoomIdDto { @IsString() @IsNotEmpty() @MaxLength(128) @Matches(ID) roomId: string; }
-export class SendMessageDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLength(10000) message: string; @IsOptional() @IsString() @MaxLength(30) messageType?: string; @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(50, { each: true }) mentions?: string[]; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; }
-export class SendGifDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLength(2048) gifUrl: string; @IsOptional() @ValidateNested() @Type(() => GifDataDto) gifData?: GifDataDto; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; }
+export class SendMessageDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLength(10000) message: string; @IsOptional() @IsString() @MaxLength(30) messageType?: string; @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(50, { each: true }) mentions?: string[]; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; @IsOptional() @IsString() @Matches(CLIENT_MESSAGE_ID) messageId?: string; }
+export class SendGifDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLength(2048) gifUrl: string; @IsOptional() @ValidateNested() @Type(() => GifDataDto) gifData?: GifDataDto; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; @IsOptional() @IsString() @Matches(CLIENT_MESSAGE_ID) messageId?: string; }
 export class EditMessageDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLength(128) @Matches(ID) messageId: string; @IsString() @IsNotEmpty() @MaxLength(10000) newMessage: string; }
 export class RoomMessageDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLength(128) @Matches(ID) messageId: string; }
 export class ReactMessageDto extends RoomMessageDto { @IsString() @MaxLength(10) emoji: string; @IsEnum(['add','remove']) action: 'add'|'remove'; }
@@ -44,7 +45,7 @@ export class MarkAsReadDto extends RoomMessageDto {}
 export class MarkRoomAsReadDto extends RoomDto {}
 export class SearchMessagesDto extends RoomDto { @IsOptional() @IsString() @MaxLength(500) query?: string; @IsOptional() @ValidateNested() @Type(() => SearchFiltersDto) filters?: SearchFiltersDto; @IsOptional() @IsInt() @Min(0) @Max(100000) skip?: number; @IsOptional() @IsEnum(['room', 'all']) scope?: 'room' | 'all'; }
 export class SearchDMMessagesDto extends ConversationDto { @IsOptional() @IsString() @MaxLength(500) query?: string; @IsOptional() @ValidateNested() @Type(() => SearchFiltersDto) filters?: SearchFiltersDto; @IsOptional() @IsInt() @Min(0) @Max(100000) skip?: number; }
-export class UploadFileDto extends RoomDto { @ValidateNested() @Type(() => FileDataDto) fileData: FileDataDto; }
+export class UploadFileDto extends RoomDto { @ValidateNested() @Type(() => FileDataDto) fileData: FileDataDto; @IsOptional() @IsString() @Matches(CLIENT_MESSAGE_ID) messageId?: string; }
 export class ReportMessageDto extends RoomMessageDto { @IsOptional() @IsString() @MaxLength(1000) reason?: string; }
 export class TypingDto extends RoomDto { @IsBoolean() isTyping: boolean; }
 export class DmTypingDto extends ConversationDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) receiverUsername: string; @IsBoolean() isTyping: boolean; }
@@ -80,15 +81,15 @@ export class SetGlobalRoleDto {
   @IsEnum(['user', 'global_mod', 'admin']) globalRole: 'user' | 'global_mod' | 'admin';
 }
 export class StartDmDto { @IsString() @MaxLength(50) @Matches(USER) targetUsername: string; }
-export class SendDmMessageDto extends ConversationDto { @IsString() @IsNotEmpty() @MaxLength(10000) message: string; @IsString() @MaxLength(50) @Matches(USER) receiver: string; @IsOptional() @IsString() @MaxLength(30) messageType?: string; @IsOptional() @ValidateNested() @Type(() => FileDataDto) fileData?: FileDataDto; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; }
+export class SendDmMessageDto extends ConversationDto { @IsString() @IsNotEmpty() @MaxLength(10000) message: string; @IsString() @MaxLength(50) @Matches(USER) receiver: string; @IsOptional() @IsString() @MaxLength(30) messageType?: string; @IsOptional() @ValidateNested() @Type(() => FileDataDto) fileData?: FileDataDto; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; @IsOptional() @IsString() @Matches(CLIENT_MESSAGE_ID) messageId?: string; }
 export class LoadDmMessagesDto extends ConversationDto { @IsOptional() @IsInt() @Min(0) @Max(100000) skip?: number; }
 export class DmMessageRefDto extends ConversationDto { @IsString() @MaxLength(128) @Matches(ID) messageId: string; }
 export class ReactDmDto extends DmMessageRefDto { @IsString() @MaxLength(10) emoji: string; @IsEnum(['add','remove']) action: 'add'|'remove'; }
 export class EditDmDto extends DmMessageRefDto { @IsString() @IsNotEmpty() @MaxLength(10000) newMessage: string; }
-export class SendDmGifDto extends ConversationDto { @IsString() @MaxLength(50) @Matches(USER) receiver: string; @IsString() @IsNotEmpty() @MaxLength(2048) gifUrl: string; @IsOptional() @ValidateNested() @Type(() => GifDataDto) gifData?: GifDataDto; }
-export class UploadDmFileDto extends ConversationDto { @IsString() @MaxLength(50) @Matches(USER) receiver: string; @ValidateNested() @Type(() => FileDataDto) fileData: FileDataDto; }
-export class SendStickerDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLength(2048) stickerUrl: string; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; }
-export class SendDmStickerDto extends ConversationDto { @IsString() @MaxLength(50) @Matches(USER) receiver: string; @IsString() @IsNotEmpty() @MaxLength(2048) stickerUrl: string; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; }
+export class SendDmGifDto extends ConversationDto { @IsString() @MaxLength(50) @Matches(USER) receiver: string; @IsString() @IsNotEmpty() @MaxLength(2048) gifUrl: string; @IsOptional() @ValidateNested() @Type(() => GifDataDto) gifData?: GifDataDto; @IsOptional() @IsString() @Matches(CLIENT_MESSAGE_ID) messageId?: string; }
+export class UploadDmFileDto extends ConversationDto { @IsString() @MaxLength(50) @Matches(USER) receiver: string; @ValidateNested() @Type(() => FileDataDto) fileData: FileDataDto; @IsOptional() @IsString() @Matches(CLIENT_MESSAGE_ID) messageId?: string; }
+export class SendStickerDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLength(2048) stickerUrl: string; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; @IsOptional() @IsString() @Matches(CLIENT_MESSAGE_ID) messageId?: string; }
+export class SendDmStickerDto extends ConversationDto { @IsString() @MaxLength(50) @Matches(USER) receiver: string; @IsString() @IsNotEmpty() @MaxLength(2048) stickerUrl: string; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; @IsOptional() @IsString() @Matches(CLIENT_MESSAGE_ID) messageId?: string; }
 export class ForwardDestinationDto {
   @IsEnum(['room', 'dm']) type: 'room' | 'dm';
   @IsOptional() @IsString() @MaxLength(50) @Matches(ROOM) room?: string;

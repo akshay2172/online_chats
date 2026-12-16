@@ -260,6 +260,37 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
    * sticker, image, video or audio preview instead of a raw URL.
    * A deleted message keeps only its id and sender; no content leaks.
    */
+  async notifyBadgeAwards(username: string, awards: any[]): Promise<void> {
+    if (!username || !Array.isArray(awards) || awards.length === 0) return;
+    try {
+      const socketIds = await this.chatService.getUserSocketIds(username);
+      for (const raw of awards) {
+        const award = { ...raw, recipientUsername: raw.recipientUsername || username };
+        for (const socketId of socketIds) {
+          this.server?.to(socketId).emit('badgeUnlocked', award);
+        }
+      }
+      await this.broadcastProfileUpdateInternal(username, { badgesChanged: true });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'emitBadgeAwards', user: username });
+    }
+  }
+
+  protected async broadcastProfileUpdateInternal(username: string, updates: Record<string, any>): Promise<void> {
+    try {
+      const rooms = await this.chatService.getRoomsByUser(username);
+      for (const room of rooms) {
+        this.server?.to(room.name).emit('userProfileUpdated', { username, updates });
+      }
+      const socketIds = await this.chatService.getUserSocketIds(username);
+      for (const socketId of socketIds) {
+        this.server?.to(socketId).emit('badgeProfileUpdated', { username, updates });
+      }
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'broadcastProfileUpdate', user: username });
+    }
+  }
+
   protected buildReplyPreview(reply: any) {
     if (!reply) return null;
     if (reply.isDeleted) {

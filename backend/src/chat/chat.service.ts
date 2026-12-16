@@ -11,6 +11,8 @@ import { DMConversation, DMConversationDocument } from '../schemas/dm-conversati
 import { DMMessage, DMMessageDocument } from '../schemas/dm-message.schema';
 import { FriendRequest, FriendRequestDocument } from '../schemas/friend-request.schema';
 import { RedisService } from '../redis/redis.service';
+import { UserStatsService } from '../user-stats/user-stats.service';
+import { BadgesService } from '../badges/badges.service';
 import { SecurityLogger } from '../utils/security-logger';
 import { randomUUID } from 'crypto';
 
@@ -65,6 +67,8 @@ export class ChatService implements OnModuleInit {
     @InjectModel(DMMessage.name) private dmMessageModel: Model<DMMessageDocument>,
     @InjectModel(FriendRequest.name) private friendRequestModel: Model<FriendRequestDocument>,
     private redisService: RedisService,
+    private readonly userStatsService: UserStatsService,
+    private readonly badgesService: BadgesService,
   ) {
     // Auto-delete inactive rooms every 24 hours on startup
     setInterval(() => this.autoDeleteInactiveRooms(), 24 * 60 * 60 * 1000);
@@ -321,7 +325,7 @@ export class ChatService implements OnModuleInit {
     const room = await this.roomModel.findOne({ name: roomName });
     const active = await this.getUniqueUsersInRoom(roomName);
 
-    const usersWithRoles = await Promise.all(
+    const usersWithRoles: any[] = await Promise.all(
       active.map(async u => {
         let role = 'member';
         if (room) {
@@ -343,6 +347,12 @@ export class ChatService implements OnModuleInit {
         return { ...u, role, globalRole, displayName, avatar, status };
       })
     );
+
+    const badgeProfiles = await (this.badgesService?.getBadgeProfiles(usersWithRoles.map(user => user.name), roomName) ?? Promise.resolve({} as Record<string, any>))
+      .catch(() => ({} as Record<string, any>));
+    for (const user of usersWithRoles) {
+      user.badgeProfile = badgeProfiles[user.name] || null;
+    }
 
     return usersWithRoles;
   }
@@ -456,10 +466,55 @@ export class ChatService implements OnModuleInit {
     return { created, limit: this.getRoleLimit(user) };
   }
 
+  private attachMeta(doc: any, meta: Record<string, any>): void {
+    if (!doc) return;
+    for (const [key, value] of Object.entries(meta)) {
+      try {
+        Object.defineProperty(doc, key, { value, enumerable: false, configurable: true, writable: true });
+      } catch {
+        // Ignore non-extensible lean objects.
+      }
+    }
+  }
+
   // Message CRUD with Database
   async createMessage(messageData: any): Promise<MessageDocument> {
-    const message = new this.messageModel(messageData);
-    return await message.save();
+    const suppliedId = typeof messageData.messageId === 'string' && messageData.messageId.trim()
+      ? messageData.messageId.trim()
+      : null;
+    const messageId = suppliedId || randomUUID();
+    let message: MessageDocument;
+    let duplicate = false;
+    try {
+      message = await new this.messageModel({ ...messageData, messageId }).save();
+    } catch (error: any) {
+      if (error?.code === 11000 && suppliedId) {
+        const existing = await this.messageModel.findOne({ sender: messageData.sender, messageId }).exec();
+        if (!existing) throw error;
+        message = existing;
+        duplicate = true;
+      } else {
+        throw error;
+      }
+    }
+
+    const room = await this.roomModel.findOne({ name: message.room }).select('_id name').lean().catch(() => null);
+    const otherUsers = [
+      ...((messageData.mentions || []) as string[]),
+      messageData.replyToMessage?.sender,
+    ].filter((name): name is string => typeof name === 'string' && name.length > 0 && name !== message.sender);
+    await this.userStatsService?.recordMessage({
+      messageId: String(message._id),
+      username: message.sender,
+      scope: 'room',
+      roomId: room?._id ? String(room._id) : null,
+      roomName: message.room,
+      occurredAt: message.createdAt || new Date(),
+      otherUsers,
+    });
+    const awards = duplicate ? [] : (await this.badgesService?.evaluateBadges(message.sender)) || [];
+    this.attachMeta(message, { __duplicate: duplicate, __awards: awards });
+    return message;
   }
 
   async getMessages(room: string, limit: number = 100, skip: number = 0): Promise<MessageDocument[]> {
@@ -506,7 +561,7 @@ export class ChatService implements OnModuleInit {
   // The update is a single atomic pipeline on one document. A read-modify-write
   // would drop a reaction when two users react at the same moment.
   async addReaction(messageId: string, emoji: string, username: string): Promise<MessageDocument | null> {
-    return await this.messageModel
+    const updated = await this.messageModel
       .findByIdAndUpdate(
         messageId,
         [
@@ -547,6 +602,18 @@ export class ChatService implements OnModuleInit {
         { new: true, updatePipeline: true },
       )
       .exec();
+    if (updated) {
+      await this.userStatsService?.recordReaction({
+        messageId: String(updated._id),
+        scope: 'room',
+        senderUsername: updated.sender,
+        reactorUsername: username,
+        emoji,
+      });
+      const awards = (await this.badgesService?.evaluateBadges(updated.sender)) || [];
+      this.attachMeta(updated, { __awards: awards });
+    }
+    return updated;
   }
 
   async removeReaction(messageId: string, emoji: string, username: string): Promise<MessageDocument | null> {
@@ -1030,7 +1097,15 @@ export class ChatService implements OnModuleInit {
           moderators: [],
           isActive: true,
         });
-        return await room.save();
+        const saved = await room.save();
+        await this.userStatsService?.recordRoomCreated({
+          roomId: String(saved._id),
+          username: roomData.createdBy,
+          occurredAt: (saved as any).createdAt || new Date(),
+        });
+        const awards = (await this.badgesService?.evaluateBadges(roomData.createdBy)) || [];
+        this.attachMeta(saved, { __awards: awards });
+        return saved;
       } catch (error: any) {
         if (error?.code === 11000) {
           throw new RoomCreationError('A room with this name already exists.');
@@ -1168,7 +1243,7 @@ export class ChatService implements OnModuleInit {
 
 
   // File Management (metadata only, actual files stored separately)
-  async saveFileMessage(room: string, sender: string, fileData: any): Promise<MessageDocument> {
+  async saveFileMessage(room: string, sender: string, fileData: any, messageId?: string): Promise<MessageDocument> {
     let messageType = 'file';
     if (fileData.mimetype.startsWith('image/')) {
       messageType = 'image';
@@ -1183,6 +1258,7 @@ export class ChatService implements OnModuleInit {
       messageType,
       fileData,
       readBy: [sender],        // ✅ Important: set readBy to avoid unread count issues
+      ...(messageId ? { messageId } : {}),
     };
 
     return await this.createMessage(messageData);
@@ -1593,50 +1669,77 @@ export class ChatService implements OnModuleInit {
     fileData?: any,
     replyTo?: string,
     replyToMessage?: any,
-    extra?: { isForwarded?: boolean; forwardedFrom?: string; caption?: string },
+    extra?: { isForwarded?: boolean; forwardedFrom?: string; caption?: string; messageId?: string },
   ): Promise<DMMessageDocument> {
-    const dmMessage = await this.dmMessageModel.create({
-      conversationId,
-      sender,
-      receiver,
-      message,
-      messageType,
-      fileData,
-      replyTo,
-      replyToMessage,
-      ...(extra?.isForwarded ? { isForwarded: true, forwardedFrom: extra.forwardedFrom } : {}),
-      ...(extra?.caption ? { caption: extra.caption } : {}),
-    });
-
-    // Update conversation metadata
-    const conversation = await this.dmConversationModel.findById(conversationId);
-    if (conversation) {
-      conversation.lastMessage = message.substring(0, 100);
-      conversation.lastMessageSender = sender;
-      conversation.lastMessageAt = new Date();
-
-      // Ensure unreadCount is a Map
-      if (!conversation.unreadCount || typeof conversation.unreadCount.get !== 'function') {
-        const oldData = conversation.unreadCount || {};
-        conversation.unreadCount = new Map<string, number>();
-        for (const [k, v] of Object.entries(oldData)) {
-          if (typeof v === 'number') conversation.unreadCount.set(k, v);
-        }
+    const suppliedId = typeof extra?.messageId === 'string' && extra.messageId.trim() ? extra.messageId.trim() : null;
+    const messageId = suppliedId || randomUUID();
+    let dmMessage: DMMessageDocument;
+    let duplicate = false;
+    try {
+      dmMessage = await this.dmMessageModel.create({
+        conversationId,
+        sender,
+        receiver,
+        message,
+        messageId,
+        messageType,
+        fileData,
+        replyTo,
+        replyToMessage,
+        ...(extra?.isForwarded ? { isForwarded: true, forwardedFrom: extra.forwardedFrom } : {}),
+        ...(extra?.caption ? { caption: extra.caption } : {}),
+      });
+    } catch (error: any) {
+      if (error?.code === 11000 && suppliedId) {
+        const existing = await this.dmMessageModel.findOne({ sender, messageId }).exec();
+        if (!existing) throw error;
+        dmMessage = existing;
+        duplicate = true;
+      } else {
+        throw error;
       }
-
-      // Increment unread for receiver
-      const currentUnread = conversation.unreadCount.get(receiver) || 0;
-      conversation.unreadCount.set(receiver, currentUnread + 1);
-
-      // If receiver had soft-deleted, un-delete so they see the new message
-      if (conversation.deletedBy?.includes(receiver)) {
-        conversation.deletedBy = conversation.deletedBy.filter(u => u !== receiver);
-        conversation.markModified('deletedBy');
-      }
-
-      await conversation.save();
     }
 
+    // Update conversation metadata only for a newly persisted message.
+    if (!duplicate) {
+      const conversation = await this.dmConversationModel.findById(conversationId);
+      if (conversation) {
+        conversation.lastMessage = message.substring(0, 100);
+        conversation.lastMessageSender = sender;
+        conversation.lastMessageAt = new Date();
+
+        // Ensure unreadCount is a Map
+        if (!conversation.unreadCount || typeof conversation.unreadCount.get !== 'function') {
+          const oldData = conversation.unreadCount || {};
+          conversation.unreadCount = new Map<string, number>();
+          for (const [k, v] of Object.entries(oldData)) {
+            if (typeof v === 'number') conversation.unreadCount.set(k, v);
+          }
+        }
+
+        // Increment unread for receiver
+        const currentUnread = conversation.unreadCount.get(receiver) || 0;
+        conversation.unreadCount.set(receiver, currentUnread + 1);
+
+        // If receiver had soft-deleted, un-delete so they see the new message
+        if (conversation.deletedBy?.includes(receiver)) {
+          conversation.deletedBy = conversation.deletedBy.filter(u => u !== receiver);
+          conversation.markModified('deletedBy');
+        }
+
+        await conversation.save();
+      }
+    }
+
+    await this.userStatsService?.recordMessage({
+      messageId: String(dmMessage._id),
+      username: sender,
+      scope: 'dm',
+      occurredAt: dmMessage.createdAt || new Date(),
+      otherUsers: [receiver],
+    });
+    const awards = duplicate ? [] : (await this.badgesService?.evaluateBadges(sender)) || [];
+    this.attachMeta(dmMessage, { __duplicate: duplicate, __awards: awards });
     return dmMessage;
   }
 
@@ -1769,7 +1872,7 @@ export class ChatService implements OnModuleInit {
   // Atomic DM reactions: a read-modify-write loses one reaction when both
   // participants react at the same moment (same defect class as QA-02).
   async addDMReaction(messageId: string, emoji: string, username: string): Promise<DMMessageDocument | null> {
-    return await this.dmMessageModel
+    const updated = await this.dmMessageModel
       .findByIdAndUpdate(
         messageId,
         [
@@ -1810,6 +1913,18 @@ export class ChatService implements OnModuleInit {
         { new: true, updatePipeline: true },
       )
       .exec();
+    if (updated) {
+      await this.userStatsService?.recordReaction({
+        messageId: String(updated._id),
+        scope: 'dm',
+        senderUsername: updated.sender,
+        reactorUsername: username,
+        emoji,
+      });
+      const awards = (await this.badgesService?.evaluateBadges(updated.sender)) || [];
+      this.attachMeta(updated, { __awards: awards });
+    }
+    return updated;
   }
 
   async removeDMReaction(messageId: string, emoji: string, username: string): Promise<DMMessageDocument | null> {
@@ -1884,16 +1999,18 @@ export class ChatService implements OnModuleInit {
       .lean();
 
     if (!user) return null;
-    const [followersCount, friendsCount] = await Promise.all([
+    const [followersCount, friendsCount, badgeProfiles] = await Promise.all([
       this.userModel.countDocuments({ following: username }),
       this.friendRequestModel.countDocuments({
         $or: [{ from: username }, { to: username }],
         status: 'accepted',
       }),
+      (this.badgesService?.getBadgeProfiles([user.username]) ?? Promise.resolve({} as Record<string, any>)).catch(() => ({} as Record<string, any>)),
     ]);
 
     return {
       username: user.username,
+      badgeProfile: badgeProfiles[user.username] || null,
       displayName: user.displayName || user.username,
       avatar: user.avatar,
       coverPhoto: (user as any).coverPhoto,
