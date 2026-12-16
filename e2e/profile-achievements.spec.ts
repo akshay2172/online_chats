@@ -124,6 +124,15 @@ test('sidebar profile shows earned, in-progress, locked achievements and owner c
   await expect(section.getByTestId('locked-badge-early_bird')).toBeVisible();
   await expect(section.getByText('Featured badges')).toBeVisible();
   await expect(section.getByRole('button', { name: 'Save featured' })).toBeVisible();
+
+  await alice.route('**/api/users/me/featured-badges', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ success: true }),
+  }));
+  await section.locator('button').filter({ hasText: 'Night Owl' }).first().click();
+  await section.getByRole('button', { name: 'Save featured' }).click();
+  await expect(section.getByText('Featured badges updated.')).toBeVisible();
 });
 
 test('another user can view achievements but cannot edit featured badges', async () => {
