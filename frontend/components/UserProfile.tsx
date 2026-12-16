@@ -15,9 +15,7 @@ import {
 } from 'lucide-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import { getUserRoleBadges } from '../utils/roleLabels';
-import UserBadges from './badges/UserBadges';
 import AchievementsSection from './badges/AchievementsSection';
-import { useBadgeProfiles } from '../utils/badge-api';
 
 interface User {
   username: string;
@@ -97,7 +95,6 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
   const [previewAvatar, setPreviewAvatar] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { darkMode } = useDarkMode();
-  const badgeProfiles = useBadgeProfiles([user.username]);
   const { formatDate: formatLocalizedDate, t } = useLanguageRegion();
   const roleColors: Record<string, string> = {
     'platform-owner': 'bg-amber-500/15 text-amber-600',
@@ -241,7 +238,6 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
               >
                 {user.username}
               </h2>
-              <UserBadges profile={badgeProfiles[user.username]} />
             </div>
             <div className="flex items-center space-x-2 mt-1">
               <div className="flex flex-wrap items-center gap-1">

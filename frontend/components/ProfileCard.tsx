@@ -7,9 +7,7 @@ import {
 import socket, { handleAuthExpiry } from '../utils/socket';
 import { useLanguageRegion } from '../pages/_app';
 import { canModerateProfileTarget, getUserRoleBadges, resolveEffectiveGlobalRole } from '../utils/roleLabels';
-import UserBadges from './badges/UserBadges';
 import AchievementsSection from './badges/AchievementsSection';
-import { useBadgeProfiles } from '../utils/badge-api';
 
 type ProfileReportReason =
     | 'impersonation'
@@ -155,7 +153,6 @@ export default function ProfileCard({
         window.addEventListener('openBadgeCollection', handleOpenBadgeCollection);
         return () => window.removeEventListener('openBadgeCollection', handleOpenBadgeCollection);
     }, [username]);
-    const badgeProfiles = useBadgeProfiles([username], roomModeration?.roomName);
 
     useEffect(() => {
         if (!roomModeration || isGuest || username === roomModeration.currentUser) {
@@ -740,7 +737,6 @@ export default function ProfileCard({
                             <h3 className="text-lg font-bold leading-tight truncate" style={{ color: 'var(--text-primary)' }}>
                                 {displayProfile.displayName}
                             </h3>
-                            <UserBadges profile={badgeProfiles[username]} />
                         </div>
                         <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
                             @{displayProfile.username}
@@ -1016,6 +1012,18 @@ export default function ProfileCard({
                 {followError && <p role="alert" className="mt-2 text-xs text-red-500">{followError}</p>}
             </div>
 
+            <div
+                ref={achievementsRef}
+                tabIndex={-1}
+                data-testid="profile-achievements-anchor"
+                className="px-5 pb-5 outline-none"
+            >
+                <AchievementsSection
+                    username={displayProfile.username}
+                    isOwnProfile={!!isOwnProfile}
+                />
+            </div>
+
             {/* ── Divider ────────────────────────────────────────── */}
             <div className="mx-5 my-4" style={{ borderTop: '1px solid var(--border-color)' }} />
 
@@ -1194,18 +1202,6 @@ export default function ProfileCard({
                     </div>
                 </div>
             )}
-
-            <div
-                ref={achievementsRef}
-                tabIndex={-1}
-                data-testid="profile-achievements-anchor"
-                className="px-5 pb-5 outline-none"
-            >
-                <AchievementsSection
-                    username={displayProfile.username}
-                    isOwnProfile={!!isOwnProfile}
-                />
-            </div>
 
             {showBanDialog && roomModeration && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" onClick={() => setShowBanDialog(false)}>

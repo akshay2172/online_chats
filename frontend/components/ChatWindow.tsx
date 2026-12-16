@@ -27,7 +27,6 @@ import {
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import LinkPreview from './LinkPreview';
 import MessageText from './MessageText';
-import UserBadges from './badges/UserBadges';
 import type { BadgeProfile } from '../utils/badge-api';
 import ReplyPreview from './ReplyPreview';
 import ForwardDialog, { ForwardDestination } from './ForwardDialog';
@@ -145,7 +144,6 @@ const ChatWindow: React.FC<Props> = ({
   onForwardMessage,
   reportConversation,
   onReportSubmitted,
-  badgeProfiles = {},
   roomId,
 }) => {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -990,7 +988,6 @@ const ChatWindow: React.FC<Props> = ({
                             style={{ color: 'var(--text-secondary)' }}
                           >
                             <span>{getUserDisplayName(msg.sender)}</span>
-                            <UserBadges profile={badgeProfiles[msg.sender]} />
                           </p>
                         )}
 

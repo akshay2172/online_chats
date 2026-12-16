@@ -3,7 +3,6 @@ import React, { useState } from 'react';
 import { Users, X, ChevronLeft, MessageCircle, Shield, Crown, UserCheck, ShieldCheck } from 'lucide-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import { getUserRoleBadges } from '../utils/roleLabels';
-import UserBadges from './badges/UserBadges';
 import type { BadgeProfile } from '../utils/badge-api';
 
 interface User {
@@ -118,7 +117,6 @@ const UserList: React.FC<Props> = ({
   isOpen: controlledIsOpen,
   onToggle,
   showToggle = true,
-  badgeProfiles = {},
   roomId,
 }) => {
   const [internalIsOpen, setInternalIsOpen] = useState(true);
@@ -203,7 +201,6 @@ const UserList: React.FC<Props> = ({
                 {user.displayName || user.name || 'Unknown'}
               </span>
               <span className="flex flex-wrap items-center gap-1">{renderRoleBadges(user)}</span>
-              <UserBadges profile={badgeProfiles[user.name]} />
               {user.name === currentUser && (
                 <span
                   className="text-xs px-2 py-0.5 rounded-full"
@@ -455,7 +452,6 @@ const UserList: React.FC<Props> = ({
                       t(selectedUser.status || 'offline')
                     </span>
                     <span className="flex flex-wrap items-center gap-1">{renderRoleBadges(selectedUser)}</span>
-                    <UserBadges profile={badgeProfiles[selectedUser.name]} />
                   </div>
                 </div>
               </div>
