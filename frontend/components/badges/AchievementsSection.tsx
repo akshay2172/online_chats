@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   completeChallenge,
   fetchAchievements,
@@ -21,6 +22,7 @@ interface Props {
   username: string;
   isOwnProfile?: boolean;
   compact?: boolean;
+  children?: ReactNode;
 }
 
 function BadgeMeta({ badge }: { badge: BadgeInfo }) {
@@ -33,7 +35,7 @@ function BadgeMeta({ badge }: { badge: BadgeInfo }) {
   );
 }
 
-export default function AchievementsSection({ username, isOwnProfile = false, compact = false }: Props) {
+export default function AchievementsSection({ username, isOwnProfile = false, compact = false, children }: Props) {
   const [data, setData] = useState<AchievementsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -45,6 +47,7 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
   const [challengeAnswers, setChallengeAnswers] = useState<number[]>([]);
   const [challengeError, setChallengeError] = useState('');
   const [challengeBusy, setChallengeBusy] = useState(false);
+  const [selectedEarnedBadge, setSelectedEarnedBadge] = useState<BadgeInfo | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -176,7 +179,7 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Featured badges</p>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Pick up to 4 earned global badges to show beside your name.</p>
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Choose up to 4 earned global badges to feature in your profile.</p>
             </div>
             <button
               type="button"
@@ -309,32 +312,58 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
           <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
             Earned · {filtered.earned.length}
           </h4>
-          <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
-            {filtered.earned.map((badge, index) => (
-              <div
-                key={`${badge.code}-${badge.roomId || 'global'}-${index}`}
-                className="rounded-lg border p-2.5"
-                style={cardStyle}
-                data-testid={`earned-badge-${badge.code}${badge.roomName ? `-${badge.roomName}` : ''}`}
-              >
-                <div className="flex items-start gap-2">
-                  <span className="text-xl">{badge.icon}</span>
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{badge.name}</p>
-                    <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>{badge.description}</p>
-                    <BadgeMeta badge={badge} />
-                    {badge.earnedAt && (
-                      <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                        Earned {new Date(badge.earnedAt).toLocaleDateString()}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))}
+          <div className="flex flex-wrap items-center gap-3">
+            {filtered.earned.map((badge, index) => {
+              const isSelected = selectedEarnedBadge?.code === badge.code
+                && (selectedEarnedBadge?.roomId || '') === (badge.roomId || '');
+              return (
+                <button
+                  key={`${badge.code}-${badge.roomId || 'global'}-${index}`}
+                  type="button"
+                  onClick={() => setSelectedEarnedBadge(isSelected ? null : badge)}
+                  aria-label={`View ${badge.name} badge details`}
+                  aria-expanded={isSelected}
+                  className={`flex h-14 w-14 items-center justify-center rounded-xl border text-3xl transition-transform hover:scale-110 focus:outline-none focus:ring-2 focus:ring-blue-400 ${isSelected ? 'ring-2 ring-blue-400' : ''}`}
+                  style={cardStyle}
+                  data-testid={`earned-badge-${badge.code}${badge.roomName ? `-${badge.roomName}` : ''}`}
+                >
+                  <span aria-hidden="true">{badge.icon}</span>
+                </button>
+              );
+            })}
           </div>
+          {selectedEarnedBadge && filtered.earned.some(badge =>
+            badge.code === selectedEarnedBadge.code && (badge.roomId || '') === (selectedEarnedBadge.roomId || '')
+          ) && (
+            <div className="mt-3 rounded-xl border p-3 shadow-sm" style={cardStyle} role="region" aria-label={`${selectedEarnedBadge.name} badge details`}>
+              <div className="flex items-start gap-3">
+                <span className="text-4xl leading-none">{selectedEarnedBadge.icon}</span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{selectedEarnedBadge.name}</p>
+                  <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>{selectedEarnedBadge.description}</p>
+                  <div className="mt-1"><BadgeMeta badge={selectedEarnedBadge} /></div>
+                  {selectedEarnedBadge.earnedAt && (
+                    <p className="mt-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      Earned {new Date(selectedEarnedBadge.earnedAt).toLocaleDateString()}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedEarnedBadge(null)}
+                  className="rounded-md px-2 py-1 text-xs"
+                  style={{ color: 'var(--text-muted)' }}
+                  aria-label="Close badge details"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
+
+      {children}
 
       {filtered.inProgress.length > 0 && (
         <div>
