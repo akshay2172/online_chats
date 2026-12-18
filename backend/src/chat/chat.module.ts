@@ -22,6 +22,7 @@ import { RedisModule } from '../redis/redis.module';
 import { BadgesModule } from '../badges/badges.module';
 import { UserStatsModule } from '../user-stats/user-stats.module';
 import { BadgesController } from '../badges/badges.controller';
+import { DeletedMessageLogsModule } from '../deleted-message-logs/deleted-message-logs.module';
 import { memoryStorage } from 'multer';
 
 @Module({
@@ -43,6 +44,7 @@ import { memoryStorage } from 'multer';
     RedisModule,
     BadgesModule,
     UserStatsModule,
+    DeletedMessageLogsModule,
     MulterModule.register({
       // Never trust client MIME/extension here. Content validation happens in
       // UploadService when the buffer is stored.

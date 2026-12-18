@@ -13,6 +13,7 @@ import { RedisModule } from './redis/redis.module';
 import { ReportModule } from './report/report.module';
 import { ProblemReportModule } from './problem-report/problem-report.module';
 import { AccountStatusModule } from './auth/account-status.module';
+import { DeletedMessageLogsModule } from './deleted-message-logs/deleted-message-logs.module';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { AccountStatusModule } from './auth/account-status.module';
     ReportModule,
     ProblemReportModule,
     LinkPreviewModule,
+    DeletedMessageLogsModule,
     MongooseModule.forRoot(
       process.env.MONGODB_URI || 'mongodb://localhost:27017/db_user'
     ),

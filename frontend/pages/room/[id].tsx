@@ -711,7 +711,12 @@ export default function Room() {
         socket.on('messageEdited', (updated) => setMessages(prev => prev.map(m => m._id === updated._id ? { ...m, message: updated.message, isEdited: true, editedAt: updated.editedAt } : m)));
         socket.on('messagePinned', (pinned) => { setMessages(prev => prev.map(m => m._id === pinned._id ? { ...m, isPinned: true } : m)); setPinnedMessages(prev => prev.some(m => m._id === pinned._id) ? prev : [...prev, pinned]); });
         socket.on('messageReported', ({ messageId }) => setMessages(prev => prev.map(m => (m._id === messageId || m.id === messageId) ? { ...m, isReported: true } : m)));
-        socket.on('messageDeleted', ({ messageId }) => setMessages(prev => prev.filter(m => m._id !== messageId && m.id !== messageId)));
+        socket.on('messageDeleted', ({ messageId }) => {
+            setMessages(prev => prev.filter(m => m._id !== messageId && m.id !== messageId));
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('deletedMessageLogsChanged'));
+            }
+        });
         socket.on('messageReaction', (data) => setMessages(prev => prev.map(m => (m._id === data.messageId || m.id === data.messageId) ? { ...m, reactions: data.reactions } : m)));
         socket.on('messageRead', (data) => setMessages(prev => prev.map(m => (m._id === data.messageId || m.id === data.messageId) ? { ...m, readBy: data.readBy, isRead: data.readBy.includes(activeUsernameRef.current) } : m)));
         socket.on('roomMarkedAsRead', (data: { username: string; room: string }) => {

@@ -1,5 +1,5 @@
 // backend/chat/chat.service.ts - ENHANCED WITH MODERATION, ROOM BANS & DM
-import { Injectable, OnModuleInit } from '@nestjs/common';
+import { ForbiddenException, Injectable, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Message, MessageDocument } from '../schemas/message.schema';
@@ -13,6 +13,7 @@ import { FriendRequest, FriendRequestDocument } from '../schemas/friend-request.
 import { RedisService } from '../redis/redis.service';
 import { UserStatsService } from '../user-stats/user-stats.service';
 import { BadgesService } from '../badges/badges.service';
+import { DeletedMessageLogsService } from '../deleted-message-logs/deleted-message-logs.service';
 import { SecurityLogger } from '../utils/security-logger';
 import { randomUUID } from 'crypto';
 
@@ -69,6 +70,7 @@ export class ChatService implements OnModuleInit {
     private redisService: RedisService,
     private readonly userStatsService: UserStatsService,
     private readonly badgesService: BadgesService,
+    @Optional() private readonly deletedMessageLogsService?: DeletedMessageLogsService,
   ) {
     // Auto-delete inactive rooms every 24 hours on startup
     setInterval(() => this.autoDeleteInactiveRooms(), 24 * 60 * 60 * 1000);
@@ -540,6 +542,39 @@ export class ChatService implements OnModuleInit {
     return await this.messageModel
       .findByIdAndUpdate(messageId, { isDeleted: true }, { new: true })
       .exec();
+  }
+
+  /**
+   * Deletes a room message only after writing its audit snapshot. If the audit
+   * record cannot be written, the message is left untouched.
+   */
+  async deleteMessageWithAudit(messageId: string, actorUsername: string): Promise<MessageDocument | null> {
+    const message = await this.getMessageById(messageId);
+    if (!message) return null;
+    const isSelf = message.sender === actorUsername;
+    if (!isSelf) {
+      const [actorWeight, targetWeight] = await Promise.all([
+        this.getUserHierarchyWeight(actorUsername, message.room),
+        this.getUserHierarchyWeight(message.sender, message.room),
+      ]);
+      if (actorWeight <= targetWeight) {
+        throw new ForbiddenException('You do not have permission to delete this message.');
+      }
+    }
+    if (!this.deletedMessageLogsService) {
+      throw new Error('Deleted message logging is unavailable.');
+    }
+    const audit = await this.deletedMessageLogsService.recordDeletion(message, actorUsername);
+    try {
+      return await this.messageModel
+        .findByIdAndUpdate(messageId, { isDeleted: true }, { new: true })
+        .exec();
+    } catch (error) {
+      if (audit?.created && audit.log?._id) {
+        await this.deletedMessageLogsService.removeRecord(audit.log._id).catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   // Edit Message

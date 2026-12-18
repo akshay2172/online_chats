@@ -4,7 +4,7 @@ import {
     User, Users, Bell, MessageCircle, Home, Settings, FileText, Pin,
     HelpCircle, AlertTriangle, Shield, Info, LogOut, X, ChevronRight,
     ChevronLeft, Moon, Sun, Eye, Lock, Palette, Globe,
-    UserPlus, Ban, Search, ExternalLink, ScrollText, ClipboardList
+    UserPlus, Ban, Search, ExternalLink, ScrollText, ClipboardList, Trash2
 } from 'lucide-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import NotificationCenter from './NotificationCenter';
@@ -18,6 +18,7 @@ import LanguageRegionSettings from './LanguageRegionSettings';
 import FollowingPanel from './FollowingPanel';
 import ModerationReportsPanel from './ModerationReportsPanel';
 import ModerationLogsPanel from './ModerationLogsPanel';
+import DeletedMessageLogsPanel from './DeletedMessageLogsPanel';
 import MyComplaintsPanel from './MyComplaintsPanel';
 import HelpPanel from './HelpPanel';
 import ReportProblemPanel from './ReportProblemPanel';
@@ -104,6 +105,7 @@ type PanelType =
     | 'following'
     | 'moderationReports'
     | 'moderationLogs'
+    | 'deletedMessageLogs'
     | 'myComplaints'
     | 'myProblemReports'
     | 'problemReportsAdmin'
@@ -136,6 +138,12 @@ export default function SidebarMenu(props: SidebarMenuProps) {
     const canAccessModerationReports = !props.isGuest && (
         ['owner', 'admin', 'global_mod'].includes(props.currentUserGlobalRole || '') ||
         ['owner', 'moderator'].includes(props.currentUserRole)
+    );
+    // Platform staff and room admins (room owners) can view deleted message logs.
+    // Room moderators and normal users must not receive access.
+    const canAccessDeletedMessageLogs = !props.isGuest && (
+        ['owner', 'admin', 'global_mod'].includes(props.currentUserGlobalRole || '') ||
+        props.currentUserRole === 'owner'
     );
     // Platform-level only. Room admins/moderators (currentUserRole) must not gain
     // access to application problem report management.
@@ -238,6 +246,11 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                     { icon: <ScrollText className="w-5 h-5" />, label: t('Moderation Logs'), panel: 'moderationLogs' as PanelType },
                 ]
                 : []),
+            ...(canAccessDeletedMessageLogs
+                ? [
+                    { icon: <Trash2 className="w-5 h-5" />, label: t('Deleted Messages Logs'), panel: 'deletedMessageLogs' as PanelType },
+                ]
+                : []),
             { icon: <LogOut className="w-5 h-5" />, label: t('Logout'), action: handleLogout, danger: true },
         ];
 
@@ -312,6 +325,9 @@ export default function SidebarMenu(props: SidebarMenuProps) {
 
             case 'moderationLogs':
                 return <ModerationLogsPanel roomName={props.currentRoom} />;
+
+            case 'deletedMessageLogs':
+                return canAccessDeletedMessageLogs ? <DeletedMessageLogsPanel /> : null;
 
             case 'myComplaints':
                 return <MyComplaintsPanel />;

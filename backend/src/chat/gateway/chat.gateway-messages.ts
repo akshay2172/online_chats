@@ -399,7 +399,11 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         return;
       }
 
-      await this.chatService.deleteMessage(data.messageId);
+      const deleted = await this.chatService.deleteMessageWithAudit(data.messageId, username);
+      if (!deleted) {
+        client.emit('error', { message: 'Message not found.' });
+        return;
+      }
       this.server.to(access.name).emit('messageDeleted', {
         messageId: data.messageId,
       });
