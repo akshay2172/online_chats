@@ -1,5 +1,18 @@
 # Security Best Practices Report
 
+> **Status note (December 2026): this report is historical.** The newer review in
+> `Security Review online_chats.pdf` (commit 23c31ba) checked these twelve items and
+> found SBP-001 to SBP-012 mostly fixed. The December 2026 fixes also add:
+> SMTP TLS certificate validation (SEC-03), JWT algorithm pinning and access-token
+> type checks (SEC-14), case-insensitive signup and login validation with
+> duplicate-key handling (SEC-06), generic login errors (SEC-11), atomic OTP
+> counters (SEC-07), a GIF and sticker host allowlist (SEC-08), upload rate limits
+> and frame caps plus no wildcard CORS on uploads (SEC-10), CI read-only token
+> permissions (SEC-12), and build output removed from git tracking (SEC-13).
+> Actions that need the repository owner are listed in the handover notes: rotate
+> the leaked Gmail app password and JWT secrets, purge `myfile123` from history,
+> run `npm audit fix`, and deploy an enforced CSP.
+
 ## Executive Summary
 
 I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/React) for the requested classes of issues. I found multiple high-severity weaknesses, especially around authorization, input validation, NoSQL injection exposure, and unsafe file upload handling. The most urgent risks are invite authorization bypass, signup mass-assignment, hardcoded JWT secrets, and unrestricted file uploads served cross-origin.
@@ -8,7 +21,7 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
 
 ### High
 
-**SBP-001 — Authorization bypass for invite management**
+**SBP-001 ï¿½ Authorization bypass for invite management**
 
 - Severity: High
 - Location: `backend/src/invite/invite.controller.ts:4,8-14,25-29,43-47,51-55`
@@ -18,12 +31,12 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
   - `@Post(':code/use') ... @Body('username') username`
   - `@Post(':code/deactivate') ... @Body('username') username`
   - `@Delete(':code') ... @Body('username') username`
-- Impact: Any client can impersonate any user by sending `createdBy`/`username` in the body and create, deactivate, or delete invites for rooms they don’t own. This is a direct authorization bypass.
+- Impact: Any client can impersonate any user by sending `createdBy`/`username` in the body and create, deactivate, or delete invites for rooms they donï¿½t own. This is a direct authorization bypass.
 - Fix: Add `@UseGuards(JwtAuthGuard)` and derive the username from `req.user.username` (ignore user-supplied usernames). Enforce permission checks using the authenticated identity only.
 - Mitigation: Add audit logging for invite actions to detect abuse.
 - False positive notes: None. This is a direct trust of client-supplied identity.
 
-**SBP-002 — Mass assignment on signup allows privilege escalation**
+**SBP-002 ï¿½ Mass assignment on signup allows privilege escalation**
 
 - Severity: High
 - Location: `backend/src/auth/auth.service.ts:22-39`
@@ -35,7 +48,7 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
 - Mitigation: Add schema-level `immutable` or `select: false` on sensitive fields where possible.
 - False positive notes: Requires that the signup endpoint accepts arbitrary JSON (it does).
 
-**SBP-003 — NoSQL injection risk in auth queries**
+**SBP-003 ï¿½ NoSQL injection risk in auth queries**
 
 - Severity: High
 - Location: `backend/src/auth/auth.service.ts:23-29,46`
@@ -48,7 +61,7 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
 - Mitigation: Add a global validation pipe and sanitize input in a single place.
 - False positive notes: This is exploitable if the request body is unvalidated, which is the current state.
 
-**SBP-004 — Unsafe file uploads stored and served cross-origin**
+**SBP-004 ï¿½ Unsafe file uploads stored and served cross-origin**
 
 - Severity: High
 - Location: `backend/src/upload/upload.controller.ts:12-21`, `backend/src/main.ts:12-20`
@@ -60,7 +73,7 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
 - Mitigation: Add antivirus scanning and restrict file types to images only if that is the intended use.
 - False positive notes: High impact if uploads can include user-generated content visible to others (current behavior suggests this is true).
 
-**SBP-005 — Hardcoded JWT secrets and weak default secrets**
+**SBP-005 ï¿½ Hardcoded JWT secrets and weak default secrets**
 
 - Severity: High
 - Location: `backend/src/auth/auth.service.ts:11-12`, `backend/middleware/socket-auth.middleware.ts:37-38`
@@ -74,7 +87,7 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
 
 ### Medium
 
-**SBP-006 — Missing input validation across request bodies**
+**SBP-006 ï¿½ Missing input validation across request bodies**
 
 - Severity: Medium
 - Location: `backend/src/auth/auth.controller.ts:9-24`, `backend/src/invite/invite.controller.ts:9-55`
@@ -87,7 +100,7 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
 - Mitigation: Add schema validation (e.g., zod) at service boundaries for websocket payloads too.
 - False positive notes: None.
 
-**SBP-007 — Insecure JWT refresh handling (no type check, plaintext storage)**
+**SBP-007 ï¿½ Insecure JWT refresh handling (no type check, plaintext storage)**
 
 - Severity: Medium
 - Location: `backend/src/auth/auth.service.ts:111-116,144-162`
@@ -99,7 +112,7 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
 - Mitigation: Shorten refresh token TTL and rotate on every refresh.
 - False positive notes: If you already protect DB at rest and in transit, the impact is reduced but still meaningful.
 
-**SBP-008 — CORS policy is overly permissive for uploads**
+**SBP-008 ï¿½ CORS policy is overly permissive for uploads**
 
 - Severity: Medium
 - Location: `backend/src/main.ts:17-19`
@@ -111,7 +124,7 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
 - Mitigation: Serve sensitive files via authenticated endpoints instead of static hosting.
 - False positive notes: If uploads are intentionally public, document this decision and add rate limiting.
 
-**SBP-009 — SSRF-capable link preview fetch without destination restrictions**
+**SBP-009 ï¿½ SSRF-capable link preview fetch without destination restrictions**
 
 - Severity: Medium
 - Location: `backend/src/link-preview/link-preview.service.ts:10-20`
@@ -124,7 +137,7 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
 
 ### Low
 
-**SBP-010 — Error details are sent to clients via WebSocket**
+**SBP-010 ï¿½ Error details are sent to clients via WebSocket**
 
 - Severity: Low
 - Location: `backend/src/chat/chat.gateway.ts:249,2426,2489,2531,2590`
@@ -135,7 +148,7 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
 - Mitigation: Add structured logging with redaction in `SecurityLogger`.
 - False positive notes: If error messages are already sanitized, impact is lower.
 
-**SBP-011 — Potential secret exposure via committed `.env`**
+**SBP-011 ï¿½ Potential secret exposure via committed `.env`**
 
 - Severity: Low
 - Location: `backend/.env`
@@ -146,7 +159,7 @@ I reviewed the backend (NestJS + Mongoose + Socket.IO) and frontend (Next.js/Rea
 - Mitigation: Use a secret manager (GitHub Actions secrets, Vault, etc.).
 - False positive notes: If the file contains only non-sensitive values, impact is low.
 
-**SBP-012 — No dependency vulnerability scan in CI**
+**SBP-012 ï¿½ No dependency vulnerability scan in CI**
 
 - Severity: Low
 - Location: `.github/workflows/ci.yml:1-52`

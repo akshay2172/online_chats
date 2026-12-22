@@ -19,6 +19,7 @@ import {
   ProfileReportStatus,
 } from '../schemas/profile-report.schema';
 import { User, UserDocument } from '../schemas/user.schema';
+import { isOwnerUsername } from '../utils/platform-owner';
 import { ModerationLog, ModerationLogDocument } from '../schemas/moderation-log.schema';
 import { ModerationHide, ModerationHideDocument } from '../schemas/moderation-hide.schema';
 import { RoomBan, RoomBanDocument } from '../schemas/room-ban.schema';
@@ -483,7 +484,9 @@ export class ReportService {
     if (status && !REPORT_STATUSES.includes(status as ProfileReportStatus)) {
       throw new BadRequestException('Invalid report status.');
     }
-    const query = status ? { status } : {};
+    const query: { status?: ProfileReportStatus } = status
+      ? { status: status as ProfileReportStatus }
+      : {};
     return this.reportModel
       .find(query)
       .populate('reporterUserId', 'username displayName avatar')
@@ -753,8 +756,8 @@ export class ReportService {
 
     const target = await this.userModel.findOne({ username: targetUsername });
     if (!target) throw new NotFoundException('User not found.');
-    const isOwner = !!process.env.OWNER_ID && moderatorUsername === process.env.OWNER_ID;
-    if (process.env.OWNER_ID && target.username === process.env.OWNER_ID) {
+    const isOwner = isOwnerUsername(moderatorUsername);
+    if (isOwnerUsername(target.username)) {
       throw new ForbiddenException('The platform owner cannot be moderated.');
     }
     if (!isOwner && target.globalRole && target.globalRole !== 'user') {
@@ -974,11 +977,10 @@ export class ReportService {
         : undefined;
       const actionModerator = claimedReport.processingModerator || moderatorUsername;
       const note = claimedReport.processingNote || '';
-      const isOwner = !!process.env.OWNER_ID && actionModerator === process.env.OWNER_ID;
+      const isOwner = isOwnerUsername(actionModerator);
       if (
         action !== 'dismiss' &&
-        process.env.OWNER_ID &&
-        target.username === process.env.OWNER_ID
+        isOwnerUsername(target.username)
       ) {
         throw new ForbiddenException('The platform owner cannot be moderated.');
       }

@@ -5,6 +5,7 @@ import { Model } from 'mongoose';
 import { Appeal, AppealDocument } from '../schemas/appeal.schema';
 import { User, UserDocument } from '../schemas/user.schema';
 import { ModerationLog, ModerationLogDocument } from '../schemas/moderation-log.schema';
+import { isOwnerUsername } from '../utils/platform-owner';
 
 @Injectable()
 export class AppealService {
@@ -131,7 +132,7 @@ export class AppealService {
     // ---------------------------------------------------------------
     private async requireAdmin(username: string): Promise<void> {
         // Owner is always allowed
-        const isOwner = !!process.env.OWNER_ID && username === process.env.OWNER_ID;
+        const isOwner = isOwnerUsername(username);
         if (isOwner) return;
 
         const user = await this.userModel.findOne({ username });

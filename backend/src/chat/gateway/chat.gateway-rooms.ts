@@ -66,8 +66,8 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
         return;
       }
       const room = InputSanitizer.sanitizeRoomName(data.room);
-      const country = InputSanitizer.sanitizeText(data.country, 50);
-      const gender = InputSanitizer.sanitizeGender(data.gender);
+      let country = InputSanitizer.sanitizeText(data.country, 50);
+      let gender = InputSanitizer.sanitizeGender(data.gender);
 
       const identity = client.data.user;
       let authenticatedUser: Awaited<ReturnType<ChatService['getUserById']>> = null;
@@ -82,6 +82,9 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
           return;
         }
         username = authenticatedUser.username;
+        // Registered profile details come from the database, never from the payload.
+        gender = InputSanitizer.sanitizeGender(authenticatedUser.gender);
+        country = InputSanitizer.sanitizeText(authenticatedUser.country || '', 50);
       }
       const avatar = isGuest ? data.avatar : authenticatedUser?.avatar || undefined;
 
@@ -498,19 +501,17 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
 
       // Now join the room
       client.join(room.name);
-      // Fetch displayName from DB
-      let displayName = data.displayName || username;
-      const dbUser = await this.chatService.getUserWithRole(username);
-      if (dbUser?.displayName) displayName = dbUser.displayName;
+      // Registered profile details come from the database, never from the payload.
+      const displayName = authenticatedUser.displayName || authenticatedUser.username || username;
 
       await this.chatService.addUserToRoom(room.name, {
         name: username,
         displayName,
-        gender: data.gender,
-        country: data.country,
+        gender: InputSanitizer.sanitizeGender(authenticatedUser.gender),
+        country: InputSanitizer.sanitizeText(authenticatedUser.country || '', 50),
         socketId: client.id,
         isActive: true,
-        avatar: dbUser?.avatar || undefined,
+        avatar: authenticatedUser.avatar || undefined,
         status: 'online',
       });
 

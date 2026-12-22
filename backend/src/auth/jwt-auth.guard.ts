@@ -49,12 +49,12 @@ export class JwtAuthGuard implements CanActivate {
 
         let payload: any;
         try {
-            payload = jwt.verify(token, secret);
+            payload = jwt.verify(token, secret, { algorithms: ['HS256'] });
         } catch {
             throw new UnauthorizedException('Invalid or expired token.');
         }
 
-        if (!payload?.userId) {
+        if (!payload?.userId || payload.type !== 'access') {
             throw new UnauthorizedException('Invalid or expired token.');
         }
 
@@ -62,7 +62,7 @@ export class JwtAuthGuard implements CanActivate {
         request.user = {
             userId: payload.userId,
             username: payload.username,
-            isOwner: payload.isOwner ?? false,
+            isOwner: !!payload.isOwner,
             sessionId: payload.sid,
         };
 

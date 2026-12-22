@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { isOwnerUsername } from '../utils/platform-owner';
 import { fileTypeFromBuffer } from 'file-type';
 import sharp from 'sharp';
 import * as crypto from 'crypto';
@@ -112,7 +113,7 @@ export class ProblemReportService {
 
   async requirePlatformAdmin(actor: { username?: string; isOwner?: boolean; userId?: string }) {
     if (!actor?.username) throw new UnauthorizedException('Authenticated user was not found.');
-    if (actor.isOwner || (process.env.OWNER_ID && actor.username === process.env.OWNER_ID)) {
+    if (actor.isOwner || isOwnerUsername(actor.username)) {
       return { username: actor.username, isOwner: true };
     }
     const user = await this.userModel.findOne({ username: actor.username }).select('username globalRole').lean();
@@ -706,7 +707,7 @@ export class ProblemReportService {
         const assignee = await this.userModel.findOne({ username: assigneeName }).select('username globalRole').lean();
         const validAssignee = assignee && (
           assignee.globalRole === 'admin' ||
-          (process.env.OWNER_ID && assignee.username === process.env.OWNER_ID)
+          isOwnerUsername(assignee.username)
         );
         if (!validAssignee) {
           throw new BadRequestException('Reports can only be assigned to a platform administrator.');

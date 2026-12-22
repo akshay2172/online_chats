@@ -32,21 +32,23 @@ const persistRestoredIdentity = (data: any) => {
   if (data.isVerified !== undefined) localStorage.setItem('isVerified', String(data.isVerified));
 };
 
-export const connectSocket = () => {
+export const connectSocket = async (): Promise<boolean> => {
   console.log('🔗 Connecting socket with cookies...');
   if (socket.connected) {
     socket.disconnect();
   }
   startTokenRefreshInterval();
   if (isRegisteredClient()) {
-    void refreshAccessToken().then(result => {
-      if (result === 'ok') socket.connect();
-      else if (result === 'expired') notifySessionExpired();
-      else socket.connect(); // middleware refuses guest downgrade and retries auth
-    });
-  } else {
+    const result = await refreshAccessToken();
+    if (result === 'expired') {
+      // The session is gone. Do not connect as a guest for a signed-in user.
+      notifySessionExpired();
+      return false;
+    }
     socket.connect();
+    return true;
   }
+  socket.connect();
   return true;
 };
 
@@ -64,7 +66,9 @@ export const disconnectSocket = () => {
   socket.disconnect();
 };
 
-export const setSocketToken = (token?: string) => {
+// Auth travels in httpOnly cookies. There is no client-side token to set, so
+// this only reconnects the socket with the current cookie session.
+export const setSocketToken = () => {
   startTokenRefreshInterval();
   if (socket.connected) {
     socket.disconnect();

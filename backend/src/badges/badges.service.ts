@@ -10,6 +10,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Badge, BadgeDocument } from '../schemas/badge.schema';
 import { UserBadge, UserBadgeDocument } from '../schemas/user-badge.schema';
+import { isOwnerUsername } from '../utils/platform-owner';
 import { BadgeAudit, BadgeAuditDocument } from '../schemas/badge-audit.schema';
 import { User, UserDocument } from '../schemas/user.schema';
 import { Room, RoomDocument } from '../schemas/room.schema';
@@ -529,14 +530,14 @@ export class BadgesService implements OnModuleInit {
   }
 
   private requirePlatformAdmin(actor: Lean<UserDocument>, action: string): void {
-    const isOwner = !!process.env.OWNER_ID && actor.username === process.env.OWNER_ID;
+    const isOwner = isOwnerUsername(actor.username);
     if (!isOwner && actor.globalRole !== 'admin') {
       throw new ForbiddenException(`Only the platform owner or a global admin can ${action}.`);
     }
   }
 
   private async roomAuthority(actor: Lean<UserDocument>, room: Lean<RoomDocument>): Promise<void> {
-    const isOwner = !!process.env.OWNER_ID && actor.username === process.env.OWNER_ID;
+    const isOwner = isOwnerUsername(actor.username);
     if (isOwner || actor.globalRole === 'admin' || actor.globalRole === 'global_mod') return;
     if (room.createdBy === actor.username || (room.moderators || []).includes(actor.username)) return;
     throw new ForbiddenException('You do not have permission to award badges in this room.');
@@ -683,7 +684,7 @@ export class BadgesService implements OnModuleInit {
     if (room.type === 'private' && viewerUsername) {
       const viewer = await this.resolveUser(viewerUsername);
       const privileged = !!viewer && (
-        (!!process.env.OWNER_ID && viewer.username === process.env.OWNER_ID) ||
+        isOwnerUsername(viewer.username) ||
         viewer.globalRole === 'admin' || viewer.globalRole === 'global_mod'
       );
       if (!privileged && !(room.members || []).includes(viewerUsername)) {

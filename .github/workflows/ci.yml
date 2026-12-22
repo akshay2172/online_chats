@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege: jobs only read the repository contents.
+permissions:
+  contents: read
+
 jobs:
   backend:
     name: Backend checks
@@ -125,6 +129,8 @@ jobs:
     env:
       SMTP_HOST: 127.0.0.1
       SMTP_PORT: 1025
+      # Local MailHog has no TLS certificate; the test workflow opts out explicitly.
+      SMTP_ALLOW_INSECURE_TLS: 'true'
       SMTP_FROM: '"Global Chat QA" <noreply@qa.test>'
       MONGODB_URI: mongodb://localhost:27017/db_user_qa
       REDIS_URL: redis://localhost:6379

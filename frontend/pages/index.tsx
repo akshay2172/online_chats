@@ -138,14 +138,7 @@ export default function Home() {
     if (inviteRedirectPath) {
       void router.push(inviteRedirectPath);
     } else {
-      void router.push({
-        pathname: '/room/general',
-        query: {
-          username: data.username,
-          gender: genderVal,
-          country: countryVal,
-        }
-      });
+      void router.push('/room/general');
     }
   };
 
@@ -393,15 +386,17 @@ export default function Home() {
     if (!gender) return addToast('Please select your gender');
     if (!country) return addToast('Please select your country');
 
-    const room = 'general';
-    router.push({
-      pathname: `/room/${room}`,
-      query: {
+    // Guest identity stays in tab-scoped storage, not in the URL.
+    try {
+      window.sessionStorage.setItem('guestIdentity', JSON.stringify({
         username: trimmedUsername,
         gender,
         country,
-      }
-    });
+      }));
+    } catch {
+      // Session storage can be unavailable; the room page then asks to join again.
+    }
+    void router.push('/room/general');
   };
 
   const handleGuestLogin = async () => {
@@ -427,6 +422,7 @@ export default function Home() {
     localStorage.removeItem('accessToken');
     localStorage.removeItem('refreshToken');
     localStorage.removeItem('registeredSession');
+    try { window.sessionStorage.removeItem('guestIdentity'); } catch { /* ignore */ }
     localStorage.removeItem('username');
     localStorage.removeItem('gender');
     localStorage.removeItem('country');

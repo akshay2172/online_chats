@@ -1,7 +1,7 @@
 // frontend/pages/room/[id].tsx
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/router';
-import socket, { connectSocket, handleAuthExpiry } from '../../utils/socket';
+import socket, { connectSocket, handleAuthExpiry, restoreAuthenticatedSession } from '../../utils/socket';
 import ChatWindow from '../../components/ChatWindow';
 import MessageInput from '../../components/MessageInput';
 import UserList from '../../components/UserList';
@@ -295,50 +295,97 @@ export default function Room() {
         };
     }, [activeUsername]);
 
-    // Resolve username from query OR localStorage on mount, but wait for router
+    // Identity comes from the authenticated backend session (or tab-scoped guest
+    // storage). URL query parameters are never trusted for identity or profile.
     useEffect(() => {
         if (!router.isReady) return;
+        let active = true;
 
-        const qUsername = typeof router.query.username === 'string' ? router.query.username : '';
-        const qGender = typeof router.query.gender === 'string' ? router.query.gender : '';
-        const qCountry = typeof router.query.country === 'string' ? router.query.country : '';
-        const qAvatar = typeof router.query.avatar === 'string' ? router.query.avatar : undefined;
+        const applyProfile = (username: string) => {
+            if (!active || !username) return;
+            const ageValue = localStorage.getItem('age');
+            setLocalQuery({
+                username,
+                gender: localStorage.getItem('gender') || 'other',
+                country: localStorage.getItem('country') || 'Unknown',
+                avatar: localStorage.getItem('avatar') || undefined,
+                bio: localStorage.getItem('bio') || undefined,
+                displayName: localStorage.getItem('displayName') || undefined,
+                status: localStorage.getItem('status') || undefined,
+                age: ageValue ? Number(ageValue) : undefined,
+            });
+            if (!activeUsernameRef.current) setActiveUsername(username);
+        };
 
-        const resolvedUsername = qUsername || localStorage.getItem('username') || '';
-        const resolvedGender = qGender || localStorage.getItem('gender') || 'other';
-        const resolvedCountry = qCountry || localStorage.getItem('country') || 'Unknown';
-        const resolvedAvatar = qAvatar || localStorage.getItem('avatar') || undefined;
+        const readGuestIdentity = (): { username: string; gender: string; country: string } | null => {
+            try {
+                const raw = window.sessionStorage.getItem('guestIdentity');
+                if (!raw) return null;
+                const parsed = JSON.parse(raw);
+                if (!parsed || typeof parsed.username !== 'string' || !parsed.username.trim()) return null;
+                const gender = parsed.gender === 'male' || parsed.gender === 'female' || parsed.gender === 'other'
+                    ? parsed.gender
+                    : 'other';
+                return {
+                    username: parsed.username.trim(),
+                    gender,
+                    country: typeof parsed.country === 'string' && parsed.country ? parsed.country : 'Unknown',
+                };
+            } catch {
+                return null;
+            }
+        };
 
-        // Load avatar from localStorage if available
-        const savedAvatar = localStorage.getItem('avatar');
+        const hasRegisteredHint = localStorage.getItem('registeredSession') === 'true' ||
+            !!localStorage.getItem('accessToken') ||
+            !!localStorage.getItem('username');
 
-        if (!resolvedUsername && !localStorage.getItem('accessToken')) {
-            // No username and not logged in as guest -> redirect to home
-            router.push('/');
-            return;
-        }
+        const applyGuest = (): boolean => {
+            const guest = readGuestIdentity();
+            if (!guest) return false;
+            if (!active) return true;
+            setLocalQuery({ ...guest, username: guest.username });
+            if (!activeUsernameRef.current) setActiveUsername(guest.username);
+            return true;
+        };
 
-        const resolvedBio = localStorage.getItem('bio') || undefined;
-        const resolvedDisplayName = localStorage.getItem('displayName') || undefined;
-        const resolvedStatus = localStorage.getItem('status') || undefined;
-        const resolvedAgeStr = localStorage.getItem('age');
-        const resolvedAge = resolvedAgeStr ? Number(resolvedAgeStr) : undefined;
+        const resolveIdentity = async () => {
+            // A guest tab has no registered hint and carries its tab-scoped guest identity.
+            if (!hasRegisteredHint && readGuestIdentity()) {
+                applyGuest();
+                return;
+            }
+            // Always verify with the backend. The httpOnly refresh cookie is the
+            // authoritative source for a returning registered user.
+            const status = await restoreAuthenticatedSession();
+            if (!active) return;
+            const restoredUsername = localStorage.getItem('username') || '';
+            if (status === 'ok' && restoredUsername) {
+                applyProfile(restoredUsername);
+                return;
+            }
+            if (status === 'expired') {
+                localStorage.removeItem('registeredSession');
+                localStorage.removeItem('username');
+                localStorage.removeItem('gender');
+                localStorage.removeItem('country');
+                localStorage.removeItem('avatar');
+                localStorage.removeItem('bio');
+                localStorage.removeItem('displayName');
+            }
+            if (applyGuest()) return;
+            // A network failure with a cached registered username may still use the cache,
+            // but the socket join itself is authorised by the server session.
+            if (status === 'error' && hasRegisteredHint && restoredUsername) {
+                applyProfile(restoredUsername);
+                return;
+            }
+            if (active) router.push('/');
+        };
 
-        setLocalQuery({
-            username: resolvedUsername,
-            gender: resolvedGender,
-            country: resolvedCountry,
-            avatar: resolvedAvatar,
-            bio: resolvedBio,
-            displayName: resolvedDisplayName,
-            status: resolvedStatus,
-            age: resolvedAge
-        });
-
-        if (!activeUsername && resolvedUsername) {
-            setActiveUsername(resolvedUsername);
-        }
-    }, [router.isReady, router.query]);
+        void resolveIdentity();
+        return () => { active = false; };
+    }, [router.isReady]);
 
     // Track if we've already sent a join request to prevent duplicates
     const hasJoinedRef = useRef(false);
@@ -522,10 +569,14 @@ export default function Room() {
             }
             setActiveUsername(data.username);
             setJoinedRoom(data.room);
-            // Update URL cleanly without reloading page
+            // Keep the URL clean: remove legacy identity query parameters.
+            const cleanedQuery: Record<string, any> = { ...router.query };
+            ['username', 'gender', 'country', 'avatar', 'id'].forEach(key => {
+                delete cleanedQuery[key];
+            });
             router.replace({
                 pathname: `/room/${id}`,
-                query: { ...router.query, username: data.username }
+                query: cleanedQuery
             }, undefined, { shallow: true });
             socket.emit('getRoomModerationState', { room: data.room });
             socket.emit('getSiteUsers');
@@ -621,10 +672,7 @@ export default function Room() {
             setRooms(prev => prev.filter(room => (room.id || room._id) !== deletedId && room.name !== deletedName));
             if (isCurrentRoom) {
                 addToast(t('This room was deleted.'));
-                router.replace({
-                    pathname: '/room/general',
-                    query: { ...router.query, username: activeUsernameRef.current },
-                }, undefined, { shallow: false }).catch(() => {});
+                router.replace('/room/general', undefined, { shallow: false }).catch(() => {});
             }
         });
         socket.on('roomListUpdated', (updatedPublicRooms: any[]) => {
@@ -637,14 +685,7 @@ export default function Room() {
             const roomId = room.id || room._id;
             if (!roomId) return;
             setRooms(prev => [...prev.filter(existing => (existing.id || existing._id) !== roomId), room]);
-            router.push({
-                pathname: `/room/${room.name}`,
-                query: {
-                    username: activeUsernameRef.current,
-                    gender: localQuery.gender,
-                    country: localQuery.country,
-                },
-            });
+            void router.push(`/room/${encodeURIComponent(room.name)}`);
         });
         socket.on('searchResults', (response: { results: any[]; hasMore: boolean; append: boolean }) => {
             const mappedResults: SearchMessage[] = response.results.map(msg => ({
@@ -1297,6 +1338,9 @@ export default function Room() {
     // --- Advanced search state, URL sync and result navigation ---
     const replaceRoomQuery = useCallback((updates: Record<string, string | undefined>) => {
         const nextQuery: Record<string, any> = { ...router.query };
+        ['username', 'gender', 'country', 'avatar', 'id'].forEach(key => {
+            delete nextQuery[key];
+        });
         Object.entries(updates).forEach(([key, value]) => {
             if (value === undefined || value === '') delete nextQuery[key];
             else nextQuery[key] = value;
@@ -1467,9 +1511,6 @@ export default function Room() {
             void router.push({
                 pathname: `/room/${targetRoom}`,
                 query: {
-                    username: activeUsernameRef.current,
-                    gender: localQuery?.gender || 'other',
-                    country: localQuery?.country || 'Unknown',
                     message: rawMessageId,
                     ...(desktop ? { search: '1' } : {}),
                 },
@@ -1836,14 +1877,7 @@ export default function Room() {
                         }
                     });
                 })}
-                onJoinRoom={(roomName) => router.push({
-                    pathname: `/room/${roomName}`,
-                    query: {
-                        username: activeUsername,
-                        gender: localQuery?.gender || 'other',
-                        country: localQuery?.country || 'Unknown',
-                    },
-                })}
+                onJoinRoom={(roomName) => { void router.push(`/room/${encodeURIComponent(roomName)}`); }}
                 onLeaveRoom={(roomName) => socket.emit('leaveRoom', { room: roomName })}
                 onDeleteRoom={(roomId) => socket.emit('deleteRoom', { roomId })}
                 onUpdateRoom={(roomId, updates) => new Promise((resolve, reject) => {
@@ -1862,21 +1896,14 @@ export default function Room() {
                     });
                 })}
                 onCreateInvite={handleCreateInvite}
-                onSwitchRoom={(roomName) => router.push({
-                    pathname: `/room/${roomName}`,
-                    query: {
-                        username: activeUsername,
-                        gender: localQuery?.gender || 'other',
-                        country: localQuery?.country || 'Unknown',
-                    },
-                })}
+                onSwitchRoom={(roomName) => { void router.push(`/room/${encodeURIComponent(roomName)}`); }}
                 onUnbanUser={(room, username) => socket.emit('unbanUser', { room, username })}
                 onGetRoomBans={(room) => socket.emit('getRoomBans', { room })}
                 onUpdateProfile={(updates) => socket.emit('updateProfile', { updates })}
-                onAccountUsernameChanged={async (username) => {
+                onAccountUsernameChanged={async () => {
                     await router.replace({
                         pathname: router.pathname,
-                        query: { ...router.query, username },
+                        query: router.query,
                     }, undefined, { shallow: true });
                     window.location.reload();
                 }}

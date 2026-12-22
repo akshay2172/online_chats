@@ -13,6 +13,7 @@ import { FriendRequest, FriendRequestDocument } from '../schemas/friend-request.
 import { RedisService } from '../redis/redis.service';
 import { UserStatsService } from '../user-stats/user-stats.service';
 import { BadgesService } from '../badges/badges.service';
+import { isOwnerUsername } from '../utils/platform-owner';
 import { DeletedMessageLogsService } from '../deleted-message-logs/deleted-message-logs.service';
 import { SecurityLogger } from '../utils/security-logger';
 import { randomUUID } from 'crypto';
@@ -137,7 +138,7 @@ export class ChatService implements OnModuleInit {
   /** Synchronous env-var check — no DB call. The Owner can never be impersonated
    *  because this resolves purely from the server-side environment. */
   isOwner(username: string): boolean {
-    return !!process.env.OWNER_ID && username === process.env.OWNER_ID;
+    return isOwnerUsername(username);
   }
 
   getEffectiveGlobalRole(username: string, storedRole?: string): EffectiveGlobalRole {
@@ -1717,7 +1718,7 @@ export class ChatService implements OnModuleInit {
         receiver,
         message,
         messageId,
-        messageType,
+        messageType: messageType as 'text' | 'image' | 'file' | 'voice' | 'gif' | 'sticker',
         fileData,
         replyTo,
         replyToMessage,

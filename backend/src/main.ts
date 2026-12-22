@@ -9,6 +9,9 @@ import helmet from 'helmet';
 import * as cookieParser from 'cookie-parser';
 import { getAllowedOrigins } from './utils/allowed-origins';
 import { csrfOriginProtection } from './utils/csrf-origin.middleware';
+import { initPlatformOwner } from './utils/platform-owner';
+import { getModelToken } from '@nestjs/mongoose';
+import { User } from './schemas/user.schema';
 
 const INLINE_UPLOAD_EXTENSIONS = new Set([
   '.jpg', '.jpeg', '.png', '.gif', '.webp', '.mp3', '.wav', '.ogg', '.mp4', '.webm', '.mov', '.m4a',
@@ -17,6 +20,21 @@ const INLINE_UPLOAD_EXTENSIONS = new Set([
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   const allowedOrigins = getAllowedOrigins();
+
+  // Behind a reverse proxy, trust only the configured number of hops so the
+  // rate limiter sees the real client address. Leave unset when there is no proxy.
+  const trustProxy = process.env.TRUST_PROXY;
+  if (trustProxy && trustProxy.trim()) {
+    const hops = Number(trustProxy);
+    app.set('trust proxy', Number.isInteger(hops) && hops >= 0 ? hops : trustProxy.trim());
+  }
+
+  // Bind platform ownership to OWNER_USER_ID when it is configured.
+  try {
+    await initPlatformOwner(app.get(getModelToken(User.name)));
+  } catch {
+    console.warn('Platform owner account could not be resolved from OWNER_USER_ID.');
+  }
   const isProduction = process.env.NODE_ENV === 'production';
 
   // Security headers with Helmet. Scripts are self-only; inline script use is
@@ -59,8 +77,8 @@ async function bootstrap() {
   app.useStaticAssets(join(process.cwd(), 'uploads'), {
     prefix: '/uploads/',
     setHeaders: (res, filePath) => {
-      res.set('Access-Control-Allow-Origin', '*');
-      res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+      // Uploaded files are not open to arbitrary cross-origin scripts.
+      res.set('Cross-Origin-Resource-Policy', 'same-site');
       res.set('X-Content-Type-Options', 'nosniff');
       res.set('Content-Security-Policy', "default-src 'none'; sandbox");
       const extension = extname(filePath).toLowerCase();

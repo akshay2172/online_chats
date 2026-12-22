@@ -1,0 +1,165 @@
+require('ts-node/register/transpile-only');
+require('reflect-metadata');
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { UnauthorizedException } = require('@nestjs/common');
+const { ChatGateway } = require('../src/chat/chat.gateway');
+const { JwtAuthGuard } = require('../src/auth/jwt-auth.guard');
+
+function makeGateway(overrides = {}) {
+  const gateway = Object.create(ChatGateway.prototype);
+  const events = [];
+  const state = { addedUsers: [], emitted: events, joinedRooms: [] };
+
+  gateway.server = {
+    in: () => ({ fetchSockets: async () => [] }),
+    to: () => ({ emit: () => {} }),
+  };
+  gateway.chatService = {
+    getUserById: async () => overrides.user || null,
+    isPlatformBanned: async () => false,
+    isUserBanned: async () => false,
+    getRoomByName: async name => ({ _id: 'room-1', name, displayName: name, type: overrides.roomType || 'public', isActive: true, members: [] }),
+    findOrCreatePublicRoom: async () => ({ _id: 'room-1', name: 'general', displayName: 'General', type: 'public', isActive: true, members: [] }),
+    addMemberToRoom: async () => {},
+    getUserWithRole: async () => overrides.user || null,
+    getUsersInRoom: async () => [],
+    removeStaleSocketEntry: async () => {},
+    addUserToRoom: async (_room, payload) => { state.addedUsers.push(payload); },
+    updateUserStatus: async () => {},
+    getMessages: async () => [],
+    getPinnedMessages: async () => [],
+    getUnreadCount: async () => 0,
+    getUsersInRoomWithRoles: async () => [],
+    getRoomById: async () => overrides.room || null,
+    ...overrides.chatService,
+  };
+  return { gateway, state };
+}
+
+function makeClient(dataUser, payloadEmitted) {
+  return {
+    id: 'socket-1',
+    handshake: { address: '127.0.0.1' },
+    data: { user: dataUser },
+    rooms: new Set(),
+    join(room) { this.rooms.add(room); this.joined = room; },
+    emit(event, payload) { payloadEmitted.push({ event, payload }); },
+  };
+}
+
+const realUser = {
+  _id: 'u-real',
+  username: 'realuser',
+  displayName: 'Real Name',
+  gender: 'female',
+  country: 'Canada',
+  avatar: '/uploads/real.png',
+};
+
+test('socket joinRoom for a registered user ignores forged payload identity and profile', async () => {
+  const { gateway, state } = makeGateway({ user: realUser });
+  const emitted = [];
+  const client = makeClient({ userId: 'u-real', username: 'realuser', type: 'access' }, emitted);
+
+  await gateway.handleJoinRoom({
+    room: 'general',
+    username: 'victim',
+    displayName: 'Fake Name',
+    gender: 'male',
+    country: 'Fake Country',
+    avatar: 'https://evil.example/avatar.png',
+  }, client);
+
+  assert.equal(state.addedUsers.length, 1);
+  assert.equal(state.addedUsers[0].name, 'realuser');
+  assert.equal(state.addedUsers[0].displayName, 'Real Name');
+  assert.equal(state.addedUsers[0].gender, 'female');
+  assert.equal(state.addedUsers[0].country, 'Canada');
+  assert.equal(state.addedUsers[0].avatar, '/uploads/real.png');
+  const joined = emitted.find(item => item.event === 'roomJoined');
+  assert.ok(joined);
+  assert.equal(joined.payload.username, 'realuser');
+  assert.equal(joined.payload.isGuest, false);
+});
+
+test('socket joinRoom handles stale auth context when the DB username no longer matches the token', async () => {
+  const { gateway, state } = makeGateway({
+    user: { ...realUser, username: 'renameduser' },
+  });
+  const emitted = [];
+  const client = makeClient({ userId: 'u-real', username: 'realuser', type: 'access' }, emitted);
+
+  await gateway.handleJoinRoom({ room: 'general', username: 'realuser' }, client);
+
+  assert.equal(state.addedUsers.length, 0);
+  assert.equal(client.rooms.size, 0);
+  const error = emitted.find(item => item.event === 'error');
+  assert.ok(error);
+  assert.equal(error.payload.status, 401);
+});
+
+test('socket joinRoom rejects unauthenticated access to private rooms', async () => {
+  const { gateway, state } = makeGateway({ roomType: 'private' });
+  const emitted = [];
+  const client = makeClient({ userId: '', username: null, type: 'guest' }, emitted);
+
+  await gateway.handleJoinRoom({ room: 'secret-room', username: 'intruder' }, client);
+
+  assert.equal(state.addedUsers.length, 0);
+  assert.equal(client.rooms.size, 0);
+  const error = emitted.find(item => item.event === 'error');
+  assert.ok(error);
+  assert.equal(error.payload.status, 403);
+});
+
+test('guest join keeps the existing prefixed guest identity model', async () => {
+  const { gateway, state } = makeGateway();
+  const emitted = [];
+  const client = makeClient({ userId: '', username: null, type: 'guest' }, emitted);
+
+  await gateway.handleJoinRoom({
+    room: 'general',
+    username: 'visitor',
+    gender: 'other',
+    country: 'India',
+  }, client);
+
+  assert.equal(state.addedUsers.length, 1);
+  assert.equal(state.addedUsers[0].name, 'Guest_visitor');
+  assert.equal(state.addedUsers[0].country, 'India');
+});
+
+test('joinRoomById for a registered user uses database profile fields, not payload fields', async () => {
+  const { gateway, state } = makeGateway({
+    user: realUser,
+    room: { _id: 'room-p', name: 'private-room', type: 'private', isActive: true, members: ['realuser'] },
+  });
+  const emitted = [];
+  const client = makeClient({ userId: 'u-real', username: 'realuser', type: 'access' }, emitted);
+
+  await gateway.handleJoinRoomById({
+    roomId: 'room-p',
+    displayName: 'Fake',
+    gender: 'male',
+    country: 'Fake Country',
+    avatar: 'https://evil.example/a.png',
+  }, client);
+
+  assert.equal(state.addedUsers.length, 1);
+  assert.equal(state.addedUsers[0].name, 'realuser');
+  assert.equal(state.addedUsers[0].displayName, 'Real Name');
+  assert.equal(state.addedUsers[0].gender, 'female');
+  assert.equal(state.addedUsers[0].country, 'Canada');
+  assert.equal(state.addedUsers[0].avatar, '/uploads/real.png');
+});
+
+test('HTTP guard rejects requests without a JWT', async () => {
+  const guard = new JwtAuthGuard({}, {});
+  const context = {
+    switchToHttp: () => ({
+      getRequest: () => ({ cookies: {}, headers: {} }),
+    }),
+  };
+  await assert.rejects(() => guard.canActivate(context), error => error instanceof UnauthorizedException);
+});

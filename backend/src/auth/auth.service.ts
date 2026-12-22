@@ -1,5 +1,5 @@
 // backend/auth/auth.service.ts
-import { Injectable, BadRequestException, UnauthorizedException, NotFoundException, ForbiddenException, ConflictException, ServiceUnavailableException, Inject, Optional } from '@nestjs/common';
+import { Injectable, BadRequestException, UnauthorizedException, NotFoundException, ForbiddenException, ConflictException, ServiceUnavailableException, HttpException, Inject, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { User, UserDocument } from '../schemas/user.schema';
@@ -20,6 +20,7 @@ import { RefreshSession, RefreshSessionDocument } from '../schemas/refresh-sessi
 import { EmailService } from './email.service';
 import { RedisService } from '../redis/redis.service';
 import { InputSanitizer } from '../utils/input-sanitizer';
+import { getOwnerUsername, isOwnerUsername } from '../utils/platform-owner';
 import { CHAT_GATEWAY, ChatNotificationGateway } from '../chat/chat-gateway.token';
 import {
   assertDevLoginConfiguration,
@@ -32,6 +33,7 @@ export class AuthService {
   private readonly JWT_SECRET: string;
   private readonly JWT_REFRESH_SECRET: string;
   private readonly ACCESS_TOKEN_EXPIRY = '15m';
+  private dummyPasswordHash: string | null = null;
 
 
 
@@ -63,9 +65,33 @@ export class AuthService {
       throw new Error('JWT_REFRESH_SECRET environment variable is required');
     }
 
+    if (jwtSecret === jwtRefreshSecret) {
+      throw new Error('JWT_SECRET and JWT_REFRESH_SECRET must be different values');
+    }
+    if (process.env.NODE_ENV === 'production' && !process.env.OTP_SECRET) {
+      throw new Error('OTP_SECRET environment variable is required in production');
+    }
+
     this.JWT_SECRET = jwtSecret;
     this.JWT_REFRESH_SECRET = jwtRefreshSecret;
     assertDevLoginConfiguration();
+  }
+
+  private escapeRegex(value: string): string {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  // Run a real bcrypt compare for unknown accounts so response timing does not
+  // reveal whether the email exists.
+  private async dummyPasswordCompare(password: string): Promise<void> {
+    try {
+      if (!this.dummyPasswordHash) {
+        this.dummyPasswordHash = await bcrypt.hash('dummy-password-for-timing-only', 12);
+      }
+      await bcrypt.compare(String(password ?? ''), this.dummyPasswordHash);
+    } catch {
+      // Timing equalization only; never fail the login on this step.
+    }
   }
 
   private async disconnectUserSockets(username?: string): Promise<void> {
@@ -78,7 +104,11 @@ export class AuthService {
   }
 
   private otpHashKey(): string {
-    return process.env.OTP_SECRET || this.JWT_SECRET;
+    if (process.env.OTP_SECRET) return process.env.OTP_SECRET;
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('OTP_SECRET environment variable is required in production');
+    }
+    return this.JWT_SECRET;
   }
 
   private hashOtp(otp: string): string {
@@ -110,12 +140,29 @@ export class AuthService {
     if (policyError) {
       throw new BadRequestException(policyError);
     }
-    const existingUsername = await this.userModel.findOne({ username: userData.username });
+    const username = typeof userData.username === 'string' ? userData.username.trim() : '';
+    const email = typeof userData.email === 'string' ? userData.email.trim().toLowerCase() : '';
+    if (username.length < 3 || username.length > 30 || !/^[a-zA-Z0-9_-]+$/.test(username)) {
+      throw new BadRequestException('Username must be 3-30 characters and contain only letters, numbers, underscores, or hyphens.');
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestException('Enter a valid email address.');
+    }
+    // The owner username is reserved even when the owner account does not exist yet.
+    const ownerUsername = getOwnerUsername();
+    if (ownerUsername && username.toLowerCase() === ownerUsername.toLowerCase()) {
+      throw new BadRequestException('Username already exists. Please choose a different one.');
+    }
+    const existingUsername = await this.userModel.findOne({
+      username: { $regex: `^${this.escapeRegex(username)}$`, $options: 'i' },
+    });
     if (existingUsername) {
       throw new BadRequestException('Username already exists. Please choose a different one.');
     }
 
-    const existingEmail = await this.userModel.findOne({ email: userData.email });
+    const existingEmail = await this.userModel.findOne({
+      email: { $regex: `^${this.escapeRegex(email)}$`, $options: 'i' },
+    });
     if (existingEmail) {
       throw new BadRequestException('Email is already registered.');
     }
@@ -123,17 +170,24 @@ export class AuthService {
     const hashedPassword = await this.hashPassword(userData.password);
 
     const user = new this.userModel({
-      username: userData.username,
-      email: userData.email,
+      username,
+      email,
       password: hashedPassword,
-      displayName: userData.displayName || userData.username,
+      displayName: userData.displayName || username,
       gender: userData.gender,
       country: userData.country,
       bio: userData.bio,
       status: 'offline',
     });
 
-    await user.save();
+    try {
+      await user.save();
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && (error as any).code === 11000) {
+        throw new ConflictException('Username or email is already in use.');
+      }
+      throw error;
+    }
 
     return { 
       message: 'User created successfully.',
@@ -142,19 +196,33 @@ export class AuthService {
   }
 
   async login(email: string, password: string) {
-    const user = await this.userModel.findOne({ email });
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const genericError = () => new UnauthorizedException('Invalid email or password');
+    const failureKey = `login_failures:${createHash('sha256').update(normalizedEmail).digest('hex')}`;
+    const failures = Number((await this.redis.get(failureKey)) || 0);
+    if (failures >= 10) {
+      throw new HttpException('Too many failed login attempts. Please try again later.', 429);
+    }
+
+    const user = await this.userModel.findOne({
+      email: { $regex: `^${this.escapeRegex(normalizedEmail)}$`, $options: 'i' },
+    });
 
     if (!user) {
-      throw new NotFoundException('User not found');
+      await this.dummyPasswordCompare(password);
+      await this.redis.set(failureKey, String(failures + 1), { EX: 15 * 60 });
+      throw genericError();
     }
 
     const isValid = await this.verifyPassword(password, user.password);
     if (!isValid) {
-      throw new UnauthorizedException('Invalid password');
+      await this.redis.set(failureKey, String(failures + 1), { EX: 15 * 60 });
+      throw genericError();
     }
+    await this.redis.del(failureKey);
 
     // 🚫 Block globally banned users — Owner is always exempt
-    const isOwner = !!process.env.OWNER_ID && user.username === process.env.OWNER_ID;
+    const isOwner = isOwnerUsername(user.username);
     if (!isOwner && user.isPlatformBanned) {
       throw new ForbiddenException('Your account has been permanently banned from this platform.');
     }
@@ -206,16 +274,14 @@ export class AuthService {
       throw new UnauthorizedException('Invalid developer login secret.');
     }
 
-    const ownerUsername = process.env.OWNER_ID;
+    const ownerUsername = getOwnerUsername();
     if (!ownerUsername) {
       throw new BadRequestException('OWNER_ID is not set on the server.');
     }
 
     const user = await this.userModel.findOne({ username: ownerUsername });
     if (!user) {
-      throw new NotFoundException(
-        'Owner account "' + ownerUsername + '" was not found. Create that account first.',
-      );
+      throw new NotFoundException('The owner account was not found.');
     }
 
     const { sessionId, refreshToken } = await this.createRefreshSession(user._id.toString());
@@ -310,7 +376,7 @@ export class AuthService {
 
   verifyAccessToken(token: string): any {
     try {
-      return jwt.verify(token, this.JWT_SECRET);
+      return jwt.verify(token, this.JWT_SECRET, { algorithms: ['HS256'] });
     } catch (error) {
       throw new UnauthorizedException('Invalid token');
     }
@@ -318,7 +384,7 @@ export class AuthService {
 
   async verifyRefreshToken(token: string, userId: string): Promise<boolean> {
     try {
-      const decoded = jwt.verify(token, this.JWT_REFRESH_SECRET) as jwt.JwtPayload;
+      const decoded = jwt.verify(token, this.JWT_REFRESH_SECRET, { algorithms: ['HS256'] }) as jwt.JwtPayload;
       if (decoded.userId !== userId) return false;
       if (typeof decoded.sid === 'string') {
         const session = await this.refreshSessionModel.findOne({ userId, sessionId: decoded.sid })
@@ -361,13 +427,13 @@ export class AuthService {
         throw new UnauthorizedException('No refresh token provided');
       }
 
-      const decoded = jwt.verify(refreshToken, this.JWT_REFRESH_SECRET) as jwt.JwtPayload & { userId: string; sid?: string };
+      const decoded = jwt.verify(refreshToken, this.JWT_REFRESH_SECRET, { algorithms: ['HS256'] }) as jwt.JwtPayload & { userId: string; sid?: string };
       const userId = decoded.userId;
       const user = await this.userModel.findById(userId).select('+refreshToken');
       if (!user) throw new UnauthorizedException('Refresh token revoked or invalid');
 
       // ✅ Check for owner status
-      const isOwner = !!process.env.OWNER_ID && user.username === process.env.OWNER_ID;
+      const isOwner = isOwnerUsername(user.username);
       if (!isOwner && user.isPlatformBanned) {
         throw new ForbiddenException('Your account has been permanently banned from this platform.');
       }
@@ -732,7 +798,7 @@ export class AuthService {
       if (nextUsername.length < 3 || nextUsername.length > 30 || !/^[a-zA-Z0-9_-]+$/.test(nextUsername)) {
         throw new BadRequestException('Username must be 3-30 characters and contain only letters, numbers, underscores, or hyphens.');
       }
-      if (process.env.OWNER_ID && user.username === process.env.OWNER_ID) {
+      if (isOwnerUsername(user.username)) {
         throw new ForbiddenException('The configured owner username cannot be changed.');
       }
 
@@ -788,6 +854,9 @@ export class AuthService {
     if (!user) throw new NotFoundException('User not found');
     if (!password || !(await this.verifyPassword(password, user.password))) {
       throw new BadRequestException('Incorrect password.');
+    }
+    if (isOwnerUsername(user.username)) {
+      throw new ForbiddenException('The platform owner account cannot be deleted.');
     }
 
     await this.redis.set(`account_deleted:${userId}`, '1', { EX: 15 * 60 });
@@ -1007,12 +1076,14 @@ export class AuthService {
       throw new BadRequestException('User is already verified');
     }
 
-    // Rate limit OTP generation (max 5 per hour roughly)
+    // Rate limit OTP generation (max 5 per hour). Increment first so parallel
+    // requests cannot all pass the check before the counter changes.
     const attemptsKey = `otp_attempts:${userId}`;
-    const attemptsStr = await this.redis.get(attemptsKey);
-    const attempts = attemptsStr ? parseInt(attemptsStr as string, 10) : 0;
-    
-    if (attempts >= 5) {
+    const attempts = Number(await this.redis.incr(attemptsKey));
+    if (attempts === 1) {
+      await this.redis.set(attemptsKey, '1', { EX: 3600 });
+    }
+    if (!Number.isFinite(attempts) || attempts > 5) {
       throw new BadRequestException('Too many OTP requests. Please try again later.');
     }
 
@@ -1026,13 +1097,6 @@ export class AuthService {
     // Store cooldown (1 minute)
     const cooldownKey = `otp_cooldown:${userId}`;
     await this.redis.set(cooldownKey, '1', { EX: 60 });
-
-    // Increment attempt counter (1 hour TTL)
-    if (attempts === 0) {
-      await this.redis.set(attemptsKey, '1', { EX: 3600 });
-    } else {
-      await this.redis.incr(attemptsKey);
-    }
 
     // Send email
     const success = await this.emailService.sendOtpEmail(user.email, otp);
@@ -1056,23 +1120,21 @@ export class AuthService {
       throw new BadRequestException('OTP expired or not requested.');
     }
 
+    // Increment before comparing so parallel guesses cannot all pass the check.
     const verifyAttemptsKey = `otp_verify_attempts:${userId}`;
-    const verifyAttemptsStr = await this.redis.get(verifyAttemptsKey);
-    const verifyAttempts = verifyAttemptsStr ? parseInt(verifyAttemptsStr as string, 10) : 0;
+    const verifyAttempts = Number(await this.redis.incr(verifyAttemptsKey));
+    if (verifyAttempts === 1) {
+      await this.redis.set(verifyAttemptsKey, '1', { EX: 600 });
+    }
 
-    if (verifyAttempts >= 5) {
+    if (!Number.isFinite(verifyAttempts) || verifyAttempts > 5) {
+      // Lockout clears the code but keeps the counter until it expires.
       await this.redis.del(otpKey);
-      await this.redis.del(verifyAttemptsKey);
       throw new BadRequestException('Too many failed attempts. Please request a new code.');
     }
 
     const storedOtpHash = String(storedOtp);
     if (!this.otpMatches(storedOtpHash, otp)) {
-      if (verifyAttempts === 0) {
-        await this.redis.set(verifyAttemptsKey, '1', { EX: 600 });
-      } else {
-        await this.redis.incr(verifyAttemptsKey);
-      }
       throw new BadRequestException('Invalid OTP.');
     }
 

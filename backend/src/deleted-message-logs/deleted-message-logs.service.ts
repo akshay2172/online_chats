@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
+import { isOwnerUsername } from '../utils/platform-owner';
 import {
   DeletedMessageLog,
   DeletedMessageLogDocument,
@@ -80,8 +81,7 @@ export class DeletedMessageLogsService {
         .lean(),
     ]);
 
-    const ownerId = process.env.OWNER_ID;
-    const actorIsOwner = !!ownerId && actorUsername === ownerId;
+    const actorIsOwner = isOwnerUsername(actorUsername);
     const roomDoc = room as any;
     let deleterRole = 'member';
     if (actorIsOwner) deleterRole = 'owner';
@@ -168,8 +168,7 @@ export class DeletedMessageLogsService {
       .lean();
     if (!actor) throw new UnauthorizedException('Authenticated user was not found.');
 
-    const ownerId = process.env.OWNER_ID;
-    const actorIsOwner = !!ownerId && actorUsername === ownerId;
+    const actorIsOwner = isOwnerUsername(actorUsername);
     const globalRole = actorIsOwner ? 'owner' : ((actor as any).globalRole || 'user');
     const isPlatformStaff =
       globalRole === 'owner' || globalRole === 'admin' || globalRole === 'global_mod';

@@ -65,10 +65,7 @@ export default function InvitePage() {
         throw new Error(result.error || result.message || 'This invite could not be accepted.');
       }
 
-      await router.push({
-        pathname: `/room/${encodeURIComponent(result.roomName)}`,
-        query: { username },
-      });
+      await router.push(`/room/${encodeURIComponent(result.roomName)}`);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'This invite could not be accepted.');
     } finally {

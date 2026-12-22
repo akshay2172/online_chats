@@ -65,7 +65,7 @@ export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Fu
             return next(); // ✅ Allow connection
         }
         // Verify token
-        const decoded = jwt.verify(token, JWT_SECRET) as any;
+        const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }) as any;
 
         // A socket that presents a token must authenticate with it. A bad token
         // is refused, never silently turned into a guest identity: the client
@@ -113,7 +113,8 @@ export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Fu
 };
 
 
-// Redis-backed Rate limiting middleware
+// Rate limiting middleware. It uses Redis when Redis is open and falls back to
+// an in-memory map for this single process.
 const rateLimits: Map<string, number[]> = new Map();
 const WINDOW_MS = 60000; // 1 minute
 

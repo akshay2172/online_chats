@@ -1,6 +1,7 @@
 import { SubscribeMessage, MessageBody, ConnectedSocket } from '@nestjs/websockets';
 import { AuthenticatedSocket } from '../../../middleware/socket-auth.middleware';
 import { InputSanitizer, ContentModerator } from '../../utils/input-sanitizer';
+import { sanitizeMediaUrl } from '../../utils/media-url';
 import { SecurityLogger } from '../../utils/security-logger';
 import * as Dto from '../dto/chat.dto';
 
@@ -237,12 +238,27 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         replyToMessage = this.buildReplyPreview(replyMsg);
       }
 
+      // Only known message types are stored. GIF and sticker URLs must come from
+      // an allowlisted provider over HTTPS, also on the plain text path.
+      const allowedDmMessageTypes = ['text', 'gif', 'sticker'];
+      const dmMessageType = allowedDmMessageTypes.includes(String(data.messageType || 'text'))
+        ? String(data.messageType || 'text')
+        : 'text';
+      if (dmMessageType === 'gif' || dmMessageType === 'sticker') {
+        try {
+          sanitizedMessage = sanitizeMediaUrl(sanitizedMessage);
+        } catch {
+          client.emit('error', { message: 'Invalid media URL.' });
+          return;
+        }
+      }
+
       const dmMessage = await this.chatService.sendDMMessage(
         data.conversationId,
         username,
         data.receiver,
         sanitizedMessage,
-        data.messageType || 'text',
+        dmMessageType,
         data.fileData,
         data.replyTo,
         replyToMessage,
@@ -744,8 +760,16 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         return;
       }
 
+      let dmGifUrl: string;
+      try {
+        dmGifUrl = sanitizeMediaUrl(InputSanitizer.sanitizeUrl(data.gifUrl));
+      } catch {
+        client.emit('error', { message: 'Invalid GIF URL' });
+        return;
+      }
+
       const dmMessage = await this.chatService.sendDMMessage(
-        data.conversationId, username, data.receiver, data.gifUrl, 'gif', data.gifData
+        data.conversationId, username, data.receiver, dmGifUrl, 'gif', data.gifData
       );
 
       client.emit('receiveDMMessage', dmMessage);
@@ -795,8 +819,9 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         this.denyDMAccess(client);
         return;
       }
+      let dmStickerUrl: string;
       try {
-        InputSanitizer.sanitizeUrl(data.stickerUrl);
+        dmStickerUrl = sanitizeMediaUrl(InputSanitizer.sanitizeUrl(data.stickerUrl));
       } catch {
         client.emit('error', { message: 'Invalid sticker URL' });
         return;
@@ -816,14 +841,14 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         data.conversationId,
         username,
         data.receiver,
-        data.stickerUrl,
+        dmStickerUrl,
         'sticker',
         {
           filename: 'sticker',
           originalName: 'Sticker',
           mimetype: 'image/gif',
           size: 0,
-          url: data.stickerUrl,
+          url: dmStickerUrl,
         },
         data.replyTo,
         replyToMessage,

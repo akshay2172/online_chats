@@ -8,18 +8,23 @@ export class EmailService {
   private readonly logger = new Logger(EmailService.name);
 
   constructor() {
+    // TLS certificates are verified by default. A self-signed local test SMTP
+    // server (MailHog in CI) can opt out only with an explicit test flag.
+    const allowInsecureTls = process.env.SMTP_ALLOW_INSECURE_TLS === 'true';
+    if (allowInsecureTls && process.env.NODE_ENV === 'production') {
+      throw new Error('SMTP_ALLOW_INSECURE_TLS must not be enabled in production.');
+    }
     this.transporter = nodemailer.createTransport({
       host: process.env.SMTP_HOST || 'smtp.gmail.com',
       port: Number(process.env.SMTP_PORT) || 587,
       secure: false, // true for 465, false for other ports
+      requireTLS: !allowInsecureTls,
       // Local test SMTP servers (MailHog) do not require authentication.
       // Only enable SMTP AUTH when both credentials are explicitly configured.
       ...(process.env.SMTP_USER && process.env.SMTP_PASS
         ? { auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } }
         : {}),
-      tls: {
-        rejectUnauthorized: false, // ✅ Allows self-signed SSL certificates
-      },
+      ...(allowInsecureTls ? { tls: { rejectUnauthorized: false } } : {}),
     });
   }
 

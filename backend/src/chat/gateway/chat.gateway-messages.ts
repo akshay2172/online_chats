@@ -1,6 +1,7 @@
 import { SubscribeMessage, MessageBody, ConnectedSocket } from '@nestjs/websockets';
 import { IPBanList, AuthenticatedSocket } from '../../../middleware/socket-auth.middleware';
 import { InputSanitizer, ContentModerator } from '../../utils/input-sanitizer';
+import { sanitizeMediaUrl } from '../../utils/media-url';
 import { SecurityLogger } from '../../utils/security-logger';
 import * as Dto from '../dto/chat.dto';
 
@@ -115,11 +116,25 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       }
 
       // 9. CREATE MESSAGE
+      // Only known message types are stored. GIF and sticker URLs must come from
+      // an allowlisted provider over HTTPS, also on the plain text path.
+      const allowedMessageTypes = ['text', 'gif', 'sticker'];
+      const messageType = allowedMessageTypes.includes(String(data.messageType || 'text'))
+        ? String(data.messageType || 'text')
+        : 'text';
+      if (messageType === 'gif' || messageType === 'sticker') {
+        try {
+          sanitizedMessage = sanitizeMediaUrl(sanitizedMessage);
+        } catch {
+          client.emit('error', { message: 'Invalid media URL' });
+          return;
+        }
+      }
       const message = await this.chatService.createMessage({
         room: access.name,
         sender: username,
         message: sanitizedMessage,
-        messageType: data.messageType || 'text',
+        messageType,
         replyTo: data.replyTo,
         replyToMessage: this.buildReplyPreview(replyToMessage),
         mentions,
@@ -207,9 +222,10 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         return;
       }
 
-      // Validate URL
+      // Only known GIF providers over HTTPS are allowed.
+      let gifUrl: string;
       try {
-        InputSanitizer.sanitizeUrl(data.gifUrl);
+        gifUrl = sanitizeMediaUrl(InputSanitizer.sanitizeUrl(data.gifUrl));
       } catch (error) {
         client.emit('error', { message: 'Invalid GIF URL' });
         return;
@@ -225,7 +241,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       const message = await this.chatService.createMessage({
         room: access.name,
         sender: username,
-        message: data.gifUrl,
+        message: gifUrl,
         messageType: 'gif',
         messageId: data.messageId,
         replyTo: data.replyTo,
@@ -234,7 +250,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
           originalName: 'Animated GIF',
           mimetype: 'image/gif',
           size: 0,
-          url: data.gifUrl,
+          url: gifUrl,
           width: data.gifData?.width,
           height: data.gifData?.height,
           preview: data.gifData?.preview,
@@ -276,8 +292,9 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         client.emit('error', { message: 'Rate limit exceeded' });
         return;
       }
+      let stickerUrl: string;
       try {
-        InputSanitizer.sanitizeUrl(data.stickerUrl);
+        stickerUrl = sanitizeMediaUrl(InputSanitizer.sanitizeUrl(data.stickerUrl));
       } catch {
         client.emit('error', { message: 'Invalid sticker URL' });
         return;
@@ -296,7 +313,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       const message = await this.chatService.createMessage({
         room: access.name,
         sender: username,
-        message: data.stickerUrl,
+        message: stickerUrl,
         messageType: 'sticker',
         messageId: data.messageId,
         replyTo: data.replyTo,
@@ -306,7 +323,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
           originalName: 'Sticker',
           mimetype: 'image/gif',
           size: 0,
-          url: data.stickerUrl,
+          url: stickerUrl,
         },
         readBy: [username],
       });

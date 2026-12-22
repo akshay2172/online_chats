@@ -44,6 +44,8 @@ const FILE_RULES: Record<string, FileRule> = {
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 const MAX_IMAGE_DIMENSION = 5000;
 const MAX_IMAGE_PIXELS = 25_000_000;
+const MAX_ANIMATION_FRAMES = 100;
+const MAX_ANIMATED_PIXELS = 100_000_000;
 
 @Injectable()
 export class UploadService {
@@ -92,7 +94,7 @@ export class UploadService {
     private async processImage(buffer: Buffer, mime: string): Promise<Buffer> {
         let metadata;
         try {
-            metadata = await sharp(buffer, { animated: mime === 'image/gif', limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
+            metadata = await sharp(buffer, { animated: mime === 'image/gif' || mime === 'image/webp', limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
         } catch {
             throw new BadRequestException('Invalid or corrupted image file');
         }
@@ -103,6 +105,17 @@ export class UploadService {
             throw new BadRequestException('Image dimensions exceed limits');
         }
         if (metadata.width * metadata.height > MAX_IMAGE_PIXELS) {
+            throw new BadRequestException('Image dimensions exceed limits');
+        }
+        // Animated images decode every frame, so cap the frame count and the
+        // total number of decoded pixels.
+        const frameCount = typeof (metadata as any).pages === 'number' && (metadata as any).pages > 0
+            ? (metadata as any).pages
+            : 1;
+        if (frameCount > MAX_ANIMATION_FRAMES) {
+            throw new BadRequestException('Image has too many frames');
+        }
+        if (metadata.width * metadata.height * frameCount > MAX_ANIMATED_PIXELS) {
             throw new BadRequestException('Image dimensions exceed limits');
         }
         try {

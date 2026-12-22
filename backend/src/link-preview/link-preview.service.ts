@@ -157,6 +157,19 @@ export class LinkPreviewService {
                     finalImageUrl = null;
                 }
             }
+            // The preview image must be HTTPS and come from the same host as the
+            // page. This stops previews from loading arbitrary third-party images.
+            if (finalImageUrl) {
+                try {
+                    const imageUrl = new URL(finalImageUrl);
+                    if (imageUrl.protocol !== 'https:' ||
+                        imageUrl.hostname.toLowerCase() !== parsedUrl.hostname.toLowerCase()) {
+                        finalImageUrl = null;
+                    }
+                } catch {
+                    finalImageUrl = null;
+                }
+            }
 
             if (!title && !description && !image) {
                 return null;
