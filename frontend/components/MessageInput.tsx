@@ -59,7 +59,6 @@ const MessageInput: React.FC<Props> = ({
   const [mentionSearch, setMentionSearch] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isRecording, setIsRecording] = useState(false);
-  const [isRecordingCancelled, setIsRecordingCancelled] = useState(false);
   const [recordingTime, setRecordingTime] = useState(0);
   const [gifSearch, setGifSearch] = useState('');
   const [gifs, setGifs] = useState<GiphyGif[]>([]);
@@ -300,9 +299,40 @@ const MessageInput: React.FC<Props> = ({
     }
   };
 
+  const recordingRequest = useRef<symbol | null>(null);
+  const sendRequested = useRef(false);
+
+  const discardRecording = useCallback(() => {
+    recordingRequest.current = null;
+    sendRequested.current = false;
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (recorder) {
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      if (recorder.state !== 'inactive') recorder.stop();
+      recorder.stream.getTracks().forEach(track => track.stop());
+    }
+    if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+    recordingTimerRef.current = null;
+    setIsRecording(false);
+    setRecordingTime(0);
+  }, []);
+
+  useEffect(() => discardRecording, [discardRecording]);
+
   const startRecording = async () => {
+    if (recordingRequest.current) return;
+    const request = Symbol();
+    recordingRequest.current = request;
+    let acquired: MediaStream | undefined;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (recordingRequest.current !== request) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      acquired = stream;
       const supportedMimeType = [
         'audio/webm;codecs=opus',
         'audio/webm',
@@ -321,57 +351,38 @@ const MessageInput: React.FC<Props> = ({
       };
 
       mediaRecorder.onstop = () => {
+        const send = sendRequested.current;
+        discardRecording();
+        if (!send) return;
         const mimeType = (mediaRecorder.mimeType || audioChunks.find(chunk => chunk.type)?.type || 'audio/webm')
           .split(';')[0];
         const audioBlob = new Blob(audioChunks, { type: mimeType });
-        // Check local ref or state equivalent to see if it was cancelled
-        if (onVoiceRecord && !(mediaRecorderRef.current as any)?.cancelled) {
-          onVoiceRecord(audioBlob);
-        }
-        stream.getTracks().forEach(track => track.stop());
+        if (audioBlob.size > 0) onVoiceRecord?.(audioBlob);
       };
 
-      // Store a custom property to track cancellation
-      (mediaRecorder as any).cancelled = false;
       mediaRecorder.start();
       setIsRecording(true);
-      setIsRecordingCancelled(false);
       setRecordingTime(0);
 
       recordingTimerRef.current = setInterval(() => {
         setRecordingTime(prev => prev + 1);
       }, 1000);
-    } catch (error) {
-      console.error('Error accessing microphone:', error);
-      alert('Could not access microphone. Please check permissions.');
+    } catch {
+      if (recordingRequest.current !== request) return;
+      acquired?.getTracks().forEach(track => track.stop());
+      discardRecording();
+      alert('Could not start recording. Check microphone permissions and browser support.');
     }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && isRecording) {
-      mediaRecorderRef.current.stop();
-      setIsRecording(false);
-      if (recordingTimerRef.current) {
-        clearInterval(recordingTimerRef.current);
-      }
-    }
+    const recorder = mediaRecorderRef.current;
+    if (recorder?.state !== 'recording') return;
+    sendRequested.current = true;
+    recorder.stop();
   };
 
-  const cancelRecording = () => {
-    if (mediaRecorderRef.current && isRecording) {
-      (mediaRecorderRef.current as any).cancelled = true;
-      setIsRecordingCancelled(true);
-
-      mediaRecorderRef.current.stop();
-      mediaRecorderRef.current.stream.getTracks().forEach(track => track.stop());
-
-      setIsRecording(false);
-      setRecordingTime(0);
-      if (recordingTimerRef.current) {
-        clearInterval(recordingTimerRef.current);
-      }
-    }
-  };
+  const cancelRecording = discardRecording;
 
   const searchGifs = async (query: string) => {
     if (!GIPHY_API_KEY) {

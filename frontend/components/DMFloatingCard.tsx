@@ -161,7 +161,6 @@ export default function DMFloatingCard({
     const [isRecording, setIsRecording] = useState(false);
     const [recordingDuration, setRecordingDuration] = useState(0);
     const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-    const audioChunksRef = useRef<Blob[]>([]);
     const recordingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
     const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -417,9 +416,40 @@ export default function DMFloatingCard({
         setActiveMenuId(null);
     };
 
+    const recordingRequest = useRef<symbol | null>(null);
+    const sendRequested = useRef(false);
+
+    const discardRecording = useCallback(() => {
+        recordingRequest.current = null;
+        sendRequested.current = false;
+        const recorder = mediaRecorderRef.current;
+        mediaRecorderRef.current = null;
+        if (recorder) {
+            recorder.ondataavailable = null;
+            recorder.onstop = null;
+            if (recorder.state !== 'inactive') recorder.stop();
+            recorder.stream.getTracks().forEach(track => track.stop());
+        }
+        if (recordingIntervalRef.current) clearInterval(recordingIntervalRef.current);
+        recordingIntervalRef.current = null;
+        setIsRecording(false);
+        setRecordingDuration(0);
+    }, []);
+
+    useEffect(() => discardRecording, [discardRecording, isOpen, isMinimized, activeChat?._id]);
+
     const startVoiceRecording = async () => {
+        if (recordingRequest.current) return;
+        const request = Symbol();
+        recordingRequest.current = request;
+        let acquired: MediaStream | undefined;
         try {
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            if (recordingRequest.current !== request) {
+                stream.getTracks().forEach(track => track.stop());
+                return;
+            }
+            acquired = stream;
             const supportedMimeType = [
                 'audio/webm;codecs=opus',
                 'audio/webm',
@@ -431,52 +461,45 @@ export default function DMFloatingCard({
                 ? new MediaRecorder(stream, { mimeType: supportedMimeType })
                 : new MediaRecorder(stream);
             mediaRecorderRef.current = mediaRecorder;
-            audioChunksRef.current = [];
-            setRecordingDuration(0);
+            const audioChunks: Blob[] = [];
             recordingIntervalRef.current = setInterval(() => setRecordingDuration(prev => prev + 1), 1000);
 
             mediaRecorder.ondataavailable = (e) => {
-                if (e.data.size > 0) audioChunksRef.current.push(e.data);
+                if (e.data.size > 0) audioChunks.push(e.data);
             };
 
-            mediaRecorder.onstop = async () => {
-                if (recordingIntervalRef.current) clearInterval(recordingIntervalRef.current);
-                stream.getTracks().forEach(t => t.stop());
-                const mimeType = (mediaRecorder.mimeType || audioChunksRef.current.find(chunk => chunk.type)?.type || 'audio/webm')
+            mediaRecorder.onstop = () => {
+                const send = sendRequested.current;
+                discardRecording();
+                if (!send) return;
+                const mimeType = (mediaRecorder.mimeType || audioChunks.find(chunk => chunk.type)?.type || 'audio/webm')
                     .split(';')[0];
-                const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+                const audioBlob = new Blob(audioChunks, { type: mimeType });
                 if (audioBlob.size > 0 && activeChat) {
                     const extension = mimeType === 'audio/mp4' ? 'mp4' : mimeType === 'audio/ogg' ? 'ogg' : 'webm';
                     const file = new File([audioBlob], `voice.${extension}`, { type: mimeType });
                     onDMFileUpload(activeChat._id, activeChat.otherUser.username, file);
                 }
-                setIsRecording(false);
-                setRecordingDuration(0);
             };
 
             mediaRecorder.start();
             setIsRecording(true);
-        } catch (err) {
-            console.error('Mic access denied:', err);
+        } catch {
+            if (recordingRequest.current !== request) return;
+            acquired?.getTracks().forEach(track => track.stop());
+            discardRecording();
+            alert('Could not start recording. Check microphone permissions and browser support.');
         }
     };
 
     const stopVoiceRecording = () => {
-        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-            mediaRecorderRef.current.stop();
-        }
+        const recorder = mediaRecorderRef.current;
+        if (recorder?.state !== 'recording') return;
+        sendRequested.current = true;
+        recorder.stop();
     };
 
-    const cancelVoiceRecording = () => {
-        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-            mediaRecorderRef.current.stream.getTracks().forEach(t => t.stop());
-            mediaRecorderRef.current.stop();
-        }
-        if (recordingIntervalRef.current) clearInterval(recordingIntervalRef.current);
-        audioChunksRef.current = [];
-        setIsRecording(false);
-        setRecordingDuration(0);
-    };
+    const cancelVoiceRecording = discardRecording;
 
     const filteredConversations = conversations.filter((c) =>
         c.otherUser && (
