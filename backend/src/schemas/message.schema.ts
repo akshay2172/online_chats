@@ -15,6 +15,9 @@ export class Message {
   @Prop({ required: true })
   sender: string;
 
+  @Prop({ type: String })
+  senderDisplayName?: string;
+
   @Prop({ required: true })
   message: string;
 
@@ -39,6 +42,7 @@ export class Message {
   @Prop({ type: Object })
   replyToMessage?: {
     sender: string;
+    senderDisplayName?: string;
     message: string;
     messageId: string;
     messageType?: string;
