@@ -1,7 +1,7 @@
 // frontend/pages/index.tsx - WITH AUTHENTICATION
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/router';
-import { LogIn, UserPlus, Users } from 'lucide-react';
+import { ArrowRight, Images, MessageCircle, MessagesSquare, Sticker, MoonStar, Sun, Users } from 'lucide-react';
 import { disconnectSocket, restoreAuthenticatedSession } from '../utils/socket';
 
 type ToastTone = 'success' | 'error';
@@ -448,70 +448,12 @@ export default function Home() {
     </div>
   );
 
-  // Choice Screen
   if (view === 'choice') {
     return (
-      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
-        <div className="relative max-w-md w-full px-4">
-          <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
-
-          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
-            {/* Header */}
-            <div className="text-center mb-8">
-              <div className="inline-block p-3 bg-gradient-to-r from-blue-500 to-purple-500 rounded-full mb-4">
-                <span className="text-3xl">💬</span>
-              </div>
-              <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">
-                Welcome to Global Chat
-              </h1>
-              <p className="text-gray-400 text-sm mt-2">Choose how to continue</p>
-            </div>
-
-            <div className="space-y-4">
-              <button
-                onClick={() => setView('login')}
-                className="w-full py-4 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium flex items-center justify-center gap-2 transition-all transform hover:scale-105"
-              >
-                <LogIn className="w-5 h-5" />
-                Login with Account
-              </button>
-
-              <button
-                onClick={() => setView('signup')}
-                className="w-full py-4 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-medium flex items-center justify-center gap-2 transition-all transform hover:scale-105"
-              >
-                <UserPlus className="w-5 h-5" />
-                Create New Account
-              </button>
-
-              <div className="relative my-6">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-gray-700"></div>
-                </div>
-                <div className="relative flex justify-center text-sm">
-                  <span className="px-2 bg-gray-900 text-gray-400">or</span>
-                </div>
-              </div>
-
-              <button
-                onClick={handleGuestLogin}
-                className="w-full py-4 bg-gray-700 hover:bg-gray-600 text-white rounded-lg font-medium flex items-center justify-center gap-2 transition-all transform hover:scale-105"
-              >
-                <Users className="w-5 h-5" />
-                Continue as Guest
-              </button>
-            </div>
-
-            <div className="text-center mt-6">
-              <p className="text-xs text-gray-500">
-                By continuing, you agree to our community guidelines
-              </p>
-            </div>
-
-          </div>
-        </div>
+      <>
+        <Landing login={() => setView('login')} signup={() => setView('signup')} guest={handleGuestLogin} />
         {toastStack}
-      </div>
+      </>
     );
   }
 
@@ -1033,6 +975,162 @@ export default function Home() {
 
       {toastStack}
 
+    </div>
+  );
+}
+
+type LandingProps = {
+  login: () => void;
+  signup: () => void;
+  guest: () => void;
+};
+
+function Landing({ login, signup, guest }: LandingProps) {
+  return (
+    <div className="night">
+      <header>
+        <strong><MessagesSquare size={29} color="#baa6ff" />Global Chat</strong>
+        <nav>
+          <button onClick={login}>Log in</button>
+          <button className="outlineAction" onClick={signup}>Create account</button>
+        </nav>
+      </header>
+      <main>
+        <section>
+          <h1>The world is<br /><em>still awake.</em></h1>
+          <p>Meet people in public rooms, share photos and GIFs, or take the conversation to a private chat.</p>
+          <div className="actions">
+            <button className="primary" onClick={guest}>Continue as guest <ArrowRight size={19} /></button>
+            <button className="outlineAction" onClick={signup}>Create account</button>
+          </div>
+          <small>By continuing, you agree to our community guidelines.</small>
+        </section>
+        <div className="scene" aria-hidden="true">
+          <svg viewBox="0 0 600 580" className="sky">
+            <defs>
+              <radialGradient id="dusk" cx=".55" cy=".65" r=".58">
+                <stop stopColor="#ffad89" />
+                <stop offset=".33" stopColor="#ac70b0" />
+                <stop offset=".62" stopColor="#554792" />
+                <stop offset="1" stopColor="#18172e" />
+              </radialGradient>
+              <linearGradient id="moon" x2="0" y2="1">
+                <stop stopColor="#fff5cd" /><stop offset="1" stopColor="#ffb39d" />
+              </linearGradient>
+              <path id="pine" d="M0 0l-5 20 3-1-7 15 5-2-9 19 7-3-10 20 14-4v9h4v-9l14 4-10-20 7 3-9-19 5 2-7-15 3 1Z" />
+              <clipPath id="horizon"><circle cx="300" cy="290" r="263" /></clipPath>
+            </defs>
+            <g clipPath="url(#horizon)">
+              <path fill="url(#dusk)" d="M0 0h600v580H0z" />
+              {Array.from({length: 112}, (_, i) => (
+                <circle key={i} cx={(i*197)%559} cy={(i*i*43)%347} r={i%5===0?1.45:.75} fill="#ffeacd" opacity={.4+i%6/10} />
+              ))}
+              <circle cx="340" cy="244" r="105" fill="#ffceab" opacity=".09" />
+              <circle cx="340" cy="244" r="91" fill="url(#moon)" />
+              <path fill="#ffc6be" opacity=".58" d="M193 238l97-4 47 4zm181 21 65-6 68 6zm-228 23 106-7 55 7z" />
+              <path fill="#84609f" d="M0 335l102-64 69 46 61-23 21 7 47-23 23 14 19-4 37 19 86-44 135 45v280H0Z" />
+              <path fill="#503f80" d="M0 209l104 57 33 3 95 57 62 15 38-10 44 8 119-61 105-47v360H0Z" />
+              <path fill="#30295c" d="M0 251Q134 296 242 367L340 386Q457 322 600 300V580H0Z" />
+              <path fill="#171832" d="M0 304Q100 340 217 411T600 334V580H0Z" />
+              {Array.from({length: 55}, (_, i) => {
+                const x = i*11;
+                const scale = (1+Math.abs(x-300)/150)*(.28+(i*37%19)/38);
+                return <use key={i} href="#pine" fill="#101126" transform={`translate(${x} ${467-Math.abs(300-x)*.32-scale*64}) scale(${scale})`} />;
+              })}
+              <path fill="#101126" d="M0 361L300 462 600 361V580H0Z" />
+              <path fill="#090a18" d="M0 370Q278 565 600 378V580H0Z" />
+            </g>
+            <path fill="#ffe3bf" d="M211 95q2 13 11 14-9 1-11 14-1-13-11-14 10-1 11-14M442 57q2 18 14 19-12 2-14 19-2-17-14-19 12-1 14-19M77 376q1 12 10 13-9 1-10 13-2-12-10-13 8-1 10-13" />
+          </svg>
+          <div className="bubble">
+            <MoonStar size={38} />
+            <div><b>Maya</b>Anyone up for a late-night chat?</div>
+          </div>
+          <div className="bubble reply">
+            <Sun size={38} />
+            <div><b>Kai</b>It’s sunrise here in Tokyo!</div>
+          </div>
+        </div>
+      </main>
+      <footer>
+        <span><Users />Public rooms</span>
+        <span><MessageCircle />Direct messages</span>
+        <span><Sticker />GIFs &amp; stickers</span>
+        <span><Images />Media sharing</span>
+      </footer>
+      <style jsx>{`
+        .night {
+          min-height:100svh;
+          background:radial-gradient(ellipse at 76% 46%, #211b3d, transparent 52%), #0c0c15;
+          color:#faf8ff;
+          font-family:Arial, sans-serif;
+          display:flex;
+          flex-direction:column;
+        }
+        header,main,footer {width:min(87%,1190px);margin:auto;display:flex;align-items:center;justify-content:space-between}
+        header {padding:28px 0;border-bottom:1px solid #ffffff15}
+        strong,nav,button,.actions,span,.bubble {display:flex;align-items:center;gap:12px}
+        strong {font-size:23px;letter-spacing:-1px}
+        nav {gap:28px}
+        button {cursor:pointer;justify-content:center;font-size:15px;font-weight:600;color:inherit;transition:background .2s,color .2s}
+        button:hover {color:#c6afff}
+        button:focus-visible {outline:3px solid #ffdaac;outline-offset:4px}
+        .outlineAction,.primary {padding:0 24px;border:1px solid #ffffff40;border-radius:100px;height:54px}
+        nav .outlineAction {height:43px;padding:0 20px}
+        .outlineAction:hover {background:#ffffff10}
+        main {flex:1;padding:44px 0}
+        section {width:48%}
+        h1 {font-size:clamp(58px,6.95vw,96px);letter-spacing:-.068em;line-height:1.03;font-weight:600;margin:0}
+        em {font-family:Georgia,'Times New Roman',serif;font-weight:400;font-size:1.1em;color:#c4abff;letter-spacing:-.055em}
+        p {font-size:clamp(17px,1.4vw,20px);line-height:1.6;color:#bab8cb;max-width:440px;margin:26px 0 34px}
+        .primary {background:#bea5ff;color:#19132a;border-color:transparent}
+        .primary:hover {background:#d2beff;color:#100c1a}
+        small {display:block;color:#9895aa;font-size:12px;margin-top:18px}
+        .scene {position:relative;width:51%;font-size:clamp(13px,1.12vw,16px)}
+        .sky {width:100%;display:block}
+        .bubble {position:absolute;left:0;top:25%;background:#242339f5;border:1px solid #ffffff29;padding:1em 1.22em;border-radius:20px 20px 20px 4px;box-shadow:0 12px 34px #08061747;line-height:1.5}
+        .bubble :global(svg) {padding:8px;background:#564782;color:#eadfff;border-radius:50%}
+        b {display:block;font-size:.86em;color:#c9b6ff;margin-bottom:2px}
+        .reply {left:auto;right:0;top:62%;border-radius:20px 20px 4px 20px}
+        .reply b {color:#ffc59a}
+        .reply :global(svg) {background:#74464e;color:#ffdaab}
+        footer {border-top:1px solid #ffffff1c;padding:36px 4%;color:#c2bed3;font-size:15px}
+        span :global(svg) {color:#bba5f4;width:21px}
+        @media(max-width:1080px) {
+          .actions button {padding:0 16px;font-size:14px}
+          header,main,footer {width:92%}
+        }
+        @media(max-width:890px) {
+          main {flex-direction:column;text-align:center;gap:20px}
+          section,.scene {width:min(100%,500px)}
+          p {margin:20px auto 26px}
+          .actions {justify-content:center}
+          .bubble {text-align:left}
+          footer {display:grid;grid-template-columns:1fr 1fr;gap:20px;width:min(92%,480px);padding:26px 0;font-size:14px}
+        }
+        @media(max-width:540px) {
+          header {padding:18px 0}
+          strong {font-size:18px;gap:6px}
+          nav {gap:12px}
+          nav button,nav .outlineAction {font-size:13px}
+          nav .outlineAction {padding:0 11px;height:36px}
+          h1 {font-size:13.5vw}
+          p {font-size:16px;max-width:340px}
+          .actions {gap:8px}
+          .actions button {font-size:13px;padding:0 12px;height:48px;gap:6px}
+          .bubble {font-size:12px;padding:8px 10px;gap:7px;top:21%}
+          .reply {top:63%}
+          small {font-size:11px}
+          main {padding:38px 0 24px}
+          span {gap:7px}
+        }
+        @media(max-width:370px) {
+          nav .outlineAction {display:none}
+          .actions {flex-direction:column}
+          .actions button {width:100%}
+          footer {font-size:12px}
+        }
+      `}</style>
     </div>
   );
 }
