@@ -116,6 +116,7 @@ export default function ProfileCard({
     const [followingCount, setFollowingCount] = useState(0);
     const [followBusy, setFollowBusy] = useState(false);
     const [followError, setFollowError] = useState('');
+    const [guestActionError, setGuestActionError] = useState('');
     const [showReportModal, setShowReportModal] = useState(false);
     const [reportReason, setReportReason] = useState<ProfileReportReason>('impersonation');
     const [reportDetails, setReportDetails] = useState('');
@@ -307,6 +308,7 @@ export default function ProfileCard({
     useEffect(() => {
         setLoading(true);
         setProfile(null);
+        setGuestActionError('');
         socket.emit('getUserProfile', { username });
 
         const handleProfile = (data: ProfileData) => {
@@ -759,8 +761,8 @@ export default function ProfileCard({
                     ))}
                 </div>
 
-                {/* 3-dots Menu for Other Users */}
-                {!isOwnProfile && displayProfile && (
+                {/* 3-dots Menu for Other Users (registered users only) */}
+                {!isOwnProfile && displayProfile && !isGuest && (
                     <div className="ml-auto relative">
                         <button
                             onClick={() => setShowOptionsPopup(!showOptionsPopup)}
@@ -977,7 +979,14 @@ export default function ProfileCard({
                     <div className="flex gap-2">
                         {onStartDM && (
                             <button
-                                onClick={() => onStartDM(displayProfile.username)}
+                                onClick={() => {
+                                    if (isGuest) {
+                                        setGuestActionError(t('Please log in or sign up to send messages.'));
+                                        return;
+                                    }
+                                    setGuestActionError('');
+                                    onStartDM(displayProfile.username);
+                                }}
                                 className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-semibold text-white transition-all hover:opacity-90"
                                 style={{ background: 'linear-gradient(135deg, #667eea, #764ba2)' }}
                             >
@@ -987,7 +996,14 @@ export default function ProfileCard({
                         )}
                         {!displayProfile.isFriend && onSendFriendRequest && (
                             <button
-                                onClick={() => onSendFriendRequest(displayProfile.username)}
+                                onClick={() => {
+                                    if (isGuest) {
+                                        setGuestActionError(t('Please log in or sign up to add friends.'));
+                                        return;
+                                    }
+                                    setGuestActionError('');
+                                    onSendFriendRequest(displayProfile.username);
+                                }}
                                 className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-semibold transition-all hover:opacity-90"
                                 style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }}
                             >
@@ -1010,6 +1026,7 @@ export default function ProfileCard({
                     </div>
                 )}
                 {followError && <p role="alert" className="mt-2 text-xs text-red-500">{followError}</p>}
+                {guestActionError && <p role="alert" className="mt-2 text-xs text-amber-500">{guestActionError}</p>}
             </div>
 
             <div

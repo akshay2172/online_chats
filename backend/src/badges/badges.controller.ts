@@ -16,7 +16,6 @@ import { AwardBadgeDto, CompleteChallengeDto, FeaturedBadgesDto } from './dto/ba
 import { ChatGateway } from '../chat/chat.gateway';
 
 @Controller('api')
-@UseGuards(JwtAuthGuard)
 export class BadgesController {
   constructor(
     private readonly badgesService: BadgesService,
@@ -30,16 +29,19 @@ export class BadgesController {
   }
 
   @Get('badges')
+  @UseGuards(JwtAuthGuard)
   async definitions() {
     return this.badgesService.getDefinitions();
   }
 
   @Get('badges/challenges/:code')
+  @UseGuards(JwtAuthGuard)
   async challenge(@Param('code') code: string) {
     return this.badgesService.getChallenge(code);
   }
 
   @Post('badges/challenges/:code/complete')
+  @UseGuards(JwtAuthGuard)
   async completeChallenge(
     @Req() req: any,
     @Param('code') code: string,
@@ -54,11 +56,13 @@ export class BadgesController {
   }
 
   @Get('users/me/featured-badges')
+  @UseGuards(JwtAuthGuard)
   async getOwnFeatured(@Req() req: any) {
     return this.badgesService.getUserBadges(req.user.username);
   }
 
   @Put('users/me/featured-badges')
+  @UseGuards(JwtAuthGuard)
   async updateFeatured(@Req() req: any, @Body() body: FeaturedBadgesDto) {
     const result = await this.badgesService.updateFeaturedBadges(req.user.username, body.badgeCodes);
     await this.chatGateway.broadcastProfileUpdate(req.user.username, {
@@ -84,11 +88,13 @@ export class BadgesController {
   }
 
   @Get('rooms/:roomId/badges')
+  @UseGuards(JwtAuthGuard)
   async roomBadges(@Req() req: any, @Param('roomId') roomId: string) {
     return this.badgesService.getRoomBadges(roomId, req.user.username);
   }
 
   @Post('admin/users/:userId/badges')
+  @UseGuards(JwtAuthGuard)
   async awardGlobal(
     @Req() req: any,
     @Param('userId') userId: string,
@@ -107,6 +113,7 @@ export class BadgesController {
   }
 
   @Post('rooms/:roomId/users/:userId/badges')
+  @UseGuards(JwtAuthGuard)
   async awardRoom(
     @Req() req: any,
     @Param('roomId') roomId: string,
@@ -127,6 +134,7 @@ export class BadgesController {
   }
 
   @Delete('admin/users/:userId/badges/:badgeId')
+  @UseGuards(JwtAuthGuard)
   async revokeBadge(
     @Req() req: any,
     @Param('userId') userId: string,

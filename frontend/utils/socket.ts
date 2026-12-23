@@ -124,6 +124,11 @@ const notifySessionExpired = (message = 'Your session has expired. Please log in
 };
 
 export const handleAuthExpiry = async () => {
+  // A guest has no session to refresh. A refused registered-only request must
+  // not end the guest session or show the session-expired screen.
+  if (!isRegisteredClient()) {
+    return false;
+  }
   if (isRefreshing && pendingRefresh) {
     console.log('🔄 Token refresh already in progress, waiting for it');
     return (await pendingRefresh) === 'ok';

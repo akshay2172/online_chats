@@ -140,7 +140,10 @@ export async function fetchAchievements(username: string): Promise<AchievementsD
     headers: authHeaders(),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.message || 'Could not load achievements.');
+  if (!response.ok) {
+    if (response.status === 401) throw new Error('Please log in or sign up to view achievements.');
+    throw new Error(data.message || 'Could not load achievements.');
+  }
   return data as AchievementsData;
 }
 

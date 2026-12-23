@@ -1577,7 +1577,7 @@ export default function Room() {
     // DM Handlers
     const handleStartDM = useCallback((targetUsername: string) => {
         if (isGuest) {
-            addToast('Please log in to send direct messages.');
+            addToast('Please log in or sign up to send direct messages.');
             return;
         }
         socket.emit('startDM', { targetUsername });
@@ -1641,7 +1641,7 @@ export default function Room() {
     // Friends Handlers
     const handleSendFriendRequest = useCallback((targetUsername: string) => {
         if (isGuest) {
-            addToast('Please log in to add friends.');
+            addToast('Please log in or sign up to add friends.');
             return;
         }
         socket.emit('sendFriendRequest', { targetUsername });
@@ -1694,14 +1694,22 @@ export default function Room() {
     }, []);
 
     const handleBlockUser = useCallback((username: string) => {
+        if (isGuest) {
+            addToast('Please log in or sign up to block users.');
+            return;
+        }
         socket.emit('blockUser', { usernameToBlock: username });
         addToast(`Blocked ${username}. They will no longer be able to message you.`);
-    }, []);
+    }, [addToast, isGuest]);
 
     const handleUnblockUser = useCallback((username: string) => {
+        if (isGuest) {
+            addToast('Please log in or sign up to unblock users.');
+            return;
+        }
         socket.emit('unblockUser', { usernameToUnblock: username });
         addToast(`Unblocked ${username}.`);
-    }, []);
+    }, [addToast, isGuest]);
 
     const handleReportUser = useCallback(async (username: string, reason: string, details?: string) => {
         const apiUrl = (
