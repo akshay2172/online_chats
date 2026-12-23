@@ -207,7 +207,7 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     client: AuthenticatedSocket,
     requestedRoom: string,
     options: { requireWritable?: boolean } = {},
-  ): Promise<{ room: Awaited<ReturnType<ChatService['getRoomByName']>>; name: string; username: string } | null> {
+  ): Promise<{ room: Awaited<ReturnType<ChatService['getRoomByName']>>; name: string; username: string; displayName?: string } | null> {
     const username = client.data.user?.username;
     if (!username) return null;
 
@@ -236,9 +236,10 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     // Require this exact socket to be present so a stale connection cannot
     // use another tab's presence record.
     const presence = await this.chatService.getUsersInRoom(name);
-    if (!presence.some(user => user.name === username && user.socketId === client.id)) return null;
+    const sender = presence.find(user => user.name === username && user.socketId === client.id);
+    if (!sender) return null;
 
-    return { room, name, username };
+    return { room, name, username, displayName: sender.displayName };
   }
 
   protected async authorizeMessageRoom(
@@ -331,6 +332,7 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
       return {
         messageId: reply._id.toString(),
         sender: reply.sender,
+        ...(reply.senderDisplayName ? { senderDisplayName: reply.senderDisplayName } : {}),
         message: '',
         messageType: 'text',
         isDeleted: true,
@@ -349,7 +351,10 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     return {
       messageId: reply._id.toString(),
       sender: reply.sender,
-      message: typeof reply.message === 'string' ? reply.message.substring(0, 100) : '',
+      ...(reply.senderDisplayName ? { senderDisplayName: reply.senderDisplayName } : {}),
+      message: typeof reply.message === 'string'
+        ? (['gif', 'sticker'].includes(reply.messageType) ? reply.message : reply.message.substring(0, 100))
+        : '',
       messageType: reply.messageType || 'text',
       fileData,
       isDeleted: false,
