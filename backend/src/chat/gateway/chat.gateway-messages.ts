@@ -133,6 +133,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       const message = await this.chatService.createMessage({
         room: access.name,
         sender: username,
+        senderDisplayName: access.displayName,
         message: sanitizedMessage,
         messageType,
         replyTo: data.replyTo,
@@ -241,6 +242,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       const message = await this.chatService.createMessage({
         room: access.name,
         sender: username,
+        senderDisplayName: access.displayName,
         message: gifUrl,
         messageType: 'gif',
         messageId: data.messageId,
@@ -313,6 +315,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       const message = await this.chatService.createMessage({
         room: access.name,
         sender: username,
+        senderDisplayName: access.displayName,
         message: stickerUrl,
         messageType: 'sticker',
         messageId: data.messageId,
@@ -725,6 +728,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         username,
         this.validateRoomFileData(data.fileData),
         data.messageId,
+        access.displayName,
       );
       if ((message as any).__duplicate) {
         client.emit('messageAcknowledged', { messageId: message.messageId, duplicate: true, room: access.name, message });
