@@ -769,7 +769,7 @@ export default function Room() {
             if (data.room && data.room !== id) return;
             pendingRoomJumpRef.current = null;
             lastRequestedJumpRef.current = '';
-            addToast(data.message || 'This message is not available.');
+            addToast('This message is not available.');
         });
         socket.on('dmMessageContext', (data: { conversationId: string; targetMessageId: string; messages: any[] }) => {
             pendingDMJumpRef.current = null;
@@ -780,7 +780,7 @@ export default function Room() {
         socket.on('dmMessageUnavailable', (data: { conversationId: string; messageId: string; message?: string }) => {
             pendingDMJumpRef.current = null;
             lastRequestedDMJumpRef.current = '';
-            addToast(data.message || 'This message is not available.');
+            addToast('This message is not available.');
         });
         const onNotificationCreated = () => {
             notificationCountRequestVersionRef.current += 1;
@@ -1101,9 +1101,11 @@ export default function Room() {
 
         // Block events
         socket.on('userBlocked', (data: any) => {
+            addToast(`Blocked ${data.username}.`);
             setBlockedUsers(prev => [...prev, data.username]);
         });
         socket.on('userUnblocked', (data: any) => {
+            addToast(`Unblocked ${data.username}.`);
             setBlockedUsers(prev => prev.filter(u => u !== data.username));
             setDmBlockedInfo(prev =>
                 prev && prev.targetUsername === data.username ? null : prev
@@ -1361,7 +1363,6 @@ export default function Room() {
             if (!response.ok) throw new Error(`Upload failed (${response.status})`);
             const { url, filename, originalName, mimetype, size } = await response.json();
             socket.emit('uploadFile', { room: id, messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, fileData: { filename, originalName, mimetype, size, url } });
-            addToast('File uploaded');
         } catch (error) {
             addToast('Upload failed');
             throw error;
@@ -1396,7 +1397,6 @@ export default function Room() {
             const { url, filename, mimetype, size } = await response.json();
 
             socket.emit('uploadFile', { room: id, messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, fileData: { filename, originalName, mimetype, size, url } });
-            addToast('Voice sent');
         } catch { addToast('Voice failed'); }
     }, [id]);
 
@@ -1760,12 +1760,12 @@ export default function Room() {
             });
             const data = await response.json();
             if (!response.ok) {
-                addToast(data.message || 'Unable to create invite link.');
+                addToast('Unable to create invite link.');
                 return null;
             }
             const inviteLink = getInviteLink(data.code);
             if (!process.env.NEXT_PUBLIC_APP_URL && isLocalInviteLink(inviteLink)) {
-                addToast('This invite uses localhost and only works on this device. Set NEXT_PUBLIC_APP_URL to a shareable app URL.');
+                addToast('This invite only works on this device.');
             }
             return inviteLink;
         } catch {
@@ -1788,7 +1788,6 @@ export default function Room() {
             return;
         }
         socket.emit('blockUser', { usernameToBlock: username });
-        addToast(`Blocked ${username}. They will no longer be able to message you.`);
     }, [addToast, isGuest]);
 
     const handleUnblockUser = useCallback((username: string) => {
@@ -1797,7 +1796,6 @@ export default function Room() {
             return;
         }
         socket.emit('unblockUser', { usernameToUnblock: username });
-        addToast(`Unblocked ${username}.`);
     }, [addToast, isGuest]);
 
     const handleReportUser = useCallback(async (username: string, reason: string, details?: string) => {
