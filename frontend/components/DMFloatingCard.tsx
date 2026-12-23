@@ -171,6 +171,13 @@ export default function DMFloatingCard({
     const { darkMode } = useDarkMode();
     const { formatTime, formatRelativeTimestamp } = useLanguageRegion();
 
+    const handleBackToChats = () => {
+        setActiveChat(null);
+        setShowDMSearch(false);
+        setDmSearchQuery('');
+        onClearBlockedInfo?.();
+    };
+
     const handleMinimizeToggle = () => {
         setIsMinimized(!isMinimized);
         if (onMinimize) onMinimize();
@@ -508,6 +515,8 @@ export default function DMFloatingCard({
         )
     );
 
+    const showBlockedPanel = Boolean(blockedInfo && activeChat?.otherUser.username !== blockedInfo.targetUsername);
+
     if (!isOpen) return null;
 
 
@@ -640,11 +649,14 @@ export default function DMFloatingCard({
             </div>
 
             {/* RIGHT PANEL: Blocked State */}
-            {!activeChat && blockedInfo && (
+            {showBlockedPanel && blockedInfo && (
                 <div className="flex flex-col h-full min-h-0 min-w-0 w-full lg:w-2/3 relative overflow-hidden sm:rounded-tr-xl" style={{ backgroundColor: 'var(--bg-secondary)' }}>
                     {/* Blocked Header */}
-                    <div className="p-3 border-b flex justify-between items-center shrink-0" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
-                        <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-3 border-b flex justify-between items-center gap-2 shrink-0" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <button type="button" onClick={handleBackToChats} aria-label="Go back" title="Back to chats" className="shrink-0 p-2 rounded-lg hover-bg-secondary" style={{ color: 'var(--text-muted)' }}>
+                                <ArrowLeft className="w-5 h-5" />
+                            </button>
                             <div className="relative w-8 h-8 shrink-0">
                                 {blockedInfo.targetUser?.avatar ? (
                                     <img src={blockedInfo.targetUser.avatar} alt="Avatar" className="w-8 h-8 rounded-full object-cover" />
@@ -703,7 +715,7 @@ export default function DMFloatingCard({
             )}
 
             {/* RIGHT PANEL: Active Chat */}
-            {activeChat && (
+            {activeChat && !showBlockedPanel && (
                 <div className="flex flex-col h-full min-h-0 min-w-0 w-full lg:w-2/3 relative overflow-visible" style={{ backgroundColor: 'var(--bg-secondary)' }}>
 
                     {/* Chat Header */}
@@ -737,6 +749,7 @@ export default function DMFloatingCard({
                                         detail: {
                                             conversationId: activeChat._id,
                                             label: activeChat.otherUser.displayName || activeChat.otherUser.username,
+                                            otherUser: activeChat.otherUser,
                                         },
                                     }))}
                                     title="Advanced search"
@@ -756,7 +769,7 @@ export default function DMFloatingCard({
                                 <button
                                     className="p-1.5 rounded-lg transition-colors"
                                     style={{ color: 'var(--text-muted)' }}
-                                    onClick={() => { setActiveChat(null); setShowDMSearch(false); setDmSearchQuery(''); }}
+                                    onClick={handleBackToChats}
                                     aria-label="Go back"
                                 >
                                     <ArrowLeft className="w-4 h-4" />
