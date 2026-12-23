@@ -10,6 +10,30 @@ import * as Dto from '../dto/chat.dto';
 import { ChatGatewayMessageHandlers } from './chat.gateway-messages';
 
 export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHandlers {
+  private async disconnectPlatformTarget(target: { username?: string; guestId?: string }): Promise<void> {
+    const matches = (socket: { data: AuthenticatedSocket['data'] }) => {
+      const identity = socket.data.user;
+      return target.guestId
+        ? identity?.type === 'guest' && identity.guestId === target.guestId
+        : identity?.type === 'access' && identity.username === target.username;
+    };
+    // Remove local sockets immediately and use the Redis adapter for peers.
+    for (const [, socket] of this.server.sockets.sockets) {
+      if (matches(socket as AuthenticatedSocket)) socket.disconnect(true);
+    }
+    try {
+      if (typeof this.server.fetchSockets === 'function') {
+        const sockets = await this.server.fetchSockets();
+        for (const socket of sockets) {
+          if (matches(socket)) socket.disconnect(true);
+        }
+      }
+    } catch (error) {
+      // The persisted ban and packet policy remain enforced if a peer is unavailable.
+      SecurityLogger.logError(error, { event: 'disconnectPlatformTarget' });
+    }
+  }
+
   private rejectGuestActor(client: AuthenticatedSocket): boolean {
     if (client.data.user?.type === 'guest') {
       client.emit('error', { status: 403, message: 'Guests cannot perform moderation actions.' });
@@ -732,14 +756,7 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         }
         const ban = await this.chatService.banGuestPlatform(guest, moderator, data.reason, data.duration);
 
-        // Disconnect every socket bound to this guest identity.
-        for (const [, socket] of this.server.sockets.sockets) {
-          const authSocket = socket as AuthenticatedSocket;
-          if (authSocket.data.user?.type === 'guest' &&
-            authSocket.data.user?.guestId === guest.guestId) {
-            authSocket.disconnect(true);
-          }
-        }
+        await this.disconnectPlatformTarget({ guestId: guest.guestId });
 
         await this.chatService.logModerationAction(
           'platform_ban',
@@ -808,13 +825,7 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         return;
       }
 
-      // Disconnect the banned user from all rooms
-      for (const [, socket] of this.server.sockets.sockets) {
-        const authSocket = socket as AuthenticatedSocket;
-        if (authSocket.data.user?.username === targetUsername) {
-          authSocket.disconnect(true);
-        }
-      }
+      await this.disconnectPlatformTarget({ username: targetUsername });
 
       await this.chatService.logModerationAction(
         'platform_ban',
