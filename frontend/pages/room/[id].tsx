@@ -145,6 +145,7 @@ interface Message {
     _id?: string;
     id?: string | number;
     sender: string;
+    senderDisplayName?: string;
     message: string;
     reactions?: Array<{ emoji: string; users: string[] }>;
     replyTo?: string | null;
@@ -696,6 +697,20 @@ export default function Room() {
 
         socket.on('updateUsers', setUsers);
         socket.on('siteUsersList', setSiteUsers);
+        const onProfileUpdated = ({ username, updates }: { username: string; updates: any }) => {
+            if (!username || !updates) return;
+            const patch = {
+                ...(typeof updates.displayName === 'string' ? { displayName: updates.displayName } : {}),
+                ...(typeof updates.avatar === 'string' ? { avatar: updates.avatar } : {}),
+            };
+            setSiteUsers(previous => previous.map(user => (user.name || user.username) === username ? { ...user, ...patch } : user));
+            setUsers(previous => previous.map(user => user.name === username ? { ...user, ...patch } : user));
+            setDmConversations(previous => previous.map(conversation =>
+                conversation.otherUser?.username === username
+                    ? { ...conversation, otherUser: { ...conversation.otherUser, ...patch } }
+                    : conversation));
+        };
+        socket.on('userProfileUpdated', onProfileUpdated);
         socket.on('roomsList', setRooms);
         socket.on('roomUpdated', (updatedRoom: any) => {
             const updatedId = updatedRoom.id || updatedRoom._id;
@@ -1161,6 +1176,7 @@ export default function Room() {
             socket.off('unreadCount');
             socket.off('updateUsers');
             socket.off('siteUsersList');
+            socket.off('userProfileUpdated', onProfileUpdated);
             socket.off('roomsList');
             socket.off('roomUpdated');
             socket.off('roomListUpdated');
@@ -1710,12 +1726,12 @@ export default function Room() {
         socket.emit('editDMMessage', { conversationId, messageId, newMessage });
     }, []);
 
-    const handleSendDMGif = useCallback((conversationId: string, receiver: string, gifUrl: string, gifData: any) => {
-        socket.emit('sendDMGif', { conversationId, receiver, messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, gifUrl, gifData });
+    const handleSendDMGif = useCallback((conversationId: string, receiver: string, gifUrl: string, gifData: any, replyTo?: string) => {
+        socket.emit('sendDMGif', { conversationId, receiver, messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, gifUrl, gifData, ...(replyTo ? { replyTo } : {}) });
     }, []);
 
-    const handleSendDMSticker = useCallback((conversationId: string, receiver: string, stickerUrl: string) => {
-        socket.emit('sendDMSticker', { conversationId, receiver, messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, stickerUrl });
+    const handleSendDMSticker = useCallback((conversationId: string, receiver: string, stickerUrl: string, replyTo?: string) => {
+        socket.emit('sendDMSticker', { conversationId, receiver, messageId: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, stickerUrl, ...(replyTo ? { replyTo } : {}) });
     }, []);
 
     const handleDMFileUpload = useCallback(async (conversationId: string, receiver: string, file: File) => {
@@ -1861,8 +1877,6 @@ export default function Room() {
             const reader = new FileReader();
             reader.onload = (e) => {
                 const imageData = e.target?.result as string;
-                socket.emit('uploadAvatar', { imageData, filename: file.name });
-
                 const cleanup = () => {
                     socket.off('avatarUpdated', onAvatarUpdated);
                     socket.off('error', onError);
@@ -1880,6 +1894,7 @@ export default function Room() {
 
                 socket.on('avatarUpdated', onAvatarUpdated);
                 socket.on('error', onError);
+                socket.emit('uploadAvatar', { imageData, filename: file.name });
 
                 // Timeout
                 setTimeout(() => {
@@ -1897,13 +1912,12 @@ export default function Room() {
             const reader = new FileReader();
             reader.onload = (e) => {
                 const imageData = e.target?.result as string;
-                socket.emit('uploadCoverPhoto', { imageData, filename: file.name });
-
                 const onCoverUpdated = (data: any) => {
                     socket.off('coverPhotoUpdated', onCoverUpdated);
                     resolve(data.coverUrl);
                 };
                 socket.on('coverPhotoUpdated', onCoverUpdated);
+                socket.emit('uploadCoverPhoto', { imageData, filename: file.name });
 
                 setTimeout(() => {
                     socket.off('coverPhotoUpdated', onCoverUpdated);
@@ -2401,6 +2415,7 @@ export default function Room() {
                 isOpen={showDMCard}
                 onClose={() => { setShowDMCard(false); setDmBlockedInfo(null); }}
                 currentUser={activeUsername}
+                currentDisplayName={localQuery?.displayName}
                 conversations={dmConversations}
                 activeDMConversation={activeDMConversation}
                 dmMessages={dmMessages}

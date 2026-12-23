@@ -1,3 +1,4 @@
+import PasswordInput from '../components/PasswordInput';
 // frontend/pages/index.tsx - WITH AUTHENTICATION
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/router';
@@ -483,9 +484,8 @@ export default function Home() {
                 onChange={e => setEmail(e.target.value)}
               />
               <label htmlFor="login-password" className="sr-only">Password</label>
-              <input
+              <PasswordInput
                 id="login-password"
-                type="password"
                 placeholder="Password"
                 autoComplete="current-password"
                 required
@@ -601,9 +601,8 @@ export default function Home() {
                 onChange={e => setResetOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
               />
               <label htmlFor="new-password" className="sr-only">New password</label>
-              <input
+              <PasswordInput
                 id="new-password"
-                type="password"
                 placeholder="New password (at least 12 characters)"
                 autoComplete="new-password"
                 minLength={12}
@@ -613,9 +612,8 @@ export default function Home() {
                 onChange={e => setNewPassword(e.target.value)}
               />
               <label htmlFor="confirm-new-password" className="sr-only">Confirm new password</label>
-              <input
+              <PasswordInput
                 id="confirm-new-password"
-                type="password"
                 placeholder="Confirm new password"
                 autoComplete="new-password"
                 minLength={12}
@@ -671,7 +669,7 @@ export default function Home() {
                 placeholder="Username (unique, cannot change)"
                 autoComplete="username"
                 required
-                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
+                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:border-purple-500 focus-visible:outline-none focus:ring-0"
                 value={username}
                 onChange={e => setUsername(e.target.value)}
                 maxLength={20}
@@ -682,7 +680,7 @@ export default function Home() {
                 type="text"
                 placeholder="Display Name (shown to others)"
                 autoComplete="nickname"
-                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
+                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:border-purple-500 focus-visible:outline-none focus:ring-0"
                 value={displayName}
                 onChange={e => setDisplayName(e.target.value)}
                 maxLength={30}
@@ -694,18 +692,17 @@ export default function Home() {
                 placeholder="Email"
                 autoComplete="email"
                 required
-                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
+                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:border-purple-500 focus-visible:outline-none focus:ring-0"
                 value={email}
                 onChange={e => setEmail(e.target.value)}
               />
               <label htmlFor="signup-password" className="sr-only">Password</label>
-              <input
+              <PasswordInput
                 id="signup-password"
-                type="password"
                 placeholder="Password"
                 autoComplete="new-password"
                 required
-                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-purple-500"
+                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white placeholder-gray-500 outline-none focus:border-purple-500 focus-visible:outline-none focus:ring-0"
                 value={password}
                 onChange={e => setPassword(e.target.value)}
               />
@@ -739,7 +736,7 @@ export default function Home() {
               <select
                 id="signup-country"
                 required
-                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-purple-500"
+                className="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 text-white outline-none focus:border-purple-500 focus-visible:outline-none focus:ring-0"
                 value={country}
                 onChange={e => setCountry(e.target.value)}
               >

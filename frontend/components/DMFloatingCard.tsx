@@ -69,6 +69,7 @@ interface DMFloatingCardProps {
     onClose: () => void;
     onMinimize?: () => void;
     currentUser: string;
+    currentDisplayName?: string;
     conversations: DMConversation[];
     activeDMConversation: DMConversation | null;
     dmMessages: DMMsg[];
@@ -82,7 +83,7 @@ interface DMFloatingCardProps {
     onReactDM: (conversationId: string, messageId: string, emoji: string, action: 'add' | 'remove') => void;
     onDeleteDMMessage: (conversationId: string, messageId: string) => void;
     onEditDMMessage: (conversationId: string, messageId: string, newMessage: string) => void;
-    onSendDMGif: (conversationId: string, receiver: string, gifUrl: string, gifData: any) => void;
+    onSendDMGif: (conversationId: string, receiver: string, gifUrl: string, gifData: any, replyTo?: string) => void;
     onDMFileUpload: (conversationId: string, receiver: string, file: File) => void;
     blockedInfo?: {
         targetUsername: string;
@@ -94,7 +95,7 @@ interface DMFloatingCardProps {
     onPinDMMessage?: (conversationId: string, messageId: string) => void;
     onUnpinDMMessage?: (conversationId: string, messageId: string) => void;
     onReportDMMessage?: (conversationId: string, messageId: string) => void;
-    onSendDMSticker?: (conversationId: string, receiver: string, stickerUrl: string) => void;
+    onSendDMSticker?: (conversationId: string, receiver: string, stickerUrl: string, replyTo?: string) => void;
     onForwardMessage?: (conversationId: string, messageId: string, destinations: ForwardDestination[], caption?: string) => void;
     forwardRooms?: Array<{ name: string; displayName?: string }>;
     jumpTarget?: { conversationId: string; messageId: string; nonce: number } | null;
@@ -111,7 +112,7 @@ const getStatusColor = (status?: string) => {
 };
 
 export default function DMFloatingCard({
-    isOpen, onClose, onMinimize, currentUser, conversations, activeDMConversation,
+    isOpen, onClose, onMinimize, currentUser, currentDisplayName, conversations, activeDMConversation,
     dmMessages, dmUnreadTotal, onStartDM, onSendDMMessage, onDeleteDM,
     onMarkDMAsRead, onLoadDMMessages, onViewProfile, onReactDM, onDeleteDMMessage,
     onEditDMMessage, onSendDMGif, onDMFileUpload, blockedInfo, onClearBlockedInfo,
@@ -126,6 +127,10 @@ export default function DMFloatingCard({
     const [messageText, setMessageText] = useState('');
     const [isSending, setIsSending] = useState(false);
     const [replyTo, setReplyTo] = useState<DMMsg | null>(null);
+    const displayNameFor = (username: string): string =>
+        username === currentUser ? (currentDisplayName || username)
+            : username === activeChat?.otherUser.username ? (activeChat.otherUser.displayName || username)
+            : (conversations.find(conversation => conversation.otherUser?.username === username)?.otherUser?.displayName || username);
 
     // Pickers
     const [showEmojiPicker, setShowEmojiPicker] = useState(false);
@@ -195,7 +200,7 @@ export default function DMFloatingCard({
     useEffect(() => {
         if (activeChat) {
             const updated = conversations.find(c => c._id === activeChat._id);
-            if (updated && updated.unreadCount !== activeChat.unreadCount) {
+            if (updated && (updated.unreadCount !== activeChat.unreadCount || updated.otherUser !== activeChat.otherUser)) {
                 setActiveChat({ ...activeChat, ...updated });
             }
         }
@@ -358,7 +363,8 @@ export default function DMFloatingCard({
             height: gif.height,
             preview: gif.preview,
         };
-        onSendDMGif(activeChat._id, activeChat.otherUser.username, gif.url, gifData);
+        onSendDMGif(activeChat._id, activeChat.otherUser.username, gif.url, gifData, replyTo?._id);
+        setReplyTo(null);
         setShowGifPicker(false);
         setGifSearch('');
     };
@@ -377,7 +383,8 @@ export default function DMFloatingCard({
 
     const handleSendSticker = (stickerUrl?: string) => {
         if (!stickerUrl || !activeChat || !onSendDMSticker) return;
-        onSendDMSticker(activeChat._id, activeChat.otherUser.username, stickerUrl);
+        onSendDMSticker(activeChat._id, activeChat.otherUser.username, stickerUrl, replyTo?._id);
+        setReplyTo(null);
         setShowStickerPicker(false);
     };
 
@@ -993,16 +1000,16 @@ export default function DMFloatingCard({
                                             >
                                                 {!isMine && (
                                                     <div className="mb-0.5 flex flex-wrap items-center gap-1 text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                                                        <span>{msg.sender}</span>
+                                                        <span>{displayNameFor(msg.sender)}</span>
                                                     </div>
                                                 )}
                                                 {msg.replyToMessage && (
-                                                    <ReplyPreview data={msg.replyToMessage} light={isMine} />
+                                                    <ReplyPreview data={{ ...msg.replyToMessage, sender: displayNameFor(msg.replyToMessage.sender) }} light={isMine} />
                                                 )}
 
                                                 {msg.isForwarded && (
                                                     <p className={`mb-1 flex items-center gap-1 text-[10px] font-medium ${isMine ? 'text-blue-100' : ''}`} style={!isMine ? { color: 'var(--text-secondary)' } : {}}>
-                                                        <Forward className="h-3 w-3" /> Forwarded{msg.forwardedFrom ? ` · ${msg.forwardedFrom}` : ''}
+                                                        <Forward className="h-3 w-3" /> Forwarded{msg.forwardedFrom ? ` · ${displayNameFor(msg.forwardedFrom)}` : ''}
                                                     </p>
                                                 )}
 
@@ -1176,7 +1183,7 @@ export default function DMFloatingCard({
                                 <div className="mb-2 flex items-center gap-2">
                                     <div className="min-w-0 flex-1">
                                         <ReplyPreview data={{
-                                            sender: replyTo.sender,
+                                            sender: displayNameFor(replyTo.sender),
                                             message: replyTo.message,
                                             messageType: replyTo.messageType,
                                             fileData: replyTo.fileData,

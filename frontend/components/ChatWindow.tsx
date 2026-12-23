@@ -32,17 +32,20 @@ import ReplyPreview from './ReplyPreview';
 import ForwardDialog, { ForwardDestination } from './ForwardDialog';
 import ReportMessageDialog, { ReportConversation } from './ReportMessageDialog';
 import { resolveMediaUrl } from '../utils/media-url';
+import { resolveChatDisplayName } from '../utils/chat-display-name';
 
 export interface Message {
   _id?: string;
   id?: string | number;
   sender: string;
+  senderDisplayName?: string;
   message: string;
   editedMessage?: string;
   reactions?: Array<{ emoji: string; users: string[] }>;
   replyTo?: string | null;
   replyToMessage?: {
     sender: string;
+    senderDisplayName?: string;
     message: string;
     messageId: string;
     messageType?: string;
@@ -101,7 +104,7 @@ interface Props {
   onLoadOlderMessages?: () => Promise<void>;
   highlightedMessageId?: string | null;
   users?: Array<{ name: string; displayName?: string; status?: string; avatar?: string; role?: string; globalRole?: string }>;
-  profileUsers?: Array<{ name?: string; username?: string; avatar?: string }>;
+  profileUsers?: Array<{ name?: string; username?: string; displayName?: string; avatar?: string }>;
   badgeProfiles?: Record<string, BadgeProfile>;
   roomId?: string;
   forwardRooms?: Array<{ name: string; displayName?: string }>;
@@ -148,6 +151,23 @@ const ChatWindow: React.FC<Props> = ({
 }) => {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<HTMLDivElement | null>(null);
+  const [knownDisplayNames, setKnownDisplayNames] = useState<Map<string, string>>(() => new Map());
+  useEffect(() => {
+    setKnownDisplayNames(previous => {
+      const next = new Map(previous);
+      let changed = false;
+      // Cache directory names and the most recent room presence, even after a user leaves.
+      for (const profile of [...profileUsers, ...users]) {
+        const key = profile.name || ('username' in profile && typeof profile.username === 'string' ? profile.username : undefined);
+        const name = profile.displayName?.trim();
+        if (key && name && next.get(key) !== name) {
+          next.set(key, name);
+          changed = true;
+        }
+      }
+      return changed ? next : previous;
+    });
+  }, [profileUsers, users]);
   const [hoveredMessage, setHoveredMessage] = useState<string | null>(null);
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
   const [activeEmojiPicker, setActiveEmojiPicker] = useState<string | null>(null);
@@ -394,10 +414,8 @@ const ChatWindow: React.FC<Props> = ({
     return user?.role;
   };
 
-  const getUserDisplayName = (username: string): string => {
-    const user = users.find(u => u.name === username);
-    return user?.displayName || username;
-  };
+  const getUserDisplayName = (username: string, snapshot?: string): string =>
+    resolveChatDisplayName(username, users, profileUsers, knownDisplayNames, snapshot);
 
   const getRepliedMessage = (replyToId: string | null): Message | null => {
     if (!replyToId) return null;
@@ -630,7 +648,7 @@ const ChatWindow: React.FC<Props> = ({
                   }}
                   onClick={() => scrollToMessage(getMessageId(msg))}
                 >
-                  <span className="font-medium">{msg.sender}:</span>
+                  <span className="font-medium">{getUserDisplayName(msg.sender, msg.senderDisplayName)}:</span>
                   <span className="ml-1 opacity-80">{msg.message.substring(0, 60)}...</span>
                 </div>
               ))}
@@ -755,11 +773,11 @@ const ChatWindow: React.FC<Props> = ({
                     {(repliedMsg || msg.replyToMessage) && (
                       <ReplyPreview
                         data={repliedMsg ? {
-                          sender: repliedMsg.sender,
+                          sender: getUserDisplayName(repliedMsg.sender, repliedMsg.senderDisplayName),
                           message: repliedMsg.editedMessage || repliedMsg.message,
                           messageType: repliedMsg.messageType,
                           fileData: repliedMsg.fileData,
-                        } : msg.replyToMessage}
+                        } : msg.replyToMessage ? { ...msg.replyToMessage, sender: getUserDisplayName(msg.replyToMessage.sender, msg.replyToMessage.senderDisplayName) } : null}
                         onClick={repliedMsg ? () => scrollToMessage(getMessageId(repliedMsg)) : undefined}
                       />
                     )}
@@ -987,14 +1005,14 @@ const ChatWindow: React.FC<Props> = ({
                             className="mb-1 flex flex-wrap items-center gap-1 break-words text-xs font-medium"
                             style={{ color: 'var(--text-secondary)' }}
                           >
-                            <span>{getUserDisplayName(msg.sender)}</span>
+                            <span>{getUserDisplayName(msg.sender, msg.senderDisplayName)}</span>
                           </p>
                         )}
 
                         {msg.isForwarded && (
                           <p className="mb-1 flex items-center gap-1 text-[11px] font-medium opacity-80">
                             <Forward className="h-3 w-3" />
-                            {t('Forwarded')}{msg.forwardedFrom ? ` · ${msg.forwardedFrom}` : ''}
+                            {t('Forwarded')}{msg.forwardedFrom ? ` · ${getUserDisplayName(msg.forwardedFrom)}` : ''}
                           </p>
                         )}
 
@@ -1067,7 +1085,7 @@ const ChatWindow: React.FC<Props> = ({
             messageType: reportingMessage.messageType,
             fileData: reportingMessage.fileData,
           }}
-          senderDisplayName={getUserDisplayName(reportingMessage.sender)}
+          senderDisplayName={getUserDisplayName(reportingMessage.sender, reportingMessage.senderDisplayName)}
           senderAvatar={getUserAvatar(reportingMessage.sender) || reportingMessage.avatar}
           conversation={reportConversation}
           onClose={() => setReportingMessage(null)}

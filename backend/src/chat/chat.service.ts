@@ -1768,7 +1768,7 @@ export class ChatService implements OnModuleInit {
 
 
   // File Management (metadata only, actual files stored separately)
-  async saveFileMessage(room: string, sender: string, fileData: any, messageId?: string): Promise<MessageDocument> {
+  async saveFileMessage(room: string, sender: string, fileData: any, messageId?: string, senderDisplayName?: string): Promise<MessageDocument> {
     let messageType = 'file';
     if (fileData.mimetype.startsWith('image/')) {
       messageType = 'image';
@@ -1779,6 +1779,7 @@ export class ChatService implements OnModuleInit {
     const messageData = {
       room,
       sender,
+      senderDisplayName,
       message: fileData.originalName,
       messageType,
       fileData,

@@ -1,3 +1,4 @@
+import PasswordInput from './PasswordInput';
 import { FormEvent, useEffect, useState } from 'react';
 import { CheckCircle, Loader2, Mail, ShieldAlert, Trash2 } from 'lucide-react';
 import { useLanguageRegion } from '../pages/_app';
@@ -242,7 +243,7 @@ export default function AccountSettings({
                 </div>
                 <form onSubmit={saveUsername} className="space-y-2">
                     <input aria-label={t('Username')} className={inputClass} style={inputStyle} value={username} minLength={3} maxLength={30} pattern="[A-Za-z0-9_-]+" required onChange={event => setUsername(event.target.value)} />
-                    <input aria-label={t('Current password to change username')} className={inputClass} style={inputStyle} type="password" autoComplete="current-password" placeholder={t('Current password')} value={usernamePassword} required onChange={event => setUsernamePassword(event.target.value)} />
+                    <PasswordInput aria-label={t('Current password to change username')} className={inputClass} style={inputStyle} showLabel={t('Show password')} hideLabel={t('Hide password')} autoComplete="current-password" placeholder={t('Current password')} value={usernamePassword} required onChange={event => setUsernamePassword(event.target.value)} />
                     <button className={buttonClass} style={{ backgroundColor: 'var(--accent-color)' }} disabled={!!busyAction}>
                         {busyAction === 'username' ? <Loader2 className="h-4 w-4 animate-spin" /> : t('Change username')}
                     </button>
@@ -262,7 +263,7 @@ export default function AccountSettings({
                 </div>
                 <form onSubmit={saveEmail} className="space-y-2">
                     <input aria-label={t('Email address')} className={inputClass} style={inputStyle} type="email" autoComplete="email" value={email} required onChange={event => setEmail(event.target.value)} />
-                    <input aria-label={t('Current password to change email')} className={inputClass} style={inputStyle} type="password" autoComplete="current-password" placeholder={t('Current password')} value={emailPassword} required onChange={event => setEmailPassword(event.target.value)} />
+                    <PasswordInput aria-label={t('Current password to change email')} className={inputClass} style={inputStyle} showLabel={t('Show password')} hideLabel={t('Hide password')} autoComplete="current-password" placeholder={t('Current password')} value={emailPassword} required onChange={event => setEmailPassword(event.target.value)} />
                     <button className={buttonClass} style={{ backgroundColor: 'var(--accent-color)' }} disabled={!!busyAction}>
                         {busyAction === 'email' ? <Loader2 className="h-4 w-4 animate-spin" /> : t('Save email')}
                     </button>
@@ -288,9 +289,9 @@ export default function AccountSettings({
                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('Change your account password. You will need to sign in again.')}</p>
                 </div>
                 <form onSubmit={changePassword} className="space-y-2">
-                    <input aria-label={t('Current password')} className={inputClass} style={inputStyle} type="password" autoComplete="current-password" placeholder={t('Current password')} value={currentPassword} required onChange={event => setCurrentPassword(event.target.value)} />
-                    <input aria-label={t('New password')} className={inputClass} style={inputStyle} type="password" autoComplete="new-password" placeholder={t('New password (at least 12 characters)')} minLength={12} value={newPassword} required onChange={event => setNewPassword(event.target.value)} />
-                    <input aria-label={t('Confirm new password')} className={inputClass} style={inputStyle} type="password" autoComplete="new-password" placeholder={t('Confirm new password')} minLength={12} value={confirmPassword} required onChange={event => setConfirmPassword(event.target.value)} />
+                    <PasswordInput aria-label={t('Current password')} className={inputClass} style={inputStyle} showLabel={t('Show password')} hideLabel={t('Hide password')} autoComplete="current-password" placeholder={t('Current password')} value={currentPassword} required onChange={event => setCurrentPassword(event.target.value)} />
+                    <PasswordInput aria-label={t('New password')} className={inputClass} style={inputStyle} showLabel={t('Show password')} hideLabel={t('Hide password')} autoComplete="new-password" placeholder={t('New password (at least 12 characters)')} minLength={12} value={newPassword} required onChange={event => setNewPassword(event.target.value)} />
+                    <PasswordInput aria-label={t('Confirm new password')} className={inputClass} style={inputStyle} showLabel={t('Show password')} hideLabel={t('Hide password')} autoComplete="new-password" placeholder={t('Confirm new password')} minLength={12} value={confirmPassword} required onChange={event => setConfirmPassword(event.target.value)} />
                     <button className={buttonClass} style={{ backgroundColor: 'var(--accent-color)' }} disabled={!!busyAction}>
                         {busyAction === 'password' ? <Loader2 className="h-4 w-4 animate-spin" /> : t('Change password')}
                     </button>
@@ -306,7 +307,7 @@ export default function AccountSettings({
                     {t('Permanently delete your account and sign-in details. Existing messages and conversation history will be preserved.')}
                 </p>
                 <form onSubmit={deleteAccount} className="space-y-2">
-                    <input aria-label={t('Password to delete account')} className={inputClass} style={inputStyle} type="password" autoComplete="current-password" placeholder={t('Current password')} value={deletePassword} required onChange={event => setDeletePassword(event.target.value)} />
+                    <PasswordInput aria-label={t('Password to delete account')} className={inputClass} style={inputStyle} showLabel={t('Show password')} hideLabel={t('Hide password')} autoComplete="current-password" placeholder={t('Current password')} value={deletePassword} required onChange={event => setDeletePassword(event.target.value)} />
                     <input aria-label={t('Type DELETE to confirm')} className={inputClass} style={inputStyle} value={deleteConfirmation} placeholder={t('Type DELETE to confirm')} required onChange={event => setDeleteConfirmation(event.target.value)} />
                     <button className={`${buttonClass} flex items-center gap-2 bg-red-600 hover:bg-red-700`} disabled={!!busyAction}>
                         {busyAction === 'delete' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
