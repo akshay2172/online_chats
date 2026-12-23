@@ -1,6 +1,7 @@
 // backend/main.ts - FIXED CORS FOR FILE ACCESS & SECURITY HEADERS
 import 'dotenv/config';
 import { NestFactory } from '@nestjs/core';
+import { configureHttpResponses } from './utils/http-error.filter';
 import { AppModule } from './app.module';
 import { join, extname, basename } from 'path';
 import { NestExpressApplication } from '@nestjs/platform-express';
@@ -19,6 +20,7 @@ const INLINE_UPLOAD_EXTENSIONS = new Set([
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  configureHttpResponses(app);
   const allowedOrigins = getAllowedOrigins();
 
   // Behind a reverse proxy, trust only the configured number of hops so the
