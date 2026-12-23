@@ -43,13 +43,13 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       if (InputSanitizer.detectInjection(sanitizedMessage)) {
         client.emit('error', { message: 'Invalid message content detected' });
         SecurityLogger.logInjectionAttempt(username, ip, sanitizedMessage, 'message');
-        IPBanList.markSuspicious(ip);
+        await IPBanList.markSuspicious(ip);
         return;
       }
 
       // 3. CHECK ROOM BAN â€” banned users cannot message even if they slipped past joinRoom
       // 5. CHECK RATE LIMIT
-      if (!(await this.checkRateLimit(username, ip))) {
+      if (!(await this.checkRateLimit(username, ip, client))) {
         console.log('[DEBUG] About to emit error with message: - chat.gateway.ts:233', 'Rate limit exceeded. Please slow down.');
         client.emit('error', { message: 'Rate limit exceeded. Please slow down.' });
         console.log('[DEBUG] Error emitted - chat.gateway.ts:235');
@@ -72,7 +72,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       if (ContentModerator.detectPhishing(sanitizedMessage)) {
         client.emit('error', { message: 'Suspicious content detected' });
         SecurityLogger.logPhishingAttempt(username, sanitizedMessage);
-        IPBanList.markSuspicious(ip);
+        await IPBanList.markSuspicious(ip);
         return;
       }
 
@@ -217,7 +217,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       const ip = client.handshake.address;
 
       // Check rate limit
-      if (!(await this.checkRateLimit(username, ip))) {
+      if (!(await this.checkRateLimit(username, ip, client))) {
         client.emit('error', { message: 'Rate limit exceeded' });
         return;
       }
@@ -288,7 +288,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         client.emit('error', { status: 403, message: 'You are not authorized to use this room.' });
         return;
       }
-      if (!(await this.checkRateLimit(username, client.handshake.address))) {
+      if (!(await this.checkRateLimit(username, client.handshake.address, client))) {
         client.emit('error', { message: 'Rate limit exceeded' });
         return;
       }
@@ -351,7 +351,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         client.emit('error', { message: 'Authentication required to edit messages.' });
         return;
       }
-      const access = await this.authorizeMessageRoom(client, data.room, data.messageId);
+      const access = await this.authorizeMessageRoom(client, data.room, data.messageId, { requireWritable: true });
       if (!access || access.message.sender !== username) {
         client.emit('error', { message: 'Message is not in an authorized room or is not yours.' });
         return;
@@ -360,6 +360,11 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       const original = access.message;
       if (!original || original.sender !== username) {
         client.emit('error', { message: 'You can only edit your own messages.' });
+        return;
+      }
+
+      if (!(await this.checkRateLimit(username, client.handshake.address, client))) {
+        client.emit('error', { message: 'Rate limit exceeded. Please slow down.' });
         return;
       }
 
@@ -445,6 +450,11 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       const access = await this.authorizeMessageRoom(client, data.room, data.messageId, { requireWritable: true });
       if (!access) {
         client.emit('error', { message: 'Message is not in an authorized room.' });
+        return;
+      }
+
+      if (!(await this.checkRateLimit(authUsername, client.handshake.address, client))) {
+        client.emit('error', { status: 429, message: 'Rate limit exceeded. Please slow down.' });
         return;
       }
 
@@ -705,7 +715,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
       const ip = client.handshake.address;
 
       // Check rate limit for file uploads
-      if (!(await this.checkRateLimit(username, ip))) {
+      if (!(await this.checkRateLimit(username, ip, client))) {
         client.emit('error', { message: 'Rate limit exceeded' });
         return;
       }
@@ -818,7 +828,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
     }
 
     try {
-      const access = await this.authorizeRoomAccess(client, data.room);
+      const access = await this.authorizeRoomAccess(client, data.room, { requireWritable: true });
       if (!access) return;
       client.to(access.name).emit('userTyping', {
         username,
