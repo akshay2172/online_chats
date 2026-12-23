@@ -163,3 +163,40 @@ test('HTTP guard rejects requests without a JWT', async () => {
   };
   await assert.rejects(() => guard.canActivate(context), error => error instanceof UnauthorizedException);
 });
+
+
+test('a GIF reply in a DM retains the original media URL and reply reference', async () => {
+  const conversationId = '507f1f77bcf86cd799439011';
+  const replyId = '507f1f77bcf86cd799439012';
+  const originalGif = 'https://media.giphy.com/media/' + 'a'.repeat(120) + '/giphy.gif';
+  const outgoingGif = 'https://media.giphy.com/media/example/giphy.gif';
+  const saved = [];
+  const { gateway } = makeGateway({
+    chatService: {
+      getDMConversationById: async () => ({ participants: ['realuser', 'friend'] }),
+      canReceiveDirectMessage: async () => true,
+      getDMMessageById: async () => ({ _id: replyId, conversationId, sender: 'friend', message: originalGif, messageType: 'gif' }),
+      sendDMMessage: async (...args) => {
+        saved.push(args);
+        return { _id: 'new-message', message: args[3], replyTo: args[6], replyToMessage: args[7] };
+      },
+      getUserSocketIds: async () => [],
+    },
+  });
+  gateway.checkRateLimit = async () => true;
+  const emitted = [];
+  const client = makeClient({ userId: 'u-real', username: 'realuser', type: 'access' }, emitted);
+
+  const { SendDmGifDto } = require('../src/chat/dto/chat.dto');
+  const { ValidationPipe } = require('@nestjs/common');
+  const pipe = new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true });
+  const data = await pipe.transform({ conversationId, receiver: 'friend', gifUrl: outgoingGif, replyTo: replyId }, {
+    type: 'body', metatype: SendDmGifDto,
+  });
+  await gateway.handleSendDMGif(data, client);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0][6], replyId);
+  assert.equal(saved[0][7].messageType, 'gif');
+  assert.equal(saved[0][7].message, originalGif);
+  assert.ok(emitted.some(item => item.event === 'receiveDMMessage'));
+});
