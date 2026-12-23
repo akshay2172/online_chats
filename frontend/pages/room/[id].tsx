@@ -18,6 +18,7 @@ import { SearchMessage, SearchFilters, SearchScope } from '../../components/Sear
 import { getInviteLink, isLocalInviteLink } from '../../utils/invite-link';
 import { resolveMediaUrl } from '../../utils/media-url';
 import { useBadgeProfiles } from '../../utils/badge-api';
+import { getSearchFilterUsers } from '../../utils/dm-search-users';
 
 const API_BASE_URL = (
     process.env.NEXT_PUBLIC_API_URL ||
@@ -41,6 +42,7 @@ interface SearchTarget {
     type: 'room' | 'dm';
     id: string;
     label?: string;
+    otherUser?: { username: string; displayName?: string; avatar?: string };
 }
 
 interface SavedSearchSession {
@@ -1413,6 +1415,10 @@ export default function Room() {
         setSearchQueryText(query);
         setSearchFilters(filters || {});
         setSearchScope(effectiveScope);
+        if (!query.trim() && !Object.values(filters || {}).some(value => Boolean(value?.trim()))) {
+            setIsSearching(false);
+            return;
+        }
         setIsSearching(true);
         const target = searchTarget || { type: 'room' as const, id, label: id };
         if (effectiveScope === 'all') {
@@ -1438,6 +1444,8 @@ export default function Room() {
     }, [id, router]);
 
     const resetSearchState = useCallback(() => {
+        if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+        setSearchQuery('');
         setSearchQueryText('');
         setSearchFilters({});
         setSearchScope('conversation');
@@ -1517,10 +1525,10 @@ export default function Room() {
     // Advanced search opened from the DM card.
     useEffect(() => {
         const onOpenDMAdvancedSearch = (event: Event) => {
-            const detail = (event as CustomEvent<{ conversationId: string; label?: string }>).detail;
+            const detail = (event as CustomEvent<{ conversationId: string; label?: string; otherUser?: SearchTarget['otherUser'] }>).detail;
             if (!detail?.conversationId) return;
             resetSearchState();
-            setSearchTarget({ type: 'dm', id: detail.conversationId, label: detail.label });
+            setSearchTarget({ type: 'dm', id: detail.conversationId, label: detail.label, otherUser: detail.otherUser });
             searchOpenSavedRef.current = true;
             setShowSearch(true);
             if (window.matchMedia('(min-width: 1024px)').matches) {
@@ -1907,6 +1915,14 @@ export default function Room() {
         });
     }, []);
 
+    const searchFilterUsers = getSearchFilterUsers(
+        searchTarget,
+        { name: activeUsername, displayName: localQuery?.displayName, avatar: localQuery?.avatar },
+        siteUsers,
+        dmConversations,
+        activeDMConversation,
+    );
+
     if (!id || !activeUsername) return <div className="flex items-center justify-center h-screen bg-gray-100 dark:bg-gray-900"><p className="text-gray-600 dark:text-gray-400">{t('Loading...')}</p></div>;
 
     return (
@@ -2270,12 +2286,14 @@ export default function Room() {
 
                 {showSearch && (
                     <SearchPanel
+                        key={searchTarget ? `${searchTarget.type}:${searchTarget.id}` : 'room'}
                         isOpen={showSearch}
                         onClose={closeSearch}
                         results={searchResults}
                         onSearch={handleSearchMessages}
                         onJumpToMessage={handleJumpToSearchMessage}
-                        users={siteUsers.map(u => ({ name: u.name || u.username, displayName: u.displayName, avatar: u.avatar }))}
+                        users={searchFilterUsers}
+                        restrictUserFilters={searchTarget?.type === 'dm'}
                         currentUsername={activeUsername}
                         isLoading={isSearching}
                         hasMore={searchHasMore}
