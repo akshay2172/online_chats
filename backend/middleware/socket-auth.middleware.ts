@@ -4,6 +4,7 @@ import { Socket } from 'socket.io';
 import * as jwt from 'jsonwebtoken';
 import { createClient } from 'redis';
 import { checkSessionRevocation } from '../src/auth/session-check';
+import { consumeChatQuota } from '../src/utils/chat-policy';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET) {
@@ -17,6 +18,8 @@ export interface AuthenticatedSocket extends Socket {
             username: string | null;
             type: 'access' | 'guest';
             guestId?: string;
+            sid?: string;
+            iat?: number;
         };
         authError?: string; // Optional: lets the gateway know auth failed
     };
@@ -96,6 +99,8 @@ export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Fu
             userId: decoded.userId,
             username: decoded.username,
             type: 'access',
+            sid: decoded.sid,
+            iat: decoded.iat,
         };
 
         console.log(`✅ User authenticated: ${decoded.username} (${socket.id}) - socket-auth.middleware.ts:72`);
@@ -114,9 +119,7 @@ export const socketAuthMiddleware = async (socket: AuthenticatedSocket, next: Fu
 };
 
 
-// Rate limiting middleware. It uses Redis when Redis is open and falls back to
-// an in-memory map for this single process.
-const rateLimits: Map<string, number[]> = new Map();
+// Shared, bounded connection quota.
 const WINDOW_MS = 60000; // 1 minute
 
 // Keep the production connection limit strict. CI runs several live suites
@@ -143,79 +146,43 @@ try {
 }
 
 export const socketRateLimitMiddleware = async (socket: Socket, next: Function) => {
-    const ip = socket.handshake.address || '127.0.0.1';
-    const now = Date.now();
-
-    if (redisRateClient && redisRateClient.isOpen) {
-        try {
-            const key = `socket_rate_limit:${ip}`;
-            const multi = redisRateClient.multi();
-            multi.zRemRangeByScore(key, 0, now - WINDOW_MS);
-            multi.zAdd(key, { score: now, value: `${now}:${Math.random()}` });
-            multi.zCard(key);
-            multi.expire(key, 60);
-            const results = await multi.exec();
-            const count = results ? (results[2] as number) : 0;
-            if (count > MAX_CONNECTIONS) {
-                return next(new Error('Rate limit: Too many connection attempts'));
-            }
-            return next();
-        } catch {
-            // Fall through to in-memory on redis failure
-        }
+    const ip = socket.handshake.address || 'unknown';
+    try {
+        const allowed = await consumeChatQuota(redisRateClient, `socket_rate_limit:${ip}`, WINDOW_MS, MAX_CONNECTIONS);
+        if (!allowed) return next(new Error('Rate limit: Too many connection attempts'));
+        next();
+    } catch {
+        next(new Error('Chat temporarily unavailable'));
     }
-
-    const userAttempts = rateLimits.get(ip) || [];
-    const recentAttempts = userAttempts.filter(time => now - time < WINDOW_MS);
-
-    if (recentAttempts.length >= MAX_CONNECTIONS) {
-        return next(new Error('Rate limit: Too many connection attempts'));
-    }
-
-    recentAttempts.push(now);
-    rateLimits.set(ip, recentAttempts);
-
-    next();
 };
 
-// IP ban middleware
+// Keep automatic IP restrictions in the same shared storage as the connection quota.
 export class IPBanList {
-    private static bannedIPs: Set<string> = new Set();
-    private static suspiciousIPs: Map<string, number> = new Map();
-
-    static banIP(ip: string, duration?: number): void {
-        this.bannedIPs.add(ip);
-        console.warn(`🚫 Banned IP: ${ip} - socket-auth.middleware.ts:149`);
-
-        if (duration) {
-            setTimeout(() => {
-                this.bannedIPs.delete(ip);
-                console.log(`✅ Unbanned IP: ${ip} - socket-auth.middleware.ts:154`);
-            }, duration);
-        }
+    static async banIP(ip: string, duration?: number): Promise<void> {
+        if (!redisRateClient?.isReady) throw new Error('Chat policy storage unavailable');
+        const key = `chat:ip-ban:${ip}`;
+        if (duration) await redisRateClient.set(key, '1', { PX: duration });
+        else await redisRateClient.set(key, '1');
     }
 
-    static isBanned(ip: string): boolean {
-        return this.bannedIPs.has(ip);
+    static async isBanned(ip: string): Promise<boolean> {
+        if (!redisRateClient?.isReady) throw new Error('Chat policy storage unavailable');
+        return !!await redisRateClient.get(`chat:ip-ban:${ip}`);
     }
 
-    static markSuspicious(ip: string): void {
-        const count = (this.suspiciousIPs.get(ip) || 0) + 1;
-        this.suspiciousIPs.set(ip, count);
-
-        // Auto-ban after 3 suspicious activities
-        if (count >= 3) {
-            this.banIP(ip, 60 * 60 * 1000); // Ban for 1 hour
-        }
+    static async markSuspicious(ip: string): Promise<void> {
+        const allowed = await consumeChatQuota(redisRateClient, `chat:ip-suspicion:${ip}`, 60 * 60 * 1000, 2);
+        if (!allowed) await this.banIP(ip, 60 * 60 * 1000);
     }
 
-    static middleware(socket: Socket, next: Function): void {
-        const ip = socket.handshake.address;
-
-        if (IPBanList.isBanned(ip)) {
-            return next(new Error('Your IP has been banned'));
+    static async middleware(socket: Socket, next: Function): Promise<void> {
+        try {
+            if (await IPBanList.isBanned(socket.handshake.address || 'unknown')) {
+                return next(new Error('Your IP has been banned'));
+            }
+            next();
+        } catch {
+            next(new Error('Chat temporarily unavailable'));
         }
-
-        next();
     }
 }
