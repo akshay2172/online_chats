@@ -539,17 +539,14 @@ export default function DMFloatingCard({
         <div
             className={`fixed z-50 transition-all shadow-[0_-4px_25px_rgba(0,0,0,0.15)] flex flex-row ${
                 // Full screen on mobile, floating card on desktop
-                'inset-0 sm:inset-auto sm:bottom-0 sm:right-0 sm:mr-10 sm:rounded-t-xl sm:border'
+                'inset-0 h-[100dvh] w-full min-h-0 min-w-0 sm:inset-auto sm:bottom-0 sm:right-4 sm:h-[min(620px,85dvh)] sm:max-w-[calc(100vw-2rem)] sm:rounded-t-xl sm:border'
             } ${
                 (activeChat || blockedInfo) ? 'sm:w-[400px] lg:w-[850px]' : 'sm:w-[380px]'
             }`}
             style={{
                 backgroundColor: 'var(--bg-primary)',
                 borderColor: 'var(--border-color)',
-                borderBottomWidth: 0,
-                height: typeof window !== 'undefined' && window.innerWidth < 640 ? '100%' : 'min(620px, 85vh)',
-                width: typeof window !== 'undefined' && window.innerWidth < 640 ? '100%' : undefined,
-                maxWidth: '100vw'
+                borderBottomWidth: 0
             }}
         >
             {/* LEFT PANEL: Conversation List */}
@@ -644,7 +641,7 @@ export default function DMFloatingCard({
 
             {/* RIGHT PANEL: Blocked State */}
             {!activeChat && blockedInfo && (
-                <div className="flex flex-col h-full w-full lg:w-2/3 relative overflow-hidden rounded-tr-xl" style={{ backgroundColor: 'var(--bg-secondary)' }}>
+                <div className="flex flex-col h-full min-h-0 min-w-0 w-full lg:w-2/3 relative overflow-hidden sm:rounded-tr-xl" style={{ backgroundColor: 'var(--bg-secondary)' }}>
                     {/* Blocked Header */}
                     <div className="p-3 border-b flex justify-between items-center shrink-0" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
                         <div className="flex items-center gap-3 min-w-0">
@@ -669,8 +666,8 @@ export default function DMFloatingCard({
                     </div>
 
                     {/* Blocked Message Body */}
-                    <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-                        <div className="w-16 h-16 rounded-full flex items-center justify-center mb-4" style={{ backgroundColor: 'rgba(239,68,68,0.1)' }}>
+                    <div className="flex-1 min-h-0 min-w-0 overflow-y-auto flex flex-col items-center p-3 sm:p-6 lg:p-8 text-center break-words">
+                        <div className="w-12 h-12 sm:w-16 sm:h-16 shrink-0 rounded-full flex items-center justify-center mt-auto mb-3" style={{ backgroundColor: 'rgba(239,68,68,0.1)' }}>
                             <Ban className="w-8 h-8 text-red-500" />
                         </div>
                         <p className="text-base font-semibold mb-2" style={{ color: 'var(--text-primary)' }}>
@@ -680,7 +677,7 @@ export default function DMFloatingCard({
                                     ? 'This user has blocked you'
                                     : 'Messaging unavailable'}
                         </p>
-                        <p className="text-sm mb-4" style={{ color: 'var(--text-muted)' }}>
+                        <p className="text-sm mb-auto max-w-full" style={{ color: 'var(--text-muted)' }}>
                             {blockedInfo.direction === 'blockedByYou'
                                 ? 'Unblock them from their profile to send messages.'
                                 : blockedInfo.message || "You can't message this user because of their privacy settings."}
@@ -688,16 +685,16 @@ export default function DMFloatingCard({
                     </div>
 
                     {/* Disabled Input */}
-                    <div className="p-3 border-t opacity-50 pointer-events-none" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
+                    <div className="p-2 sm:p-3 shrink-0 border-t opacity-50 pointer-events-none" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
                         <div className="flex items-center gap-2">
                             <input
                                 type="text"
                                 placeholder="You can't message this user"
                                 disabled
-                                className="flex-1 rounded-full px-4 py-2 text-sm cursor-not-allowed border"
+                                className="flex-1 min-w-0 w-full rounded-full px-3 py-2 text-sm cursor-not-allowed border"
                                 style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-muted)', borderColor: 'var(--border-color)' }}
                             />
-                            <button disabled className="p-2 bg-gray-400 text-white rounded-full cursor-not-allowed">
+                            <button disabled className="p-2 shrink-0 bg-gray-400 text-white rounded-full cursor-not-allowed">
                                 <Send className="w-4 h-4" />
                             </button>
                         </div>
@@ -707,7 +704,7 @@ export default function DMFloatingCard({
 
             {/* RIGHT PANEL: Active Chat */}
             {activeChat && (
-                <div className="flex flex-col h-full w-full lg:w-2/3 relative overflow-visible" style={{ backgroundColor: 'var(--bg-secondary)' }}>
+                <div className="flex flex-col h-full min-h-0 min-w-0 w-full lg:w-2/3 relative overflow-visible" style={{ backgroundColor: 'var(--bg-secondary)' }}>
 
                     {/* Chat Header */}
                     <div className="p-3 border-b flex flex-col gap-2 shrink-0" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
@@ -1147,9 +1144,9 @@ export default function DMFloatingCard({
                     {/* Input Area */}
                     {blockedInfo && activeChat && blockedInfo.targetUsername === activeChat.otherUser.username ? (
                         <div className="p-3 border-t" style={{ borderColor: 'var(--border-color)', backgroundColor: 'rgba(239,68,68,0.05)' }}>
-                            <div className="flex items-center justify-center gap-2 text-red-500 text-sm py-1">
-                                <Ban className="w-4 h-4" />
-                                <span className="font-medium">
+                            <div className="flex items-center justify-center gap-2 text-red-500 text-sm py-1 min-w-0">
+                                <Ban className="w-4 h-4 shrink-0" />
+                                <span className="font-medium min-w-0 break-words">
                                     {blockedInfo.message || (
                                         blockedInfo.direction === 'blockedByYou'
                                             ? 'You have blocked this user. Unblock to send messages.'
