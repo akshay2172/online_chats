@@ -258,7 +258,8 @@ export default function SidebarMenu(props: SidebarMenuProps) {
 
     // ─── Panels ────────────────────────────────────────────────
     const renderPanel = () => {
-        switch (activePanel) {
+        // The current user's profile must use the same editable panel regardless of entry point.
+        switch (activePanel === 'viewUserProfile' && viewingProfileUsername === props.username ? 'profile' : activePanel) {
             case 'profile':
                 return (
                     <ProfileCard
@@ -354,6 +355,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                 return (
                     <DirectMessages
                         currentUser={props.username}
+                        currentDisplayName={props.displayName}
                         conversations={props.dmConversations}
                         onStartDM={handleStartDM}
                         onSendDMMessage={props.onSendDMMessage}
