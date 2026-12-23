@@ -98,6 +98,9 @@ export default function ProfileCard({
     username, isOwnProfile, isGuest, onStartDM, onSendFriendRequest, onUpdateProfile, onAvatarUpload, onCoverUpload, onClose, onBlockUser, onUnblockUser, onInviteToRoom, onReportProfile, roomModeration, fallbackData
 }: ProfileCardProps) {
     const { formatDate: formatLocalizedDate, t } = useLanguageRegion();
+    const canEditProfile = !!isOwnProfile && !isGuest && !!onUpdateProfile;
+    const canUploadAvatar = canEditProfile && !!onAvatarUpload;
+    const canUploadCover = canEditProfile && !!onCoverUpload;
     const [profile, setProfile] = useState<ProfileData | null>(null);
     const [loading, setLoading] = useState(true);
     const [targetRoomContext, setTargetRoomContext] = useState<{ globalRole?: string; isPlatformOwner?: boolean; verified?: boolean; canManageGlobalRoles?: boolean; rooms: Array<{ name: string; targetRole: string; canPromote: boolean }> } | null>(null);
@@ -217,7 +220,7 @@ export default function ProfileCard({
     useEffect(() => {
         let isActive = true;
         setVerificationStatusError('');
-        if (!isOwnProfile) {
+        if (!isOwnProfile || isGuest) {
             setEmailVerified(null);
             return;
         }
@@ -263,9 +266,10 @@ export default function ProfileCard({
         return () => {
             isActive = false;
         };
-    }, [isOwnProfile, username, verificationStatusAttempt, t]);
+    }, [isOwnProfile, isGuest, username, verificationStatusAttempt, t]);
 
     const submitEmailVerification = async (action: 'send-otp' | 'resend-otp' | 'verify-otp') => {
+        if (!isOwnProfile || isGuest) return;
         setVerificationBusy(true);
         setVerificationError('');
         setVerificationMessage('');
@@ -546,8 +550,6 @@ export default function ProfileCard({
         const previousProfile = profile;
         setProfile(prev => prev ? { ...prev, ...updates, age: updates.age ?? prev.age } : prev);
 
-        onUpdateProfile(updates);
-
         // Listen for results
         const handleSuccess = (updatedUser: any) => {
             if (updatedUser.username === username) {
@@ -572,6 +574,7 @@ export default function ProfileCard({
 
         socket.on('profileUpdateSuccess', handleSuccess);
         socket.on('error', handleError);
+        onUpdateProfile(updates);
 
         // Safety timeout to prevent stuck loading
         setTimeout(() => {
@@ -702,7 +705,7 @@ export default function ProfileCard({
                 <input ref={coverInputRef} type="file" accept="image/*" onChange={handleCoverFileChange} className="hidden" />
 
                 {/* Edit button or Cover Upload on cover */}
-                {isOwnProfile && !isEditing ? (
+                {canEditProfile && !isEditing ? (
                     <>
                         <button
                             onClick={() => setIsEditing(true)}
@@ -712,13 +715,13 @@ export default function ProfileCard({
                             <Edit className="w-3.5 h-3.5" />
                             {t('Edit Profile')}
                         </button>
-                        <div
+                        {canUploadCover && <div
                             className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer z-10"
                             style={{ backgroundColor: 'rgba(0,0,0,0.45)' }}
-                            onClick={() => { if (isOwnProfile) coverInputRef.current?.click(); }}
+                            onClick={() => coverInputRef.current?.click()}
                         >
                             {isUploadingCover ? <Loader2 className="w-7 h-7 text-white animate-spin" /> : <Camera className="w-7 h-7 text-white" />}
-                        </div>
+                        </div>}
                     </>
                 ) : null}
             </div>
@@ -728,9 +731,9 @@ export default function ProfileCard({
                 <div className="flex items-end gap-4">
                     <div className="relative flex-shrink-0">
                         <div
-                            className={`relative w-24 h-24 rounded-full border-4 overflow-hidden shadow-xl ${isOwnProfile ? 'cursor-pointer group' : ''}`}
+                            className={`relative w-24 h-24 rounded-full border-4 overflow-hidden shadow-xl ${canUploadAvatar ? 'cursor-pointer group' : ''}`}
                             style={{ borderColor: 'var(--bg-primary)' }}
-                            onClick={() => { if (isOwnProfile) fileInputRef.current?.click(); }}
+                            onClick={() => { if (canUploadAvatar) fileInputRef.current?.click(); }}
                         >
                             {avatarSrc ? (
                                 <img src={avatarSrc} alt={displayProfile.displayName} className="w-full h-full object-cover" />
@@ -739,7 +742,7 @@ export default function ProfileCard({
                                     {displayProfile.displayName.charAt(0).toUpperCase()}
                                 </div>
                             )}
-                            {isOwnProfile && (
+                            {canUploadAvatar && (
                                 <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity" style={{ backgroundColor: 'rgba(0,0,0,0.45)' }}>
                                     {isUploading ? <Loader2 className="w-7 h-7 text-white animate-spin" /> : <Camera className="w-7 h-7 text-white" />}
                                 </div>
@@ -991,7 +994,7 @@ export default function ProfileCard({
             {/* ── Action Buttons (below avatar, Facebook-style) ── */}
             <div className="px-5 mt-4">
                 {isOwnProfile ? (
-                    isEditing ? null : (
+                    isEditing || !canEditProfile ? null : (
                         <button
                             onClick={() => setIsEditing(true)}
                             className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-semibold transition-all hover:opacity-90"
@@ -1183,7 +1186,7 @@ export default function ProfileCard({
                 </AchievementsSection>
             </div>
 
-            {isOwnProfile && emailVerified === false && (
+            {isOwnProfile && !isGuest && emailVerified === false && (
                 <div className="mx-5 mb-4 rounded-lg border p-4" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}>
                     <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Verify your email')}</p>
                     <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -1241,7 +1244,7 @@ export default function ProfileCard({
                     </div>
                 </div>
             )}
-            {isOwnProfile && emailVerified === null && verificationStatusError && (
+            {isOwnProfile && !isGuest && emailVerified === null && verificationStatusError && (
                 <div role="status" className="mx-5 mb-4 text-xs" style={{ color: 'var(--text-muted)' }}>
                     <p>{verificationStatusError}</p>
                     <button
