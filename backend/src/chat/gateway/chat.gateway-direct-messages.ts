@@ -795,9 +795,29 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         return;
       }
 
+      let replyToMessage = null;
+      if (data.replyTo) {
+        const reply = await this.chatService.getDMMessageById(data.replyTo);
+        if (!reply || String(reply.conversationId) !== data.conversationId) {
+          this.denyDMAccess(client);
+          return;
+        }
+        replyToMessage = this.buildReplyPreview(reply);
+      }
+
       const dmMessage = await this.chatService.sendDMMessage(
-        data.conversationId, username, data.receiver, dmGifUrl, 'gif', data.gifData
+        data.conversationId, username, data.receiver, dmGifUrl, 'gif', data.gifData,
+        data.replyTo, replyToMessage, { messageId: data.messageId },
       );
+      if ((dmMessage as any).__duplicate) {
+        client.emit('messageAcknowledged', {
+          messageId: dmMessage.messageId,
+          duplicate: true,
+          conversationId: data.conversationId,
+          message: dmMessage,
+        });
+        return;
+      }
 
       client.emit('receiveDMMessage', dmMessage);
       const receiverSockets = await this.chatService.getUserSocketIds(data.receiver);
@@ -1012,6 +1032,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
           const message = await this.chatService.createMessage({
             room: destAccess.name,
             sender: username,
+            senderDisplayName: destAccess.displayName,
             message: source.message,
             messageType: source.messageType || 'text',
             fileData: source.fileData,
