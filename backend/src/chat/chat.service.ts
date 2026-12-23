@@ -16,7 +16,8 @@ import { BadgesService } from '../badges/badges.service';
 import { isOwnerUsername } from '../utils/platform-owner';
 import { DeletedMessageLogsService } from '../deleted-message-logs/deleted-message-logs.service';
 import { SecurityLogger } from '../utils/security-logger';
-import { randomUUID } from 'crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
+import { InputSanitizer } from '../utils/input-sanitizer';
 
 export interface RoomUser {
   name: string;
@@ -28,6 +29,52 @@ export interface RoomUser {
   avatar?: string;
   status?: string;
   role?: 'owner' | 'moderator' | 'member';
+  identityType?: 'registered' | 'guest';
+  guestId?: string;
+}
+
+export interface GuestSession {
+  guestId: string;
+  tokenHash: string;
+  username: string;
+  displayName: string;
+  createdAt: string;
+  lastSeenAt: string;
+  ipHash: string;
+  fingerprint: string;
+}
+
+export interface GuestProfileRecord {
+  guestId: string;
+  username: string;
+  displayName: string;
+  avatar?: string;
+  gender?: 'male' | 'female' | 'other';
+  country?: string;
+  currentRoom?: string;
+  online: boolean;
+  createdAt: string;
+  lastSeenAt: string;
+  ipHash: string;
+  fingerprint: string;
+}
+
+export interface GuestIdentityInput {
+  requestedUsername?: string;
+  guestId?: string;
+  guestToken?: string;
+  ip?: string;
+  userAgent?: string;
+  room?: string;
+}
+
+export interface GuestIdentityResult {
+  ok: boolean;
+  error?: string;
+  guestId?: string;
+  username?: string;
+  guestToken?: string;
+  isNew?: boolean;
 }
 
 export type EffectiveGlobalRole = 'owner' | 'admin' | 'global_mod' | 'user';
@@ -79,6 +126,352 @@ export class ChatService implements OnModuleInit {
 
   private get redis() {
     return this.redisService.getClient();
+  }
+
+  // ==================== GUEST IDENTITY & SESSION REGISTRY ====================
+  // The guest ID is issued by the server and bound to a secret session token.
+  // Only the hash of the token is stored. Presence and profile records never
+  // expose the token hash, IP hash or fingerprint to clients.
+
+  private static readonly GUEST_SESSION_TTL_SECONDS = 24 * 60 * 60;
+  private static readonly GUEST_SESSION_PREFIX = 'guest:session:';
+  private static readonly GUEST_PROFILES_KEY = 'guest:profiles';
+  private static readonly GUEST_NEW_SESSION_LIMIT_PER_HOUR = 30;
+
+  private guestIdentitySecret(): string {
+    return process.env.GUEST_IDENTITY_SECRET || process.env.JWT_SECRET || 'guest-dev-secret';
+  }
+
+  private guestIpHash(ip?: string): string {
+    return createHmac('sha256', this.guestIdentitySecret())
+      .update(`ip:${ip || 'unknown'}`)
+      .digest('hex');
+  }
+
+  private guestFingerprint(ip?: string, userAgent?: string): string {
+    return createHmac('sha256', this.guestIdentitySecret())
+      .update(`fp:${ip || 'unknown'}|${userAgent || ''}`)
+      .digest('hex');
+  }
+
+  private hashGuestToken(token: string): string {
+    return createHash('sha256').update(token).digest('hex');
+  }
+
+  async getGuestSession(guestId?: string): Promise<GuestSession | null> {
+    if (!guestId) return null;
+    try {
+      const raw = await this.redis.get(`${ChatService.GUEST_SESSION_PREFIX}${guestId}`);
+      if (!raw) return null;
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return parsed?.guestId ? parsed as GuestSession : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async saveGuestSession(session: GuestSession): Promise<void> {
+    await this.redis.set(
+      `${ChatService.GUEST_SESSION_PREFIX}${session.guestId}`,
+      JSON.stringify(session),
+      { EX: ChatService.GUEST_SESSION_TTL_SECONDS },
+    );
+  }
+
+  async getGuestProfileRecord(guestId?: string): Promise<GuestProfileRecord | null> {
+    if (!guestId) return null;
+    try {
+      const raw = await this.redis.hGet(ChatService.GUEST_PROFILES_KEY, guestId);
+      if (!raw || typeof raw !== 'string') return null;
+      return JSON.parse(raw) as GuestProfileRecord;
+    } catch {
+      return null;
+    }
+  }
+
+  private async saveGuestProfileRecord(profile: GuestProfileRecord): Promise<void> {
+    await this.redis.hSet(
+      ChatService.GUEST_PROFILES_KEY,
+      profile.guestId,
+      JSON.stringify(profile),
+    );
+    await this.redis.expire(ChatService.GUEST_PROFILES_KEY, ChatService.GUEST_SESSION_TTL_SECONDS);
+  }
+
+  async getGuestProfileByUsername(username?: string): Promise<GuestProfileRecord | null> {
+    if (!username) return null;
+    try {
+      const all = await this.redis.hGetAll(ChatService.GUEST_PROFILES_KEY);
+      const matches = Object.values(all || {})
+        .map(value => {
+          try { return JSON.parse(value as string) as GuestProfileRecord; } catch { return null; }
+        })
+        .filter((profile): profile is GuestProfileRecord => !!profile && profile.username === username)
+        .sort((a, b) => {
+          if (a.online !== b.online) return a.online ? -1 : 1;
+          return new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime();
+        });
+      return matches[0] || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async updateGuestProfile(guestId: string | undefined, patch: Partial<GuestProfileRecord>): Promise<void> {
+    if (!guestId) return;
+    const existing = await this.getGuestProfileRecord(guestId);
+    if (!existing) return;
+    await this.saveGuestProfileRecord({
+      ...existing,
+      ...patch,
+      guestId,
+      lastSeenAt: new Date().toISOString(),
+    });
+  }
+
+  async registerGuestSocket(guestId: string | undefined, socketId: string): Promise<void> {
+    if (!guestId) return;
+    const key = `guest:sockets:${guestId}`;
+    await this.redis.sAdd(key, socketId);
+    await this.redis.expire(key, ChatService.GUEST_SESSION_TTL_SECONDS);
+  }
+
+  async unregisterGuestSocket(guestId: string | undefined, socketId: string): Promise<number> {
+    if (!guestId) return 0;
+    const key = `guest:sockets:${guestId}`;
+    await this.redis.sRem(key, socketId);
+    const remaining = await this.redis.sCard(key);
+    if (remaining <= 0) {
+      await this.updateGuestProfile(guestId, { online: false });
+    }
+    return remaining;
+  }
+
+  async markGuestOffline(guestId: string | undefined): Promise<void> {
+    if (!guestId) return;
+    await this.updateGuestProfile(guestId, { online: false });
+  }
+
+  /** Validate a guest session token, reuse the stable guest ID, or create a new one. */
+  async resolveGuestSession(input: GuestIdentityInput): Promise<GuestIdentityResult> {
+    const ipHash = this.guestIpHash(input.ip);
+    const fingerprint = this.guestFingerprint(input.ip, input.userAgent);
+    const now = new Date().toISOString();
+
+    // A supplied guest ID must be proven with its secret token. A wrong token
+    // is refused and never silently replaced with the victim's identity.
+    if (input.guestId) {
+      const existing = await this.getGuestSession(input.guestId);
+      const suppliedToken = typeof input.guestToken === 'string' ? input.guestToken : '';
+      if (!existing || !suppliedToken) {
+        return { ok: false, error: 'Invalid guest session.' };
+      }
+      const expected = Buffer.from(existing.tokenHash, 'hex');
+      const supplied = Buffer.from(this.hashGuestToken(suppliedToken), 'hex');
+      if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) {
+        return { ok: false, error: 'Invalid guest session.' };
+      }
+      if (await this.isGuestPlatformBanned(existing.guestId, fingerprint)) {
+        return { ok: false, error: 'You are banned from the platform.' };
+      }
+      // The canonical guest username stays bound to this session. Changing the
+      // requested username does not create a new moderation identity.
+      existing.lastSeenAt = now;
+      await this.saveGuestSession(existing);
+      await this.updateGuestProfile(existing.guestId, {
+        username: existing.username,
+        displayName: existing.displayName,
+        online: true,
+        ...(input.room ? { currentRoom: input.room } : {}),
+      });
+      return {
+        ok: true,
+        guestId: existing.guestId,
+        username: existing.username,
+        isNew: false,
+      };
+    }
+
+    // Abuse prevention for fresh guest sessions: a banned fingerprint and a
+    // per-IP creation limit slow down recreation. The limit is not the only
+    // control; guest IDs and fingerprints are also stored on bans.
+    if (await this.isGuestPlatformBanned(undefined, fingerprint)) {
+      return { ok: false, error: 'You are banned from the platform.' };
+    }
+    try {
+      const hourBucket = Math.floor(Date.now() / (60 * 60 * 1000));
+      const limitKey = `guest:new-sessions:${ipHash}:${hourBucket}`;
+      const count = await this.redis.incr(limitKey);
+      if (Number(count) === 1) await this.redis.expire(limitKey, 3700);
+      if (Number(count) > ChatService.GUEST_NEW_SESSION_LIMIT_PER_HOUR) {
+        return { ok: false, error: 'Too many new guest sessions. Please try again later.' };
+      }
+    } catch {
+      // Redis unavailability must not block guest entry; other controls still apply.
+    }
+
+    const rawName = (input.requestedUsername || '').trim().replace(/^Guest_/i, '');
+    let safeName: string;
+    try {
+      safeName = InputSanitizer.sanitizeUsername(rawName);
+    } catch {
+      return { ok: false, error: 'Invalid guest username.' };
+    }
+    const guestId = randomUUID();
+    const guestToken = randomBytes(32).toString('hex');
+    const username = `Guest_${safeName}`;
+    const session: GuestSession = {
+      guestId,
+      tokenHash: this.hashGuestToken(guestToken),
+      username,
+      displayName: username,
+      createdAt: now,
+      lastSeenAt: now,
+      ipHash,
+      fingerprint,
+    };
+    await this.saveGuestSession(session);
+    await this.saveGuestProfileRecord({
+      guestId,
+      username,
+      displayName: username,
+      currentRoom: input.room,
+      online: true,
+      createdAt: now,
+      lastSeenAt: now,
+      ipHash,
+      fingerprint,
+    });
+    return { ok: true, guestId, username, guestToken, isNew: true };
+  }
+
+  /** Server-side lookup of an active guest target for moderation. */
+  async resolveGuestTarget(input: { guestId?: string; username?: string; roomName?: string }): Promise<GuestProfileRecord | null> {
+    if (input.guestId) {
+      const profile = await this.getGuestProfileRecord(input.guestId);
+      if (profile) return profile;
+      const session = await this.getGuestSession(input.guestId);
+      if (session) {
+        return {
+          guestId: session.guestId,
+          username: session.username,
+          displayName: session.displayName,
+          online: true,
+          createdAt: session.createdAt,
+          lastSeenAt: session.lastSeenAt,
+          ipHash: session.ipHash,
+          fingerprint: session.fingerprint,
+        };
+      }
+      return null;
+    }
+    if (!input.username) return null;
+    if (input.roomName) {
+      const presence = await this.getUsersInRoom(input.roomName);
+      const active = presence.find(user => user.name === input.username &&
+        (user.identityType === 'guest' || user.name.startsWith('Guest_')));
+      if (active?.guestId) {
+        const profile = await this.getGuestProfileRecord(active.guestId);
+        if (profile) return profile;
+      }
+    }
+    return await this.getGuestProfileByUsername(input.username);
+  }
+
+  /** Rooms where a guest identity is currently present. */
+  async getRoomsByGuest(guestId: string, username?: string): Promise<string[]> {
+    const keys = await this.redis.keys('room:users:*');
+    const rooms: string[] = [];
+    for (const key of keys) {
+      const data = await this.redis.hGetAll(key);
+      const found = Object.values(data || {}).some(raw => {
+        try {
+          const user = JSON.parse(raw as string) as RoomUser;
+          return (!!guestId && user.guestId === guestId) ||
+            (!guestId && !!username && user.name === username && user.name.startsWith('Guest_'));
+        } catch {
+          return false;
+        }
+      });
+      if (found) {
+        const roomName = key.replace('room:users:', '');
+        if (!username) {
+          rooms.push(roomName);
+        } else {
+          const dataMatch = Object.values(data || {}).some(raw => {
+            try {
+              const user = JSON.parse(raw as string) as RoomUser;
+              return user.name === username || user.guestId === guestId;
+            } catch { return false; }
+          });
+          if (dataMatch) rooms.push(roomName);
+        }
+      }
+    }
+    return rooms;
+  }
+
+  /** Unified guest profile used by the profile modal. Never exposes secrets. */
+  async getGuestFullProfile(input: {
+    guestId?: string;
+    username?: string;
+    viewerUsername?: string;
+  }): Promise<any | null> {
+    let profile = input.guestId
+      ? await this.getGuestProfileRecord(input.guestId)
+      : null;
+    if (!profile && input.username) {
+      profile = await this.getGuestProfileByUsername(input.username);
+    }
+    if (!profile) return null;
+    if (input.username && profile.username !== input.username) return null;
+
+    const session = await this.getGuestSession(profile.guestId);
+    const presence = profile.currentRoom ? await this.getUsersInRoom(profile.currentRoom) : [];
+    const inRoom = presence.find(user => user.guestId === profile!.guestId || user.name === profile!.username);
+    const availableModerationActions = await this.getGuestModerationActions(
+      input.viewerUsername,
+      profile.currentRoom,
+    );
+    return {
+      identityType: 'guest',
+      isGuest: true,
+      guestId: profile.guestId,
+      username: profile.username,
+      displayName: profile.displayName || profile.username,
+      avatar: inRoom?.avatar || profile.avatar || null,
+      coverPhoto: undefined,
+      bio: '',
+      age: undefined,
+      country: inRoom?.country || profile.country || 'Unknown',
+      gender: inRoom?.gender || profile.gender || 'other',
+      status: inRoom ? 'online' : (profile.online ? 'online' : 'offline'),
+      lastSeen: session?.lastSeenAt || profile.lastSeenAt,
+      canViewLastSeen: false,
+      globalRole: 'user',
+      role: 'member',
+      currentRoom: profile.currentRoom || null,
+      guestLabel: 'Guest',
+      createdAt: session?.createdAt || profile.createdAt,
+      isFollowing: false,
+      followersCount: 0,
+      followingCount: 0,
+      friendsCount: 0,
+      availableModerationActions,
+    };
+  }
+
+  async getGuestModerationActions(viewerUsername: string | undefined, roomName?: string): Promise<string[]> {
+    if (!viewerUsername || viewerUsername.startsWith('Guest_')) return [];
+    const actions: string[] = [];
+    if (roomName) {
+      const weight = await this.getUserHierarchyWeight(viewerUsername, roomName);
+      if (weight > 0) actions.push('kick', 'mute', 'ban');
+    }
+    if (this.isOwner(viewerUsername) || await this.isGlobalModOrAdmin(viewerUsername)) {
+      actions.push('platform_ban');
+    }
+    return actions;
   }
 
   async consumeProfileReportSubmission(reporterUsername: string, limit = 5): Promise<boolean> {
@@ -341,13 +734,22 @@ export class ChatService implements OnModuleInit {
         const globalRole = this.getEffectiveGlobalRole(u.name, dbUser?.globalRole);
         const displayName = dbUser?.displayName || u.displayName || u.name;
         const avatar = dbUser?.avatar || null;
-        const isGuest = (u.name || '').startsWith('Guest_');
+        const isGuest = (u.name || '').startsWith('Guest_') || u.identityType === 'guest';
         const socketIds = isGuest ? ['guest'] : await this.getUserSocketIds(u.name);
         const connected = isGuest || socketIds.length > 0;
         const baseStatus = connected ? (dbUser?.status || u.status || 'online') : 'offline';
         const status = dbUser?.preferences?.showOnlineStatus === false ? 'offline' : baseStatus;
 
-        return { ...u, role, globalRole, displayName, avatar, status };
+        return {
+          ...u,
+          role,
+          globalRole,
+          displayName,
+          avatar,
+          status,
+          identityType: isGuest ? 'guest' : 'registered',
+          guestId: isGuest ? u.guestId : undefined,
+        };
       })
     );
 
@@ -377,21 +779,47 @@ export class ChatService implements OnModuleInit {
     bannedBy: string,
     reason?: string,
     duration?: number, // minutes, 0 or undefined = permanent
+    target?: {
+      targetType?: 'user' | 'guest';
+      targetId?: string;
+      targetUsername?: string;
+      ipHash?: string;
+      fingerprint?: string;
+    },
   ): Promise<RoomBanDocument> {
-    // Deactivate any existing bans first
+    const targetType = target?.targetType || (username.startsWith('Guest_') ? 'guest' : 'user');
+    const targetId = target?.targetId;
+    // Deactivate any existing bans for the same target identity first.
+    const identityFilter: any[] = [{ username }];
+    if (targetId) identityFilter.push({ targetId });
     await this.roomBanModel.updateMany(
-      { roomName, username, isActive: true },
+      { roomName, isActive: true, $or: identityFilter },
       { isActive: false },
     );
+
+    let ipHash = target?.ipHash;
+    let fingerprint = target?.fingerprint;
+    if (targetType === 'guest' && targetId && (!ipHash || !fingerprint)) {
+      const profile = await this.getGuestProfileRecord(targetId);
+      if (profile) {
+        ipHash = ipHash || profile.ipHash;
+        fingerprint = fingerprint || profile.fingerprint;
+      }
+    }
 
     const banData: any = {
       roomName,
       username,
+      targetType,
+      ...(targetId ? { targetId } : {}),
+      targetUsername: target?.targetUsername || username,
       bannedBy,
       bannedByWeight: await this.getUserHierarchyWeight(bannedBy, roomName),
       reason,
       banType: duration && duration > 0 ? 'temporary' : 'permanent',
       isActive: true,
+      ...(ipHash ? { ipHash } : {}),
+      ...(fingerprint ? { fingerprint } : {}),
     };
     if (duration && duration > 0) {
       banData.expiresAt = new Date(Date.now() + duration * 60 * 1000);
@@ -399,15 +827,74 @@ export class ChatService implements OnModuleInit {
     return this.roomBanModel.create(banData);
   }
 
-  async isUserBanned(roomName: string, username: string): Promise<boolean> {
+  async isGuestPlatformBanned(guestId?: string, fingerprint?: string): Promise<boolean> {
+    const identityFilter: any[] = [];
+    if (guestId) identityFilter.push({ targetId: guestId });
+    if (fingerprint) identityFilter.push({ fingerprint });
+    if (identityFilter.length === 0) return false;
+    const activeBan = await this.roomBanModel.findOne({
+      roomName: 'PLATFORM',
+      targetType: 'guest',
+      isActive: true,
+      $and: [
+        { $or: identityFilter },
+        {
+          $or: [
+            { banType: 'permanent' },
+            { banType: 'temporary', expiresAt: { $gt: new Date() } },
+          ],
+        },
+      ],
+    });
+    return !!activeBan;
+  }
+
+  async banGuestPlatform(
+    guest: { guestId: string; username: string; ipHash?: string; fingerprint?: string },
+    bannedBy: string,
+    reason?: string,
+    duration?: number,
+  ): Promise<RoomBanDocument> {
+    await this.roomBanModel.updateMany(
+      { roomName: 'PLATFORM', targetType: 'guest', targetId: guest.guestId, isActive: true },
+      { isActive: false },
+    );
+    const profile = await this.getGuestProfileRecord(guest.guestId);
+    const banData: any = {
+      roomName: 'PLATFORM',
+      username: guest.username,
+      targetType: 'guest',
+      targetId: guest.guestId,
+      targetUsername: guest.username,
+      bannedBy,
+      bannedByWeight: await this.getUserHierarchyWeight(bannedBy),
+      reason,
+      banType: duration && duration > 0 ? 'temporary' : 'permanent',
+      isActive: true,
+      ipHash: guest.ipHash || profile?.ipHash,
+      fingerprint: guest.fingerprint || profile?.fingerprint,
+    };
+    if (duration && duration > 0) {
+      banData.expiresAt = new Date(Date.now() + duration * 60 * 1000);
+    }
+    return this.roomBanModel.create(banData);
+  }
+
+  async isUserBanned(roomName: string, username: string, guestId?: string): Promise<boolean> {
+    const identityFilter: any[] = [{ username }];
+    if (guestId) identityFilter.push({ targetId: guestId });
     // Check RoomBan collection (supports expiry)
     const activeBan = await this.roomBanModel.findOne({
       roomName,
-      username,
       isActive: true,
-      $or: [
-        { banType: 'permanent' },
-        { banType: 'temporary', expiresAt: { $gt: new Date() } },
+      $and: [
+        { $or: identityFilter },
+        {
+          $or: [
+            { banType: 'permanent' },
+            { banType: 'temporary', expiresAt: { $gt: new Date() } },
+          ],
+        },
       ],
     });
 
@@ -415,7 +902,7 @@ export class ChatService implements OnModuleInit {
 
     // Auto-expire stale temp bans
     const expiredBans = await this.roomBanModel.updateMany(
-      { roomName, username, banType: 'temporary', expiresAt: { $lte: new Date() }, isActive: true },
+      { roomName, banType: 'temporary', expiresAt: { $lte: new Date() }, isActive: true, $or: identityFilter },
       { isActive: false },
     );
 
@@ -429,10 +916,12 @@ export class ChatService implements OnModuleInit {
     return room?.bannedUsers?.includes(username) || false;
   }
 
-  async unbanUserFromRoom(roomName: string, username: string): Promise<void> {
-    // Deactivate all active bans
+  async unbanUserFromRoom(roomName: string, username: string, guestId?: string): Promise<void> {
+    const identityFilter: any[] = [{ username }];
+    if (guestId) identityFilter.push({ targetId: guestId });
+    // Deactivate all active bans for this identity
     await this.roomBanModel.updateMany(
-      { roomName, username, isActive: true },
+      { roomName, isActive: true, $or: identityFilter },
       { isActive: false },
     );
 
@@ -1441,16 +1930,24 @@ export class ChatService implements OnModuleInit {
   }
 
   // --- Mute management ---
-  async isUserMuted(roomName: string, username: string): Promise<boolean> {
+  private isActiveMuteRecord(mute?: RoomMuteRecord): boolean {
+    if (!mute) return false;
+    if (!mute.expiresAt) return true;
+    const expiresAt = new Date(mute.expiresAt).getTime();
+    return !Number.isFinite(expiresAt) || expiresAt > Date.now();
+  }
+
+  async isUserMuted(roomName: string, username: string, guestId?: string): Promise<boolean> {
     const room = await this.roomModel.findOne({ name: roomName });
     if (!room) return false;
 
     const mutes = room.mutes || {};
     if (Object.prototype.hasOwnProperty.call(mutes, username)) {
-      const mute = mutes[username];
-      if (!mute.expiresAt) return true;
-      const expiresAt = new Date(mute.expiresAt).getTime();
-      return !Number.isFinite(expiresAt) || expiresAt > Date.now();
+      return this.isActiveMuteRecord(mutes[username]);
+    }
+    if (guestId) {
+      const match = Object.values(mutes).find(mute => mute.guestId === guestId);
+      if (match) return this.isActiveMuteRecord(match);
     }
 
     return room.mutedUsers?.includes(username) || false;
@@ -1462,10 +1959,12 @@ export class ChatService implements OnModuleInit {
     mutedBy: string,
     reason: string,
     durationMinutes: number,
+    guestId?: string,
   ): Promise<RoomMuteRecord> {
     const mutedAt = new Date();
     const mute: RoomMuteRecord = {
       id: new Types.ObjectId().toString(),
+      ...(guestId ? { guestId } : {}),
       mutedBy,
       reason,
       mutedAt,
@@ -1485,19 +1984,28 @@ export class ChatService implements OnModuleInit {
     return mute;
   }
 
-  async unmuteUser(roomName: string, username: string): Promise<void> {
-    await this.roomModel.updateOne(
-      { name: roomName },
-      {
-        $unset: { [`mutes.${username}`]: 1 },
-        $pull: { mutedUsers: username },
-      },
-    );
+  async unmuteUser(roomName: string, username: string, guestId?: string): Promise<void> {
+    const update: any = {
+      $unset: { [`mutes.${username}`]: 1 },
+      $pull: { mutedUsers: username },
+    };
+    await this.roomModel.updateOne({ name: roomName }, update);
+    if (guestId) {
+      // Remove any record matched by guest ID under a different snapshot name.
+      const room = await this.roomModel.findOne({ name: roomName }).exec();
+      const staleKeys = Object.entries(room?.mutes || {})
+        .filter(([, mute]) => mute.guestId === guestId)
+        .map(([key]) => key);
+      for (const key of staleKeys) {
+        await this.roomModel.updateOne({ name: roomName }, { $unset: { [`mutes.${key}`]: 1 } });
+      }
+    }
   }
 
   async getRoomMutes(roomName: string): Promise<Array<{
     username: string;
     id?: string;
+    guestId?: string;
     mutedBy?: string;
     reason?: string;
     mutedAt?: Date;
@@ -1555,16 +2063,30 @@ export class ChatService implements OnModuleInit {
     reason?: string,
     relatedRecordId?: string,
     scope?: 'room' | 'platform' | 'report',
+    details?: {
+      targetType?: 'user' | 'guest';
+      targetId?: string;
+      targetUsername?: string;
+      roomId?: string;
+      expiresAt?: Date;
+    },
   ) {
     try {
       const resolvedScope = scope || (roomName === 'PLATFORM' ? 'platform' : roomName ? 'room' : 'report');
+      const targetType = details?.targetType ||
+        (targetUser.startsWith('Guest_') || (targetUser && targetUser.startsWith('guest_')) ? 'guest' : 'user');
       await this.moderationLogModel.create({
         action,
         moderator,
         targetUser,
+        targetType,
+        ...(details?.targetId ? { targetId: details.targetId } : {}),
+        targetUsername: details?.targetUsername || targetUser,
         roomName,
+        ...(details?.roomId ? { roomId: details.roomId } : {}),
         reason,
         relatedRecordId,
+        ...(details?.expiresAt ? { expiresAt: details.expiresAt } : {}),
         actorRole: await this.getModerationActorRole(moderator, roomName === 'PLATFORM' ? undefined : roomName),
         scope: resolvedScope,
       });
@@ -2045,6 +2567,8 @@ export class ChatService implements OnModuleInit {
     ]);
 
     return {
+      identityType: 'registered',
+      isGuest: false,
       username: user.username,
       badgeProfile: badgeProfiles[user.username] || null,
       displayName: user.displayName || user.username,

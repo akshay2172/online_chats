@@ -46,19 +46,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       // --- SECURITY FIX: Guest Identity Segregation ---
       let username = client.data.user?.username;
       const isGuest = client.data.user?.type === 'guest';
-
-      if (isGuest) {
-        if (!data.username) {
-          client.emit('error', { message: 'Username required for guests' });
-          return;
-        }
-        // Prevent 'Guest_Guest_name' if they reconnect with the prefix already applied
-        const cleanName = data.username.replace(/^Guest_/i, '');
-        // Enforce prefix
-        username = `Guest_${InputSanitizer.sanitizeUsername(cleanName)}`;
-      }
-      // ------------------------------------------------
-
+      let guestIdentity: { guestId: string; username: string; guestToken?: string } | null = null;
       const ip = client.handshake.address;
 
       if (!data.room || data.room === 'undefined') {
@@ -66,6 +54,48 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
         return;
       }
       const room = InputSanitizer.sanitizeRoomName(data.room);
+
+      if (isGuest) {
+        if (!data.username && !data.guestId) {
+          client.emit('error', { message: 'Username required for guests' });
+          return;
+        }
+        if (typeof this.chatService.resolveGuestSession === 'function') {
+          const resolved = await this.chatService.resolveGuestSession({
+            requestedUsername: data.username,
+            guestId: data.guestId,
+            guestToken: data.guestToken,
+            ip,
+            userAgent: typeof client.handshake.headers?.['user-agent'] === 'string'
+              ? client.handshake.headers['user-agent']
+              : undefined,
+            room,
+          });
+          if (!resolved?.ok || !resolved.guestId || !resolved.username) {
+            client.emit('error', { status: 403, message: resolved?.error || 'Guest session could not be created.' });
+            return;
+          }
+          guestIdentity = {
+            guestId: resolved.guestId,
+            username: resolved.username,
+            guestToken: resolved.guestToken,
+          };
+          username = resolved.username;
+        } else {
+          // Fallback used by older unit-test stubs without the guest registry.
+          if (!data.username) {
+            client.emit('error', { message: 'Username required for guests' });
+            return;
+          }
+          const cleanName = data.username.replace(/^Guest_/i, '');
+          username = `Guest_${InputSanitizer.sanitizeUsername(cleanName)}`;
+          guestIdentity = { guestId: `legacy-${username}`, username };
+        }
+        client.data.user!.guestId = guestIdentity.guestId;
+        client.data.user!.username = username;
+        client.data.user!.type = 'guest';
+      }
+      // ------------------------------------------------
       let country = InputSanitizer.sanitizeText(data.country, 50);
       let gender = InputSanitizer.sanitizeGender(data.gender);
 
@@ -105,7 +135,11 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       }
 
       // --- 🚫 2. Check Room-Level Ban ---
-      const isBanned = await this.chatService.isUserBanned(room, username);
+      const isBanned = await this.chatService.isUserBanned(
+        room,
+        username,
+        isGuest ? guestIdentity?.guestId : undefined,
+      );
       if (isBanned) {
         client.emit('error', { message: 'You are banned from this room' });
         return;
@@ -142,9 +176,21 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
 
       // Join Socket.io room
       client.join(room);
-      if (isGuest) {
+      if (isGuest && guestIdentity) {
         client.data.user!.username = username;
         client.data.user!.type = 'guest';
+        client.data.user!.guestId = guestIdentity.guestId;
+        if (typeof this.chatService.registerGuestSocket === 'function') {
+          await this.chatService.registerGuestSocket(guestIdentity.guestId, client.id);
+        }
+        if (guestIdentity.guestToken) {
+          client.emit('guestSession', {
+            guestId: guestIdentity.guestId,
+            guestToken: guestIdentity.guestToken,
+            username,
+            room,
+          });
+        }
       }
 
       // Fetch displayName from DB for registered users
@@ -168,8 +214,29 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
 
       // Add to active users in memory
       await this.chatService.addUserToRoom(room, {
-        name: username, displayName, gender, country, socketId: client.id, isActive: true, avatar, status: 'online',
+        name: username,
+        displayName,
+        gender,
+        country,
+        socketId: client.id,
+        isActive: true,
+        avatar,
+        status: 'online',
+        identityType: isGuest ? 'guest' : 'registered',
+        ...(isGuest && guestIdentity ? { guestId: guestIdentity.guestId } : {}),
       });
+
+      if (isGuest && guestIdentity && typeof this.chatService.updateGuestProfile === 'function') {
+        await this.chatService.updateGuestProfile(guestIdentity.guestId, {
+          username,
+          displayName,
+          avatar,
+          gender,
+          country,
+          currentRoom: room,
+          online: true,
+        });
+      }
 
       // Update Database Status
       if (!isGuest) await this.chatService.updateUserStatus(username, 'online');
@@ -193,7 +260,12 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       this.server.to(room).emit('updateUsers', await this.chatService.getUsersInRoomWithRoles(room));
 
       // ✅ Tell the client exactly what their username resolved to!
-      client.emit('roomJoined', { room, username, isGuest });
+      client.emit('roomJoined', {
+        room,
+        username,
+        isGuest,
+        ...(isGuest && guestIdentity ? { guestId: guestIdentity.guestId } : {}),
+      });
 
       // Emit room info for the client
       if (roomDoc) {
@@ -626,6 +698,10 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       }
 
       client.leave(room);
+      if (client.data.user?.type === 'guest' && client.data.user.guestId &&
+        typeof this.chatService.updateGuestProfile === 'function') {
+        await this.chatService.updateGuestProfile(client.data.user.guestId, { currentRoom: undefined });
+      }
       const removedUsers = await this.chatService.removeUserFromRoom(room, client.id);
       if (removedUsers.length === 0) return;
 

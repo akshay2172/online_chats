@@ -33,15 +33,15 @@ export interface RoomModerationContext {
     currentUser: string;
     currentUserRole?: string;
     currentUserGlobalRole?: string;
-    users: Array<{ name: string; role?: string; globalRole?: string }>;
+    users: Array<{ name: string; role?: string; globalRole?: string; identityType?: 'registered' | 'guest'; guestId?: string }>;
     bans: Array<{ username: string; expiresAt?: string | Date }>;
     mutes: Array<{ username: string; expiresAt?: string | Date }>;
-    onKickUser?: (username: string) => void;
-    onBanUser?: (username: string, roomName: string, reason: string, duration: number) => void;
-    onUnbanUser?: (username: string) => void;
-    onPlatformBanUser?: (username: string) => void;
-    onMuteUser?: (username: string, durationMinutes: number, reason: string) => void;
-    onUnmuteUser?: (username: string) => void;
+    onKickUser?: (username: string, guestId?: string) => void;
+    onBanUser?: (username: string, roomName: string, reason: string, duration: number, guestId?: string) => void;
+    onUnbanUser?: (username: string, guestId?: string) => void;
+    onPlatformBanUser?: (username: string, guestId?: string) => void;
+    onMuteUser?: (username: string, durationMinutes: number, reason: string, guestId?: string) => void;
+    onUnmuteUser?: (username: string, guestId?: string) => void;
     onPromoteUser?: (username: string, role: 'moderator' | 'member') => void;
     onSetGlobalRole?: (username: string, role: 'user' | 'global_mod' | 'admin') => Promise<void>;
 }
@@ -85,6 +85,12 @@ interface ProfileData {
     followersCount?: number;
     followingCount?: number;
     friendsCount?: number;
+    identityType?: 'registered' | 'guest';
+    isGuest?: boolean;
+    guestId?: string;
+    currentRoom?: string | null;
+    guestLabel?: string;
+    availableModerationActions?: string[];
 }
 
 
@@ -309,7 +315,11 @@ export default function ProfileCard({
         setLoading(true);
         setProfile(null);
         setGuestActionError('');
-        socket.emit('getUserProfile', { username });
+        const roomGuest = roomModeration?.users.find(user => user.name === username);
+        socket.emit('getUserProfile', {
+            username,
+            ...(roomGuest?.guestId ? { guestId: roomGuest.guestId } : {}),
+        });
 
         const handleProfile = (data: ProfileData) => {
             setProfile(data);
@@ -333,7 +343,13 @@ export default function ProfileCard({
     // Build display profile from fetched data or fallback
     const roomUser = roomModeration?.users.find(user => user.name === username);
     const displayProfile = profile
-        ? { ...profile, role: roomUser?.role || profile.role }
+        ? {
+            ...profile,
+            role: roomUser?.role || profile.role,
+            identityType: profile.identityType || (username.startsWith('Guest_') ? 'guest' : 'registered'),
+            guestId: profile.guestId || roomUser?.guestId,
+            currentRoom: profile.currentRoom || roomModeration?.roomName,
+        }
         : (fallbackData ? {
         username: username,
         displayName: fallbackData.displayName || username,
@@ -347,8 +363,12 @@ export default function ProfileCard({
         globalRole: fallbackData.globalRole || 'user',
         role: roomUser?.role || fallbackData.role,
         friendsCount: fallbackData.friendsCount,
+        identityType: fallbackData.identityType || roomUser?.identityType || (username.startsWith('Guest_') ? 'guest' : 'registered'),
+        guestId: fallbackData.guestId || roomUser?.guestId,
+        currentRoom: roomModeration?.roomName,
         createdAt: fallbackData.createdAt || new Date().toISOString()
     } as ProfileData : null);
+    const isGuestTarget = displayProfile?.identityType === 'guest' || displayProfile?.isGuest === true;
 
     // Initialize edit fields when displayProfile becomes available
     useEffect(() => {
@@ -754,7 +774,11 @@ export default function ProfileCard({
                     <span className="capitalize">{displayProfile.status}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
-                    {roleBadges.map(role => (
+                    {isGuestTarget ? (
+                        <span className="rounded-full px-2.5 py-1 text-xs font-semibold text-white" style={{ backgroundColor: '#64748b' }}>
+                            {t('Guest')}
+                        </span>
+                    ) : roleBadges.map(role => (
                         <span key={role.key} className="rounded-full px-2.5 py-1 text-xs font-semibold text-white" style={{ backgroundColor: roleBadgeColors[role.key] }}>
                             {t(role.label)}
                         </span>
@@ -774,6 +798,7 @@ export default function ProfileCard({
                         </button>
                         {showOptionsPopup && (
                             <div className="absolute right-0 mt-2 w-56 max-h-[70vh] overflow-y-auto rounded-lg shadow-xl z-20 animate-in fade-in slide-in-from-top-2" style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }}>
+                                {!isGuestTarget && (
                                 <button
                                     onClick={() => {
                                         setShowOptionsPopup(false);
@@ -793,7 +818,8 @@ export default function ProfileCard({
                                 >
                                     {profileBlocked ? `✓ ${t('Unblock User')}` : `⛔ ${t('Block User')}`}
                                 </button>
-                                {!isGuest && (
+                                )}
+                                {!isGuest && !isGuestTarget && (
                                 <button
                                     onClick={() => { setShowOptionsPopup(false); if (onInviteToRoom) onInviteToRoom(displayProfile.username); }}
                                     className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm transition-colors hover-bg-secondary"
@@ -809,7 +835,7 @@ export default function ProfileCard({
                                     {t('Invite to Room')}
                                 </button>
                                 )}
-                                {!isGuest && onReportProfile && (
+                                {!isGuest && !isGuestTarget && onReportProfile && (
                                     <button
                                         onClick={() => {
                                             setShowOptionsPopup(false);
@@ -857,7 +883,7 @@ export default function ProfileCard({
                                             <button
                                                 onClick={() => {
                                                     setShowOptionsPopup(false);
-                                                    roomModeration.onKickUser?.(displayProfile.username);
+                                                    roomModeration.onKickUser?.(displayProfile.username, displayProfile.guestId);
                                                 }}
                                                 className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-orange-600"
                                             >
@@ -870,7 +896,7 @@ export default function ProfileCard({
                                                 onClick={() => {
                                                     setShowOptionsPopup(false);
                                                     if (isRoomBanned) {
-                                                        roomModeration.onUnbanUser?.(displayProfile.username);
+                                                        roomModeration.onUnbanUser?.(displayProfile.username, displayProfile.guestId);
                                                     } else {
                                                         setSelectedBanRoom('');
                                                         setBanReason('');
@@ -890,7 +916,7 @@ export default function ProfileCard({
                                             <button
                                                 onClick={() => {
                                                     setShowOptionsPopup(false);
-                                                    roomModeration.onPlatformBanUser?.(displayProfile.username);
+                                                    roomModeration.onPlatformBanUser?.(displayProfile.username, displayProfile.guestId);
                                                 }}
                                                 className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-red-800"
                                             >
@@ -932,7 +958,7 @@ export default function ProfileCard({
                                                 <button
                                                     onClick={() => {
                                                         setShowOptionsPopup(false);
-                                                        roomModeration.onUnmuteUser?.(displayProfile.username);
+                                                        roomModeration.onUnmuteUser?.(displayProfile.username, displayProfile.guestId);
                                                     }}
                                                     className="w-full text-left px-4 py-2.5 text-sm font-medium transition-colors hover-bg-secondary flex items-center gap-2 text-green-600"
                                                 >
@@ -977,24 +1003,24 @@ export default function ProfileCard({
                     )
                 ) : (
                     <div className="flex gap-2">
-                        {onStartDM && (
-                            <button
-                                onClick={() => {
-                                    if (isGuest) {
-                                        setGuestActionError(t('Please log in or sign up to send messages.'));
-                                        return;
-                                    }
-                                    setGuestActionError('');
-                                    onStartDM(displayProfile.username);
-                                }}
+                                                                {onStartDM && !isGuestTarget && (
+                                            <button
+                                                onClick={() => {
+                                                    if (isGuest) {
+                                                        setGuestActionError(t('Please log in or sign up to send messages.'));
+                                                        return;
+                                                    }
+                                                    setGuestActionError('');
+                                                    onStartDM(displayProfile.username);
+                                                }}
                                 className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-semibold text-white transition-all hover:opacity-90"
                                 style={{ background: 'linear-gradient(135deg, #667eea, #764ba2)' }}
                             >
-                                <MessageCircle className="w-4 h-4" />
-                                {t('Message')}
-                            </button>
-                        )}
-                        {!displayProfile.isFriend && onSendFriendRequest && (
+                                                                                <MessageCircle className="w-4 h-4" />
+                                                {t('Message')}
+                                            </button>
+                                        )}
+                                        {!isGuestTarget && !displayProfile.isFriend && onSendFriendRequest && (
                             <button
                                 onClick={() => {
                                     if (isGuest) {
@@ -1011,7 +1037,7 @@ export default function ProfileCard({
                                 {t('Add Friend')}
                             </button>
                         )}
-                        {!isGuest && displayProfile.username !== roomModeration?.currentUser && (
+                        {!isGuest && !isGuestTarget && displayProfile.username !== roomModeration?.currentUser && (
                             <button
                                 type="button"
                                 disabled={followBusy}
@@ -1024,6 +1050,11 @@ export default function ProfileCard({
                             </button>
                         )}
                     </div>
+                )}
+                {isGuestTarget && !isOwnProfile && (
+                    <p className="mt-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                        {t('Guest accounts cannot receive messages or friend requests.')}
+                    </p>
                 )}
                 {followError && <p role="alert" className="mt-2 text-xs text-red-500">{followError}</p>}
                 {guestActionError && <p role="alert" className="mt-2 text-xs text-amber-500">{guestActionError}</p>}
@@ -1126,6 +1157,15 @@ export default function ProfileCard({
                     <div className="space-y-0.5">
                         <InfoRow icon={<User className="w-4 h-4" />} label={t('Username')} value={`@${displayProfile.username}`} />
                         <InfoRow icon={<UserCheck className="w-4 h-4" />} label={t('Display Name')} value={displayProfile.displayName} />
+                        {isGuestTarget && (
+                            <>
+                                <InfoRow icon={<Shield className="w-4 h-4" />} label={t('Account type')} value={t('Guest')} />
+                                {displayProfile.guestId && (
+                                    <InfoRow icon={<User className="w-4 h-4" />} label={t('Guest ID')} value={displayProfile.guestId} />
+                                )}
+                                <InfoRow icon={<Globe className="w-4 h-4" />} label={t('Current room')} value={displayProfile.currentRoom || t('None')} />
+                            </>
+                        )}
                         <InfoRow icon={<Shield className="w-4 h-4" />} label={t('Role')} value={roleBadges.map(role => t(role.label)).join(' • ')} />
                         <InfoRow icon={<Cake className="w-4 h-4" />} label={t('Age')} value={displayProfile.age ? `${displayProfile.age} ${t('years')}` : t('Not set')} />
                         <InfoRow icon={<Globe className="w-4 h-4" />} label={t('Gender')} value={gDisplay} />
@@ -1237,7 +1277,7 @@ export default function ProfileCard({
                             </label>
                             <div className="mt-4 flex gap-2">
                                 <button onClick={() => setSelectedBanRoom('')} className="flex-1 rounded-lg py-2 text-sm" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>{t('Choose another room')}</button>
-                                <button disabled={!banReason.trim()} onClick={() => { if (!banReason.trim()) return; roomModeration.onBanUser?.(displayProfile.username, selectedBanRoom, banReason.trim(), banDuration); setShowBanDialog(false); }} className="flex-1 rounded-lg bg-red-600 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50">{t('Ban user')}</button>
+                                <button disabled={!banReason.trim()} onClick={() => { if (!banReason.trim()) return; roomModeration.onBanUser?.(displayProfile.username, selectedBanRoom, banReason.trim(), banDuration, displayProfile.guestId); setShowBanDialog(false); }} className="flex-1 rounded-lg bg-red-600 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50">{t('Ban user')}</button>
                             </div>
                         </>}
                         {!selectedBanRoom && <button onClick={() => setShowBanDialog(false)} className="mt-3 w-full rounded-lg py-2 text-sm" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>{t('Cancel')}</button>}
@@ -1305,7 +1345,7 @@ export default function ProfileCard({
                             <button
                                 onClick={() => {
                                     if (!muteReason.trim()) return;
-                                    roomModeration.onMuteUser?.(displayProfile.username, muteDuration, muteReason.trim());
+                                    roomModeration.onMuteUser?.(displayProfile.username, muteDuration, muteReason.trim(), displayProfile.guestId);
                                     setShowMuteDialog(false);
                                 }}
                                 disabled={!muteReason.trim()}

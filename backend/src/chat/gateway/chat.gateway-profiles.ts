@@ -79,21 +79,47 @@ export abstract class ChatGatewayProfileHandlers extends ChatGatewayDirectMessag
   ) {
     try {
       const requester = client.data.user?.username;
-      const profile = await this.chatService.getUserFullProfile(data.username, requester);
-      if (!profile) {
+      const registeredProfile = await this.chatService.getUserFullProfile(data.username, requester);
+      if (registeredProfile) {
+        let isFriend = false;
+        let isBlocked = false;
+
+        if (requester && requester !== data.username) {
+          isFriend = await this.chatService.areFriends(requester, data.username);
+          isBlocked = await this.chatService.isUserBlocked(requester, data.username);
+        }
+
+        client.emit('userProfileData', {
+          ...registeredProfile,
+          identityType: 'registered',
+          isGuest: false,
+          isFriend,
+          isBlocked,
+        });
+        return;
+      }
+
+      // Guests have no database account. Resolve them from the trusted active
+      // guest session/presence registry instead of returning "User not found".
+      const guestProfile = typeof this.chatService.getGuestFullProfile === 'function'
+        ? await this.chatService.getGuestFullProfile({
+            username: data.username,
+            guestId: data.guestId,
+            viewerUsername: requester,
+          })
+        : null;
+      if (!guestProfile) {
         client.emit('userProfileError', { message: 'User not found.' });
         return;
       }
 
-      let isFriend = false;
-      let isBlocked = false;
-
-      if (requester && requester !== data.username) {
-        isFriend = await this.chatService.areFriends(requester, data.username);
-        isBlocked = await this.chatService.isUserBlocked(requester, data.username);
-      }
-
-      client.emit('userProfileData', { ...profile, isFriend, isBlocked });
+      client.emit('userProfileData', {
+        ...guestProfile,
+        identityType: 'guest',
+        isGuest: true,
+        isFriend: false,
+        isBlocked: false,
+      });
     } catch (error) {
       SecurityLogger.logError(error, { event: 'getUserProfile', user: client.data.user?.username });
       client.emit('userProfileError', { message: 'Failed to load profile.' });

@@ -33,7 +33,7 @@ export class LoadRoomMessagesDto extends RoomDto { @IsOptional() @IsInt() @Min(0
 export class UsernameDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) username: string; }
 export class ConversationDto { @IsString() @IsNotEmpty() @MaxLength(128) @Matches(ID) conversationId: string; }
 export class MessageRefDto { @IsString() @IsNotEmpty() @MaxLength(128) @Matches(ID) messageId: string; }
-export class JoinRoomDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(ROOM) room: string; @IsOptional() @IsString() @MaxLength(50) @Matches(USER) username?: string; @IsOptional() @IsString() @MaxLength(50) country?: string; @IsOptional() @IsEnum(['male','female','other']) gender?: 'male'|'female'|'other'; @IsOptional() @IsString() @MaxLength(100) displayName?: string; @IsOptional() @IsString() @MaxLength(2048) avatar?: string; }
+export class JoinRoomDto { @IsString() @IsNotEmpty() @MaxLength(50) @Matches(ROOM) room: string; @IsOptional() @IsString() @MaxLength(50) @Matches(USER) username?: string; @IsOptional() @IsString() @MaxLength(50) country?: string; @IsOptional() @IsEnum(['male','female','other']) gender?: 'male'|'female'|'other'; @IsOptional() @IsString() @MaxLength(100) displayName?: string; @IsOptional() @IsString() @MaxLength(2048) avatar?: string; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) guestId?: string; @IsOptional() @IsString() @MaxLength(256) guestToken?: string; }
 export class RoomInfoDto extends RoomDto {}
 export class RoomIdDto { @IsString() @IsNotEmpty() @MaxLength(128) @Matches(ID) roomId: string; }
 export class SendMessageDto extends RoomDto { @IsString() @IsNotEmpty() @MaxLength(10000) message: string; @IsOptional() @IsString() @MaxLength(30) messageType?: string; @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(50, { each: true }) mentions?: string[]; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) replyTo?: string; @IsOptional() @IsString() @Matches(CLIENT_MESSAGE_ID) messageId?: string; }
@@ -68,9 +68,10 @@ export class TargetUnblockUserDto { @IsString() @IsNotEmpty() @MaxLength(50) @Ma
 export class ReportUserDto { @IsString() @MaxLength(50) @Matches(USER) usernameToReport: string; @IsOptional() @IsString() @MaxLength(1000) reason?: string; }
 export class InviteUserDto { @IsString() @MaxLength(50) @Matches(USER) targetUsername: string; @IsString() @MaxLength(128) @Matches(ID) roomId: string; }
 export class DeleteRoomDto { @IsString() @MaxLength(128) @Matches(ID) roomId: string; }
-export class ModerationDto extends RoomDto { @IsString() @MaxLength(50) @Matches(USER) username: string; @IsOptional() @IsString() @MaxLength(1000) reason?: string; @IsOptional() @IsInt() @Min(0) @Max(31536000) duration?: number; }
+export class ModerationDto extends RoomDto { @IsString() @MaxLength(50) @Matches(USER) username: string; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) guestId?: string; @IsOptional() @IsString() @MaxLength(1000) reason?: string; @IsOptional() @IsInt() @Min(0) @Max(31536000) duration?: number; }
 export class MuteUserDto extends RoomDto {
   @IsString() @IsNotEmpty() @MaxLength(50) @Matches(USER) username: string;
+  @IsOptional() @IsString() @MaxLength(128) @Matches(ID) guestId?: string;
   @IsInt() @IsIn([0, 1, 5, 10, 60, 1440, 10080]) duration: number;
   @IsString() @IsNotEmpty() @MaxLength(1000) reason: string;
 }
@@ -103,10 +104,10 @@ export class ForwardMessageDto {
   @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => ForwardDestinationDto) destinations: ForwardDestinationDto[];
   @IsOptional() @IsString() @MaxLength(1000) caption?: string;
 }
-export class UserProfileDto { @IsString() @MaxLength(50) @Matches(USER) username: string; }
+export class UserProfileDto { @IsString() @MaxLength(50) @Matches(USER) username: string; @IsOptional() @IsString() @MaxLength(128) @Matches(ID) guestId?: string; }
 export class ImageUploadDto { @IsString() @IsNotEmpty() @MaxLength(14 * 1024 * 1024) imageData: string; @IsString() @MaxLength(255) filename: string; }
 export class FriendRequestDto { @IsString() @MaxLength(50) @Matches(USER) targetUsername: string; }
 export class RespondFriendRequestDto { @IsString() @MaxLength(128) @Matches(ID) requestId: string; @IsEnum(['accept','reject']) action: 'accept'|'reject'; }
 export class RemoveFriendDto { @IsString() @MaxLength(50) @Matches(USER) friendUsername: string; }
 
-export class PlatformBanDto extends UsernameDto { @IsOptional() @IsString() @MaxLength(1000) reason?: string; }
+export class PlatformBanDto extends UsernameDto { @IsOptional() @IsString() @MaxLength(128) @Matches(ID) guestId?: string; @IsOptional() @IsString() @MaxLength(1000) reason?: string; @IsOptional() @IsInt() @Min(0) @Max(31536000) duration?: number; }

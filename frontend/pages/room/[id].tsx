@@ -78,6 +78,45 @@ const writeSearchSession = (username: string, session: SavedSearchSession) => {
     }
 };
 
+const GUEST_SESSION_KEY = 'guestSession';
+
+const readGuestSession = (): { guestId: string; guestToken: string } | null => {
+    if (typeof window === 'undefined') return null;
+    if (localStorage.getItem('registeredSession') === 'true' || localStorage.getItem('username')) return null;
+    try {
+        const raw = window.sessionStorage.getItem(GUEST_SESSION_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed.guestId !== 'string' || typeof parsed.guestToken !== 'string') return null;
+        return { guestId: parsed.guestId, guestToken: parsed.guestToken };
+    } catch {
+        return null;
+    }
+};
+
+const saveGuestSession = (data: { guestId?: string; guestToken?: string }) => {
+    if (typeof window === 'undefined') return;
+    if (!data?.guestId || !data?.guestToken) return;
+    try {
+        window.sessionStorage.setItem(GUEST_SESSION_KEY, JSON.stringify({
+            guestId: data.guestId,
+            guestToken: data.guestToken,
+        }));
+    } catch {
+        // Session storage can be unavailable; the server still issues a fresh session.
+    }
+};
+
+const clearGuestSession = () => {
+    if (typeof window === 'undefined') return;
+    try { window.sessionStorage.removeItem(GUEST_SESSION_KEY); } catch { /* ignore */ }
+};
+
+const guestJoinAuth = () => {
+    const session = readGuestSession();
+    return session ? { guestId: session.guestId, guestToken: session.guestToken } : {};
+};
+
 const clearSearchSession = (username: string) => {
     if (typeof window === 'undefined') return;
     try {
@@ -509,7 +548,8 @@ export default function Room() {
                         username: localQuery.username,
                         gender: localQuery.gender,
                         country: localQuery.country,
-                        avatar: localQuery.avatar
+                        avatar: localQuery.avatar,
+                        ...guestJoinAuth()
                     });
                     hasJoinedRef.current = true;
                     socket.emit('getRooms');
@@ -533,7 +573,8 @@ export default function Room() {
                     username: activeUsernameRef.current,
                     gender: localQuery.gender,
                     country: localQuery.country,
-                    avatar: localQuery.avatar
+                    avatar: localQuery.avatar,
+                    ...guestJoinAuth()
                 });
                 if (localStorage.getItem('accessToken')) {
                     socket.emit('getDMConversations');
@@ -563,7 +604,10 @@ export default function Room() {
         if (!id) return;
 
         // ✅ NEW: Identity Synchronization
-        const onRoomJoined = (data: { room: string, username: string, isGuest?: boolean }) => {
+        const onGuestSession = (data: { guestId?: string; guestToken?: string; username?: string }) => {
+            saveGuestSession(data);
+        };
+        const onRoomJoined = (data: { room: string, username: string, isGuest?: boolean; guestId?: string }) => {
             if (typeof data.isGuest === 'boolean') {
                 setIsGuest(data.isGuest);
             }
@@ -640,6 +684,7 @@ export default function Room() {
             else if (type === 'leave') addToast(`${eventUsername} left`);
         };
 
+        socket.on('guestSession', onGuestSession);
         socket.on('roomJoined', onRoomJoined);
         socket.on('loadMessages', onLoadMessages);
         socket.on('receiveMessage', onReceiveMessage);
@@ -814,8 +859,38 @@ export default function Room() {
         };
         socket.on('userTyping', onUserTyping);
         socket.on('error', ({ message }) => {
+            if (message === 'Invalid guest session.') {
+                // Drop the expired or mismatched guest token and create a fresh server session.
+                clearGuestSession();
+                if (isGuest) {
+                    socket.emit('joinRoom', {
+                        room: id,
+                        username: activeUsernameRef.current || localQuery?.username || 'Guest',
+                        gender: localQuery?.gender,
+                        country: localQuery?.country,
+                        avatar: localQuery?.avatar,
+                    });
+                }
+                return;
+            }
             addToast(message);
             setIsSearching(false);
+        });
+        const onModerationSuccess = (data: { message?: string }) => {
+            if (data?.message) addToast(data.message);
+            socket.emit('getRoomModerationState', { room: id });
+            socket.emit('getRoomBans', { room: id });
+        };
+        socket.on('moderationSuccess', onModerationSuccess);
+        socket.on('platformBanSuccess', (data: { username?: string; targetType?: string }) => {
+            if (data?.targetType === 'guest' && data.username) addToast(`${data.username} was banned from the platform.`);
+            socket.emit('getSiteUsers');
+        });
+        socket.on('userKicked', ({ username: kickedUsername, by }: { username?: string; by?: string }) => {
+            if (kickedUsername && kickedUsername === activeUsernameRef.current) {
+                setJoinedRoom(null);
+                addToast(`You were removed from the room${by ? ` by ${by}` : ''}.`);
+            }
         });
 
         // Room system events
@@ -833,12 +908,14 @@ export default function Room() {
             setRoomBans(prev => prev.filter(ban => ban.username !== u));
             socket.emit('getRoomBans', { room: id });
         });
-        socket.on('userBanned', ({ username: u, by: b, reason, duration, expiresAt }) => {
+        socket.on('userBanned', ({ username: u, guestId, targetType, by: b, reason, duration, expiresAt }) => {
             setRoomBans(prev => [
-                ...prev.filter(ban => ban.username !== u),
+                ...prev.filter(ban => !(ban.username === u && (!guestId || ban.guestId === guestId))),
                 {
                     _id: `active:${u}`,
                     username: u,
+                    guestId,
+                    targetType,
                     bannedBy: b,
                     reason,
                     banType: duration ? 'temporary' : 'permanent',
@@ -846,6 +923,10 @@ export default function Room() {
                     expiresAt,
                 },
             ]);
+            if (u === activeUsernameRef.current) {
+                setJoinedRoom(null);
+                addToast(`You were banned from the room${b ? ` by ${b}` : ''}.`);
+            }
         });
 
         socket.on('userMuted', (data: any) => {
@@ -853,12 +934,16 @@ export default function Room() {
                 ...prev.filter(mute => mute.username !== data.username),
                 {
                     username: data.username,
+                    guestId: data.guestId,
                     mutedBy: data.by,
                     reason: data.reason,
                     durationMinutes: data.duration,
                     expiresAt: data.expiresAt,
                 },
             ]);
+            if (data.username === activeUsernameRef.current) {
+                addToast(`You were muted in this room${data.by ? ` by ${data.by}` : ''}.`);
+            }
             socket.emit('getRoomUsers', { room: id });
         });
 
@@ -1060,7 +1145,11 @@ export default function Room() {
         const initTimer = setTimeout(() => setIsInitializing(false), 3000);
 
         return () => {
+            socket.off('guestSession', onGuestSession);
             socket.off('roomJoined', onRoomJoined);
+            socket.off('moderationSuccess', onModerationSuccess);
+            socket.off('platformBanSuccess');
+            socket.off('userKicked');
             socket.off('loadMessages', onLoadMessages);
             socket.off('receiveMessage', onReceiveMessage);
 
@@ -1940,17 +2029,18 @@ export default function Room() {
                     users,
                     bans: roomBans,
                     mutes: roomMutes,
-                    onKickUser: (username) => socket.emit('kickUser', { room: id, username }),
-                    onBanUser: (username, room, reason, duration) => socket.emit('banUser', { room, username, reason, duration }),
-                    onUnbanUser: (username) => socket.emit('unbanUser', { room: id, username }),
-                    onPlatformBanUser: (username) => socket.emit('platformBan', { username }),
-                    onMuteUser: (username, duration, reason) => socket.emit('muteUser', {
+                    onKickUser: (username, guestId) => socket.emit('kickUser', { room: id, username, ...(guestId ? { guestId } : {}) }),
+                    onBanUser: (username, room, reason, duration, guestId) => socket.emit('banUser', { room, username, reason, duration, ...(guestId ? { guestId } : {}) }),
+                    onUnbanUser: (username, guestId) => socket.emit('unbanUser', { room: id, username, ...(guestId ? { guestId } : {}) }),
+                    onPlatformBanUser: (username, guestId) => socket.emit('platformBan', { username, ...(guestId ? { guestId } : {}) }),
+                    onMuteUser: (username, duration, reason, guestId) => socket.emit('muteUser', {
                         room: id,
                         username,
                         duration,
                         reason,
+                        ...(guestId ? { guestId } : {}),
                     }),
-                    onUnmuteUser: (username) => socket.emit('unmuteUser', { room: id, username }),
+                    onUnmuteUser: (username, guestId) => socket.emit('unmuteUser', { room: id, username, ...(guestId ? { guestId } : {}) }),
                     onPromoteUser: (username, role) => socket.emit('promoteUser', { room: id, username, role }),
                     onSetGlobalRole: (username, globalRole) => new Promise((resolve, reject) => {
                         socket.emit('setGlobalRole', { username, globalRole }, (response: { success: boolean; message?: string }) => {

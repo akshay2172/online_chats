@@ -9,16 +9,48 @@ export class ChatModerationController {
 
   @Get('targets/:username/rooms')
   async getTargetRooms(@Req() req: any, @Param('username') username: string) {
-    if (typeof username !== 'string' || !/^[a-zA-Z0-9_-]{3,30}$/.test(username)) {
+    if (typeof username !== 'string' || !/^[a-zA-Z0-9_-]{1,50}$/.test(username)) {
       throw new NotFoundException('User not found.');
     }
-    const [actor, target, rooms] = await Promise.all([
-      this.chatService.getUserByUsername(req.user.username),
-      this.chatService.getUserByUsername(username),
-      this.chatService.getRoomsByUser(username),
-    ]);
-    if (!actor || !target) throw new NotFoundException('User not found.');
+    const actor = await this.chatService.getUserByUsername(req.user.username);
+    if (!actor) throw new NotFoundException('User not found.');
+    const target = await this.chatService.getUserByUsername(username);
 
+    if (!target) {
+      // Guest targets have no user record. Resolve them from the trusted active
+      // guest session/presence registry and list rooms where they are present.
+      const guest = typeof this.chatService.resolveGuestTarget === 'function'
+        ? await this.chatService.resolveGuestTarget({ username })
+        : null;
+      if (!guest) throw new NotFoundException('User not found.');
+      const guestRooms = typeof this.chatService.getRoomsByGuest === 'function'
+        ? await this.chatService.getRoomsByGuest(guest.guestId, guest.username)
+        : [];
+      const availableRooms = [];
+      for (const roomName of new Set(guestRooms)) {
+        const room = await this.chatService.getRoomByName(roomName);
+        if (!room) continue;
+        const actorWeight = await this.chatService.getUserHierarchyWeight(req.user.username, room.name);
+        if (actorWeight <= 0) continue;
+        availableRooms.push({
+          name: room.name,
+          targetRole: 'member',
+          canPromote: false,
+        });
+      }
+      return {
+        username: guest.username,
+        guestId: guest.guestId,
+        identityType: 'guest',
+        globalRole: 'user',
+        isPlatformOwner: false,
+        verified: false,
+        canManageGlobalRoles: false,
+        rooms: availableRooms.sort((a, b) => a.name.localeCompare(b.name)),
+      };
+    }
+
+    const rooms = await this.chatService.getRoomsByUser(username);
     const availableRooms = [];
     for (const room of rooms) {
       const [actorWeight, targetWeight] = await Promise.all([
@@ -37,6 +69,7 @@ export class ChatModerationController {
 
     return {
       username,
+      identityType: 'registered',
       globalRole: this.chatService.getEffectiveGlobalRole(target.username, target.globalRole),
       isPlatformOwner: this.chatService.isOwner(target.username),
       verified: !!target.isVerified,

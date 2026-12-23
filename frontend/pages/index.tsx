@@ -423,6 +423,7 @@ export default function Home() {
     localStorage.removeItem('refreshToken');
     localStorage.removeItem('registeredSession');
     try { window.sessionStorage.removeItem('guestIdentity'); } catch { /* ignore */ }
+    try { window.sessionStorage.removeItem('guestSession'); } catch { /* ignore */ }
     localStorage.removeItem('username');
     localStorage.removeItem('gender');
     localStorage.removeItem('country');

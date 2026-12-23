@@ -193,10 +193,13 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     if (!client.rooms.has(name)) return null;
 
     const isGuest = client.data.user?.type === 'guest' || username.startsWith('Guest_');
+    const guestId = client.data.user?.type === 'guest' ? client.data.user.guestId : undefined;
     if (isGuest && room.type === 'private') return null;
+    if (isGuest && guestId && typeof this.chatService.isGuestPlatformBanned === 'function' &&
+      await this.chatService.isGuestPlatformBanned(guestId)) return null;
     if (!isGuest && await this.chatService.isPlatformBanned(username)) return null;
-    if (await this.chatService.isUserBanned(name, username)) return null;
-    if (options.requireWritable && await this.chatService.isUserMuted(name, username)) return null;
+    if (await this.chatService.isUserBanned(name, username, guestId)) return null;
+    if (options.requireWritable && await this.chatService.isUserMuted(name, username, guestId)) return null;
     if (room.type === 'private' && !room.members?.includes(username)) return null;
 
     // Require this exact socket to be present so a stale connection cannot
@@ -325,7 +328,13 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
   async handleDisconnect(client: AuthenticatedSocket) {
     // Unregister socket for DM delivery
     const username = client.data.user?.username;
-    if (username) {
+    const isGuest = client.data.user?.type === 'guest' || (username || '').startsWith('Guest_');
+    if (isGuest) {
+      const guestId = client.data.user?.guestId;
+      if (guestId && typeof this.chatService.unregisterGuestSocket === 'function') {
+        await this.chatService.unregisterGuestSocket(guestId, client.id);
+      }
+    } else if (username) {
       await this.chatService.unregisterUserSocket(username, client.id);
 
       // If no other tabs/devices are connected for this user, mark as offline

@@ -16,6 +16,7 @@ export interface AuthenticatedSocket extends Socket {
             userId: string;
             username: string | null;
             type: 'access' | 'guest';
+            guestId?: string;
         };
         authError?: string; // Optional: lets the gateway know auth failed
     };

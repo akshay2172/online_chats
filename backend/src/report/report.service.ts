@@ -594,6 +594,7 @@ export class ReportService {
       const expression = { $regex: escapedSearch, $options: 'i' };
       filters.$or = [
         { action: expression }, { moderator: expression }, { targetUser: expression },
+        { targetId: expression }, { targetUsername: expression },
         { roomName: expression }, { reason: expression },
       ];
     }

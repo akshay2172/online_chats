@@ -6,6 +6,7 @@ export type RoomDocument = Room & Document;
 
 export interface RoomMuteRecord {
   id?: string;
+  guestId?: string;
   mutedBy: string;
   reason: string;
   mutedAt: Date;

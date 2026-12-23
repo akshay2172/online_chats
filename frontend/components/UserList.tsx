@@ -16,6 +16,8 @@ interface User {
   role?: 'owner' | 'moderator' | 'member';
   globalRole?: string;
   bio?: string;
+  identityType?: 'registered' | 'guest';
+  guestId?: string;
 }
 
 interface Props {
@@ -149,7 +151,7 @@ const UserList: React.FC<Props> = ({
 
   const renderUserItem = (user: User) => (
     <div
-      key={user.name}
+      key={`${user.name}-${user.guestId || ''}`}
       className="p-3 rounded-lg border transition-all duration-200 hover:shadow-sm group cursor-pointer"
       style={{
         backgroundColor: user.name === currentUser ? 'var(--accent-color)' : 'var(--bg-primary)',
@@ -201,6 +203,14 @@ const UserList: React.FC<Props> = ({
                 {user.displayName || user.name || 'Unknown'}
               </span>
               <span className="flex flex-wrap items-center gap-1">{renderRoleBadges(user)}</span>
+              {(user.identityType === 'guest' || user.name.startsWith('Guest_')) && (
+                <span
+                  className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded-full"
+                  style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+                >
+                  {t('Guest')}
+                </span>
+              )}
               {user.name === currentUser && (
                 <span
                   className="text-xs px-2 py-0.5 rounded-full"
@@ -235,7 +245,7 @@ const UserList: React.FC<Props> = ({
         </div>
 
         {/* DM Button */}
-        {onStartDM && user.name !== currentUser && (
+        {onStartDM && user.name !== currentUser && user.identityType !== 'guest' && !user.name.startsWith('Guest_') && (
           <button
             onClick={(e) => {
               e.stopPropagation();
@@ -477,7 +487,7 @@ const UserList: React.FC<Props> = ({
                 </p>
               )}
 
-              {onStartDM && selectedUser.name !== currentUser && (
+              {onStartDM && selectedUser.name !== currentUser && selectedUser.identityType !== 'guest' && !selectedUser.name.startsWith('Guest_') && (
                 <button
                   onClick={() => {
                     onStartDM(selectedUser.name);

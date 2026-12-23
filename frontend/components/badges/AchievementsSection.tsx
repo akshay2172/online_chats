@@ -49,6 +49,10 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
   const badgeContainerRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
+    if (username.startsWith('Guest_')) {
+      setLoading(false);
+      return;
+    }
     try {
       setError('');
       const result = await fetchAchievements(username);
@@ -127,6 +131,11 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
       setChallengeBusy(false);
     }
   };
+
+  // Guest identities have no account stats. Show the profile content only.
+  if (username.startsWith('Guest_')) {
+    return <div>{children}</div>;
+  }
 
   if (loading && !data) {
     return <div className="py-4 text-sm" style={{ color: 'var(--text-muted)' }}>Loading achievements…</div>;
