@@ -43,6 +43,7 @@ interface DMMsg {
 
 interface Props {
   currentUser: string;
+  currentDisplayName?: string;
   conversations: DMConversation[];
   onStartDM: (username: string) => void;
   onSendDMMessage: (conversationId: string, message: string, receiver: string) => void;
@@ -64,13 +65,17 @@ const getStatusColor = (status?: string) => {
 };
 
 export default function DirectMessages({
-  currentUser, conversations, onStartDM, onSendDMMessage, onDeleteDM,
+  currentUser, currentDisplayName, conversations, onStartDM, onSendDMMessage, onDeleteDM,
   onMarkDMAsRead, onLoadDMMessages, activeDMConversation, dmMessages,
   onViewProfile,
 }: Props) {
   const [search, setSearch] = useState('');
   const [showMenu, setShowMenu] = useState<string | null>(null);
   const [activeChat, setActiveChat] = useState<DMConversation | null>(null);
+  const displayNameFor = (username: string): string =>
+    username === currentUser ? (currentDisplayName || username)
+      : username === activeChat?.otherUser.username ? (activeChat.otherUser.displayName || username)
+      : (conversations.find(conversation => conversation.otherUser?.username === username)?.otherUser?.displayName || username);
   const [messageText, setMessageText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const { darkMode } = useDarkMode();
@@ -212,7 +217,7 @@ export default function DirectMessages({
                           backgroundColor: isMine ? 'rgba(255,255,255,0.1)' : 'var(--bg-secondary)',
                         }}
                       >
-                        <span className="font-medium">{msg.replyToMessage.sender}</span>
+                        <span className="font-medium">{displayNameFor(msg.replyToMessage.sender)}</span>
                         <p className="truncate">{msg.replyToMessage.message}</p>
                       </div>
                     )}
@@ -221,7 +226,7 @@ export default function DirectMessages({
                     ) : null}
                     {!isMine && (
                       <div className="mb-0.5 flex flex-wrap items-center gap-1 text-[11px] font-medium opacity-80">
-                        <span>{msg.sender}</span>
+                        <span>{displayNameFor(msg.sender)}</span>
                       </div>
                     )}
                     <p className="text-sm whitespace-pre-wrap break-words">{msg.message}</p>
