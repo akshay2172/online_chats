@@ -24,6 +24,40 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       conversation.participants.includes(username);
   }
 
+  // Use the stored participants and current blocking/privacy policy for all
+  // outbound DM actions, including media and updates to existing messages.
+  private async authorizeDMContact(
+    client: AuthenticatedSocket,
+    conversationId: string,
+    requestedReceiver?: string,
+    notifyBlocked = true,
+  ): Promise<boolean> {
+    const identity = client.data.user;
+    const username = identity?.username;
+    if (!username || identity?.type === 'guest') {
+      this.denyDMAccess(client);
+      return false;
+    }
+    const conversation = await this.chatService.getDMConversationById(conversationId);
+    const participants = conversation?.participants;
+    const receiver = participants?.find((name: string) => name !== username);
+    if (!Array.isArray(participants) || participants.length !== 2 ||
+        !participants.includes(username) || !receiver ||
+        (requestedReceiver !== undefined && requestedReceiver !== receiver)) {
+      this.denyDMAccess(client);
+      return false;
+    }
+    if (!await this.chatService.canReceiveDirectMessage(username, receiver)) {
+      if (notifyBlocked) client.emit('dmBlocked', {
+        targetUsername: receiver,
+        direction: 'privacy',
+        message: "You can't contact this user because of their privacy settings.",
+      });
+      return false;
+    }
+    return true;
+  }
+
   private denyDMAccess(client: AuthenticatedSocket): void {
     client.emit('error', {
       status: 403,
@@ -38,11 +72,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
   ) {
     const username = client.data.user?.username;
     if (!username) return;
-    if (!(await this.canAccessDM(username, data.conversationId))) {
-      this.denyDMAccess(client);
-      return;
-    }
-    if (!(await this.chatService.canReceiveDirectMessage(username, data.receiverUsername))) return;
+    if (!(await this.authorizeDMContact(client, data.conversationId, data.receiverUsername, false))) return;
 
     const receiverSockets = await this.chatService.getUserSocketIds(data.receiverUsername);
     for (const socketId of receiverSockets) {
@@ -186,7 +216,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       }
 
       // Rate limit check
-      if (!(await this.checkRateLimit(username, ip))) {
+      if (!(await this.checkRateLimit(username, ip, client))) {
         client.emit('error', { message: 'Rate limit exceeded. Please slow down.' });
         return;
       }
@@ -621,13 +651,15 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
     try {
       const username = client.data.user?.username;
       if (!username) return;
-      if (!(await this.canAccessDM(username, data.conversationId))) {
-        this.denyDMAccess(client);
-        return;
-      }
+      if (!(await this.authorizeDMContact(client, data.conversationId))) return;
       const targetMessage = await this.chatService.getDMMessageById(data.messageId);
       if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
         this.denyDMAccess(client);
+        return;
+      }
+
+      if (!(await this.checkRateLimit(username, client.handshake.address, client))) {
+        client.emit('error', { status: 429, message: 'Rate limit exceeded. Please slow down.' });
         return;
       }
 
@@ -705,8 +737,9 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       const username = client.data.user?.username;
       if (!username) return;
 
-      if (!(await this.canAccessDM(username, data.conversationId))) {
-        this.denyDMAccess(client);
+      if (!(await this.authorizeDMContact(client, data.conversationId))) return;
+      if (!(await this.checkRateLimit(username, client.handshake.address, client))) {
+        client.emit('error', { status: 429, message: 'Rate limit exceeded. Please slow down.' });
         return;
       }
       const targetMessage = await this.chatService.getDMMessageById(data.messageId);
@@ -747,18 +780,12 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         client.emit('error', { message: 'Authentication required.' });
         return;
       }
-      if (!(await this.canAccessDM(username, data.conversationId))) {
-        this.denyDMAccess(client);
+      if (!(await this.authorizeDMContact(client, data.conversationId, data.receiver))) return;
+      if (!(await this.checkRateLimit(username, client.handshake.address, client))) {
+        client.emit('error', { status: 429, message: 'Rate limit exceeded. Please slow down.' });
         return;
       }
-      if (!(await this.chatService.canReceiveDirectMessage(username, data.receiver))) {
-        client.emit('dmBlocked', {
-          targetUsername: data.receiver,
-          direction: 'privacy',
-          message: "You can't message this user because of their privacy settings.",
-        });
-        return;
-      }
+
 
       let dmGifUrl: string;
       try {
@@ -815,8 +842,9 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         client.emit('error', { message: 'Authentication required.' });
         return;
       }
-      if (!(await this.canAccessDM(username, data.conversationId))) {
-        this.denyDMAccess(client);
+      if (!(await this.authorizeDMContact(client, data.conversationId, data.receiver))) return;
+      if (!(await this.checkRateLimit(username, client.handshake.address, client))) {
+        client.emit('error', { status: 429, message: 'Rate limit exceeded. Please slow down.' });
         return;
       }
       let dmStickerUrl: string;
@@ -889,8 +917,8 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         client.emit('error', { message: 'Select at least one destination.' });
         return;
       }
-      if (!(await this.checkRateLimit(username, client.handshake.address))) {
-        client.emit('error', { message: 'Rate limit exceeded. Please slow down.' });
+      if (data.destinations.length > 10) {
+        client.emit('error', { message: 'Select no more than 10 destinations.' });
         return;
       }
 
@@ -943,6 +971,10 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       const failures: string[] = [];
 
       for (const destination of data.destinations) {
+        if (!(await this.checkRateLimit(username, client.handshake.address, client))) {
+          failures.push('Rate limit exceeded. Please slow down.');
+          break;
+        }
         if (destination.type === 'room') {
           if (!destination.room) {
             failures.push('Invalid room destination');
@@ -964,9 +996,11 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
               const room = await this.chatService.getRoomByName(destinationName);
               const isGuest = client.data.user?.type === 'guest' || username.startsWith('Guest_');
               const platformBanned = !isGuest && await this.chatService.isPlatformBanned(username);
-              const roomBanned = await this.chatService.isUserBanned(destinationName, username);
-              const roomMuted = await this.chatService.isUserMuted(destinationName, username);
-              if (room?.isActive && room.type === 'public' && !platformBanned && !roomBanned && !roomMuted) {
+              const guestId = isGuest ? client.data.user?.guestId : undefined;
+              const guestBanned = !!guestId && await this.chatService.isGuestPlatformBanned(guestId);
+              const roomBanned = await this.chatService.isUserBanned(destinationName, username, guestId);
+              const roomMuted = await this.chatService.isUserMuted(destinationName, username, guestId);
+              if (room?.isActive && room.type === 'public' && !platformBanned && !guestBanned && !roomBanned && !roomMuted) {
                 destAccess = { room, name: room.name, username };
               }
             }
@@ -1055,18 +1089,12 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         client.emit('error', { message: 'Authentication required.' });
         return;
       }
-      if (!(await this.canAccessDM(username, data.conversationId))) {
-        this.denyDMAccess(client);
+      if (!(await this.authorizeDMContact(client, data.conversationId, data.receiver))) return;
+      if (!(await this.checkRateLimit(username, client.handshake.address, client))) {
+        client.emit('error', { status: 429, message: 'Rate limit exceeded. Please slow down.' });
         return;
       }
-      if (!(await this.chatService.canReceiveDirectMessage(username, data.receiver))) {
-        client.emit('dmBlocked', {
-          targetUsername: data.receiver,
-          direction: 'privacy',
-          message: "You can't message this user because of their privacy settings.",
-        });
-        return;
-      }
+
 
       let msgType = 'file';
       if (data.fileData.mimetype?.startsWith('image/')) msgType = 'image';
