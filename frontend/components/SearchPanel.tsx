@@ -37,6 +37,7 @@ interface SearchPanelProps {
     onJumpToMessage: (message: SearchMessage) => void;
     users: Array<{ name: string; displayName?: string; avatar?: string }>;
     currentUsername: string;
+    restrictUserFilters?: boolean;
     isLoading: boolean;
     hasMore: boolean;
     allowAllScope?: boolean;
@@ -83,6 +84,7 @@ export default function SearchPanel({
     onJumpToMessage,
     users,
     currentUsername,
+    restrictUserFilters = false,
     isLoading,
     hasMore,
     allowAllScope = false,
@@ -146,19 +148,18 @@ export default function SearchPanel({
         } else {
             // Opening a filter only opens the card. It must not add a value by itself.
             setActiveFilterType(type);
-            setFilterInput(filters[type] || '');
+            setFilterInput(restrictUserFilters && (type === 'from' || type === 'mentions') ? '' : filters[type] || '');
         }
     };
 
     const applyFilter = (type: keyof SearchFilters, value: string) => {
+        if (restrictUserFilters && (type === 'from' || type === 'mentions') && value && !users.some(user => user.name === value)) return;
         const newFilters = { ...filters, [type]: value };
         if (!value) delete newFilters[type];
         setFilters(newFilters);
         setActiveFilterType(null);
         setFilterInput('');
-        if (query.trim() || Object.values(newFilters).some(filter => Boolean(filter?.trim()))) {
-            onSearch(query, newFilters, 0, scope);
-        }
+        onSearch(query, newFilters, 0, scope);
     };
 
     const removeFilter = (type: keyof SearchFilters) => {
@@ -166,9 +167,7 @@ export default function SearchPanel({
         delete newFilters[type];
         setFilters(newFilters);
         // Keep the result list in step with the chips.
-        if (query.trim() || Object.values(newFilters).some(filter => Boolean(filter?.trim()))) {
-            onSearch(query, newFilters, 0, scope);
-        }
+        onSearch(query, newFilters, 0, scope);
     };
 
     const changeScope = (nextScope: SearchScope) => {
@@ -248,7 +247,8 @@ export default function SearchPanel({
                             onChange={(e) => setFilterInput(e.target.value)}
                             onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
-                                    applyFilter(activeFilterType, suggestions[0]?.name || filterInput);
+                                    const value = suggestions[0]?.name || (restrictUserFilters ? '' : filterInput);
+                                    if (value) applyFilter(activeFilterType, value);
                                 } else if (e.key === 'Escape') {
                                     setActiveFilterType(null);
                                 }
