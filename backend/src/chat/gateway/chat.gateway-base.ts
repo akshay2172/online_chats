@@ -18,6 +18,8 @@ import { createClient } from 'redis';
 import { RedisService } from '../../redis/redis.service';
 import { WsException } from '@nestjs/websockets';
 import * as Dto from '../dto/chat.dto';
+import { checkChatPacketPolicy, consumeChatQuota } from '../../utils/chat-policy';
+import { checkSessionRevocation } from '../../auth/session-check';
 
 export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconnect, OnGatewayConnection {
 
@@ -47,14 +49,48 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     await Promise.all([pubClient.connect(), subClient.connect()]);
     server.adapter(createAdapter(pubClient, subClient));
 
-    // Apply authentication middleware
+    // Apply shared connection restrictions before authenticating the socket.
+    server.use(socketRateLimitMiddleware);
+    server.use((socket: Socket, next) => void IPBanList.middleware(socket, next));
     server.use(socketAuthMiddleware);
 
-    // Apply Rate Limiting middleware
-    server.use(socketRateLimitMiddleware);
-
-    // Apply IP ban middleware
-    server.use((socket: Socket, next) => IPBanList.middleware(socket, next));
+    // Apply platform/session policy to every incoming packet, not only at login.
+    server.use((socket, next) => {
+      const client = socket as AuthenticatedSocket;
+      let lastLimitNotice = 0;
+      client.use((_packet, nextPacket) => {
+        void checkChatPacketPolicy(client.data.user, client.handshake.address || 'unknown', {
+          consume: (key, window, max) => consumeChatQuota(this.redisService.getClient(), key, window, max),
+          ipBanned: ip => IPBanList.isBanned(ip),
+          sessionValid: async identity => {
+            const result = await checkSessionRevocation(this.redisService.getClient(), identity);
+            if (result.reason === 'unavailable') throw new Error('Session policy unavailable');
+            return result.ok;
+          },
+          userBanned: username => this.chatService.isPlatformBanned(username),
+          guestBanned: guestId => this.chatService.isGuestPlatformBanned(guestId),
+        }).then(decision => {
+          if (decision === 'allow') return nextPacket();
+          if (decision === 'limited') {
+            if (Date.now() - lastLimitNotice >= 10_000) {
+              lastLimitNotice = Date.now();
+              client.emit('error', { status: 429, message: 'Too many chat actions. Please slow down.' });
+            }
+          } else {
+            client.emit('error', {
+              status: decision === 'restricted' ? 403 : 503,
+              message: decision === 'restricted' ? 'Your chat access is restricted.' : 'Chat temporarily unavailable.',
+            });
+            client.disconnect(true);
+          }
+          nextPacket(new Error('Chat request rejected'));
+        }).catch(() => {
+          client.disconnect(true);
+          nextPacket(new Error('Chat policy unavailable'));
+        });
+      });
+      next();
+    });
 
     SecurityLogger.logServerStart();
     console.log('✅ Secure WebSocket Gateway initialized with Redis adapter');
@@ -89,7 +125,7 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
       }
       SecurityLogger.logAuthSuccess(username, ip, client.id);
       // Register socket for DM delivery
-      this.chatService.registerUserSocket(username, client.id);
+      await this.chatService.registerUserSocket(username, client.id);
       console.log(`✅ User connected: ${username} (${client.id}) from ${ip} - chat.gateway.ts:54`);
 
       // Auto-send friends data
@@ -131,26 +167,21 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
     }
   }
 
-  // Rate limiting check
-  protected async checkRateLimit(username: string, ip: string): Promise<boolean> {
-    const key = `ratelimit:${username}`;
-    const now = Date.now();
-    const redis = this.redisService.getClient();
-
-    // Add current timestamp to sorted set
-    await redis.zAdd(key, { score: now, value: now.toString() });
-    // Remove entries outside the window
-    await redis.zRemRangeByScore(key, 0, now - this.RATE_LIMIT_WINDOW);
-    // Count entries in window
-    const count = await redis.zCard(key);
-    // Auto-expire the key after the window
-    await redis.expire(key, Math.ceil(this.RATE_LIMIT_WINDOW / 1000) + 1);
-
-    if (count > this.RATE_LIMIT_MAX) {
-      SecurityLogger.logRateLimitExceeded(username, ip);
-      return false; // Rate limit exceeded
+  // Shared message quota across all room and DM send/edit actions.
+  protected async checkRateLimit(username: string, ip: string, client?: AuthenticatedSocket): Promise<boolean> {
+    const identity = client?.data.user;
+    const actor = identity?.type === 'access' && identity.userId
+      ? `user:${identity.userId}`
+      : identity?.guestId ? `guest:${identity.guestId}` : `name:${username}`;
+    try {
+      const allowed = await consumeChatQuota(
+        this.redisService.getClient(), `chat:messages:${actor}`, this.RATE_LIMIT_WINDOW, this.RATE_LIMIT_MAX,
+      );
+      if (!allowed) SecurityLogger.logRateLimitExceeded(username, ip);
+      return allowed;
+    } catch {
+      return false;
     }
-    return true;
   }
 
   // Idempotency deduplication check
