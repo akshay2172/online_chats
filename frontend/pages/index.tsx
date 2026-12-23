@@ -1,8 +1,16 @@
 // frontend/pages/index.tsx - WITH AUTHENTICATION
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { LogIn, UserPlus, Users } from 'lucide-react';
 import { disconnectSocket, restoreAuthenticatedSession } from '../utils/socket';
+
+type ToastTone = 'success' | 'error';
+
+function authError(status: number, fallback: string) {
+  if (status === 429) return 'Too many requests. Please wait before trying again.';
+  if (status >= 500) return 'Service temporarily unavailable. Please try again later.';
+  return fallback;
+}
 
 const countries = [
   { name: 'United States', code: 'US', flag: '🇺🇸' },
@@ -39,7 +47,7 @@ export default function Home() {
   const [displayName, setDisplayName] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [toasts, setToasts] = useState<{ id: number; text: string }[]>([]);
+  const [toasts, setToasts] = useState<{ id: number; text: string; tone: ToastTone }[]>([]);
 
   // OTP State
   const [otpCode, setOtpCode] = useState('');
@@ -58,9 +66,10 @@ export default function Home() {
     && (isLoggedIn || trimmedUsername.length <= 20);
   const canJoinRoom = isUsernameValid && Boolean(gender) && Boolean(country);
 
-  const addToast = (text: string) => {
-    const id = Date.now();
-    setToasts(prev => [...prev, { id, text }]);
+  const toastId = useRef(0);
+  const addToast = (text: string, tone: ToastTone = 'error') => {
+    const id = ++toastId.current;
+    setToasts(prev => [...prev.filter(t => t.text !== text), { id, text, tone }]);
     setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 4000);
   };
 
@@ -154,13 +163,11 @@ export default function Home() {
         body: JSON.stringify({ email, password }),
       });
 
-      const data = await response.json();
-
       if (response.ok) {
+        const data = await response.json();
         applyLoginData(data);
       } else {
-        const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;
-        addToast('Login failed: ' + (errorMessage || 'Please try again'));
+        addToast(authError(response.status, 'Login failed. Check your email and password.'));
       }
     } catch (error) {
       addToast('Login error. Please check your connection.');
@@ -205,16 +212,14 @@ export default function Home() {
         }),
       });
 
-      const data = await response.json();
-
       if (response.ok) {
-        addToast('Account created! You can now login. Verify your email anytime for full access.');
+        const data = await response.json();
+        addToast('Account created! You can now login. Verify your email anytime for full access.', 'success');
         setOtpUserId(data.userId); 
         setView('login');
         setPassword(''); // Clear password
       } else {
-        const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;
-        addToast('Signup failed: ' + (errorMessage || 'Please try again'));
+        addToast(authError(response.status, 'Could not create your account. Check your details and try again.'));
       }
     } catch (error) {
       addToast('Signup error. Please check your connection.');
@@ -237,14 +242,11 @@ export default function Home() {
         body: JSON.stringify({ userId: otpUserId, otp: otpCode }),
       });
 
-      const data = await response.json();
-
       if (response.ok) {
-        addToast('Email verified successfully! Please login.');
+        addToast('Email verified successfully! Please login.', 'success');
         setView('login');
       } else {
-        const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;
-        addToast('Verification failed: ' + (errorMessage || 'Invalid code'));
+        addToast(authError(response.status, 'Could not verify the code. Check it and try again.'));
       }
     } catch (error) {
       addToast('Error verifying code. Please check your connection.');
@@ -265,13 +267,14 @@ export default function Home() {
         headers: { 'Content-Type': 'application/json' },  
         body: JSON.stringify({ userId: otpUserId }),  
       });  
-      const data = await response.json();  
+
       if (response.ok) {  
-        addToast('Verification code sent to your email.');  
-        setView('otp');  
+        addToast('Verification code sent to your email.', 'success');
+        setOtpCooldown(60);
+        setView('otp');
       } else {  
-        const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;  
-        addToast(errorMessage || 'Failed to send verification code.');  
+
+        addToast(authError(response.status, 'Failed to send verification code.'));
       }  
     } catch (error) {  
       addToast('Error sending verification code.');  
@@ -291,15 +294,12 @@ export default function Home() {
         body: JSON.stringify({ userId: otpUserId }),
       });
 
-      const data = await response.json();
-
       if (response.ok) {
-        addToast('A new code has been sent to your email.');
+        addToast('A new code has been sent to your email.', 'success');
         setOtpCooldown(60);
       } else {
-        const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;
-        addToast('Failed to resend: ' + (errorMessage || 'Please try again later.'));
-        if (errorMessage && errorMessage.includes('wait')) {
+        addToast(authError(response.status, 'Could not resend the code. Please try again later.'));
+        if (response.status === 429 || /wait/i.test(String((await response.json().catch(() => null))?.message ?? ''))) {
           setOtpCooldown(60);
         }
       }
@@ -323,17 +323,16 @@ export default function Home() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: resetEmail }),
       });
-      const data = await response.json();
+
       if (!response.ok) {
-        const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;
-        addToast(errorMessage || 'Could not request a reset code. Please try again.');
+        addToast(authError(response.status, 'Could not request a reset code. Please try again.'));
         return;
       }
       setEmail(resetEmail);
       setResetOtp('');
       setOtpCooldown(60);
       setView('reset-password');
-      addToast(data.message || 'If an account exists for that email, a reset code has been sent.');
+      addToast('If an account exists for that email, a reset code has been sent.', 'success');
     } catch {
       addToast('Could not request a reset code. Please check your connection.');
     } finally {
@@ -362,10 +361,9 @@ export default function Home() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, otp: resetOtp, newPassword }),
       });
-      const data = await response.json();
+
       if (!response.ok) {
-        const errorMessage = Array.isArray(data.message) ? data.message.join(', ') : data.message;
-        addToast(errorMessage || 'Could not reset your password. Please try again.');
+        addToast(authError(response.status, 'Could not reset your password. Check the code and try again.'));
         return;
       }
       setPassword('');
@@ -373,7 +371,7 @@ export default function Home() {
       setConfirmNewPassword('');
       setResetOtp('');
       setView('login');
-      addToast(data.message || 'Password reset. Log in with your new password.');
+      addToast('Password reset. Log in with your new password.', 'success');
     } catch {
       addToast('Could not reset your password. Please check your connection.');
     } finally {
@@ -443,7 +441,7 @@ export default function Home() {
   const toastStack = (
     <div className="fixed inset-x-4 top-4 z-50 flex flex-col items-center gap-3 sm:inset-x-auto sm:right-5 sm:items-end" aria-live="polite" aria-atomic="false">
       {toasts.map(toast => (
-        <div key={toast.id} role="status" className="w-full max-w-sm rounded-lg border border-red-400/30 bg-red-600 px-4 py-3 text-sm text-white shadow-lg animate-slide-in-right">
+        <div key={toast.id} role="status" className={`w-full max-w-sm rounded-lg border px-4 py-3 text-sm text-white shadow-lg animate-slide-in-right ${toast.tone === 'success' ? 'border-green-400/30 bg-green-700' : 'border-red-400/30 bg-red-600'}`}>
           {toast.text}
         </div>
       ))}
