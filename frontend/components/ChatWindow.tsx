@@ -77,6 +77,7 @@ export interface Message {
 }
 
 interface Props {
+  background?: React.CSSProperties;
   messages: Message[];
   onUpdateMessage?: (idx: number, updatedMsg: Message) => void;
   onDeleteMessage?: (messageId: string) => void;
@@ -145,6 +146,7 @@ const ChatWindow: React.FC<Props> = ({
   forwardRooms = [],
   forwardConversations = [],
   onForwardMessage,
+  background,
   reportConversation,
   onReportSubmitted,
   roomId,
@@ -662,7 +664,7 @@ const ChatWindow: React.FC<Props> = ({
         ref={chatRef}
         onScroll={onScroll}
         className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-4 space-y-6"
-        style={{ backgroundColor: 'var(--bg-secondary)' }}
+        style={{ backgroundColor: 'var(--bg-secondary)', ...background }}
       >
         {messages.length === 0 ? (
           <div

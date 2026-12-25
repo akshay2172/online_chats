@@ -24,6 +24,7 @@ import {
   UserX,
   Clock,
   AlertTriangle,
+  Palette,
   Pencil,
   Upload,
 } from 'lucide-react';
@@ -60,6 +61,7 @@ interface RoomBan {
 interface Props {
   rooms: Room[];
   currentRoom?: string;
+  onRoomAppearance?: () => void;
   currentUser?: string;
   userRole?: 'owner' | 'admin' | 'global_mod' | 'moderator' | 'member';
   onCreateRoom: (roomData: { name: string; description: string; type: 'public' | 'private' }) => Promise<void>;
@@ -82,6 +84,7 @@ interface Props {
 export default function RoomManager({
   rooms,
   currentRoom,
+  onRoomAppearance,
   currentUser,
   userRole = 'member',
   onCreateRoom,
@@ -530,6 +533,14 @@ export default function RoomManager({
         </div>
       </div>
 
+      {onRoomAppearance && (
+        <button type="button" onClick={onRoomAppearance}
+          className="mx-4 mb-3 flex items-center gap-3 rounded-xl p-3 text-sm font-medium"
+          style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)' }}>
+          <Palette size={18} /> Chat Appearance
+          <span className="ml-auto truncate text-xs opacity-75">{currentRoom}</span>
+        </button>
+      )}
       {/* Room List */}
       <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-4">
         {renderRoomSection('Default Rooms', defaultRooms)}

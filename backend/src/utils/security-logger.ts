@@ -52,6 +52,11 @@ export class SecurityLogger {
     });
   }
 
+  static logAppearanceChange(change: { kind: string; id: string; userId: string; previous: string; next: string; updatedAt: Date; revision: number }) {
+    this.ensureInitialized();
+    this.logger.info('Chat appearance updated', { type: 'chat_appearance', ...change });
+  }
+
   // Authentication events
   static logAuthSuccess(username: string, ip: string, socketId: string): void {
     this.ensureInitialized();

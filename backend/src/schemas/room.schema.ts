@@ -1,4 +1,5 @@
 // backend/schemas/room.schema.ts
+import { appearanceFields, ChatAppearance } from './chat-appearance';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document } from 'mongoose';
 
@@ -16,6 +17,9 @@ export interface RoomMuteRecord {
 
 @Schema({ timestamps: true })
 export class Room {
+  @Prop({ type: appearanceFields, _id: false, default: undefined })
+  appearance?: ChatAppearance;
+
   @Prop({ required: true, unique: true })
   name: string;
 

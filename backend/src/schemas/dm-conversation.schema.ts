@@ -1,4 +1,5 @@
 // backend/schemas/dm-conversation.schema.ts
+import { appearanceFields, ChatAppearance } from './chat-appearance';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document } from 'mongoose';
 
@@ -6,6 +7,9 @@ export type DMConversationDocument = DMConversation & Document;
 
 @Schema({ timestamps: true })
 export class DMConversation {
+    @Prop({ type: appearanceFields, _id: false, default: undefined })
+    appearance?: ChatAppearance;
+
     @Prop({ type: [String], required: true })
     participants: string[]; // exactly 2 usernames
 

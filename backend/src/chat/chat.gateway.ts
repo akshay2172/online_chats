@@ -12,7 +12,7 @@ import { OnModuleDestroy, UsePipes, UseFilters, ValidationPipe } from '@nestjs/c
 import { WsExceptionFilter } from './filters/ws-exception.filter';
 import { NotificationDocument } from '../schemas/notification.schema';
 
-import { ChatGatewaySocialHandlers } from './gateway/chat.gateway-social';
+import { ChatGatewayAppearanceHandlers } from './gateway/chat.gateway-appearance';
 
 const configuredOrigins = process.env.ALLOWED_ORIGINS?.split(',').map(origin => origin.trim()).filter(Boolean);
 const allowedOrigins = configuredOrigins?.length ? configuredOrigins : ['http://localhost:3000'];
@@ -26,7 +26,7 @@ const allowedOrigins = configuredOrigins?.length ? configuredOrigins : ['http://
 })
 @UsePipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true, exceptionFactory: (errors) => new WsException(errors) }))
 @UseFilters(WsExceptionFilter)
-export class ChatGateway extends ChatGatewaySocialHandlers implements OnModuleDestroy, ChatNotificationGateway {
+export class ChatGateway extends ChatGatewayAppearanceHandlers implements OnModuleDestroy, ChatNotificationGateway {
   private readonly muteExpiryInterval: NodeJS.Timeout;
 
   constructor(

@@ -8,6 +8,7 @@
     "start": "nest start",
     "start:dev": "nest start --watch",
     "test:live": "node --test --test-force-exit test/live/e2e.test.js",
+    "test:appearance": "node --test --test-force-exit test/live/appearance.test.js",
     "test:phase2": "node --test --test-force-exit test/live/phase2.test.js",
     "test:perf": "node --test --test-force-exit test/live/perf.test.js",
     "backfill:user-stats": "node scripts/backfill-user-stats.js",

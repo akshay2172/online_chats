@@ -47,6 +47,8 @@ export interface RoomModerationContext {
 }
 
 interface ProfileCardProps {
+    reportOnOpen?: boolean;
+    onReportOpened?: () => void;
     username: string;
     isOwnProfile?: boolean;
     isGuest?: boolean;
@@ -95,7 +97,7 @@ interface ProfileData {
 
 
 export default function ProfileCard({
-    username, isOwnProfile, isGuest, onStartDM, onSendFriendRequest, onUpdateProfile, onAvatarUpload, onCoverUpload, onClose, onBlockUser, onUnblockUser, onInviteToRoom, onReportProfile, roomModeration, fallbackData
+    username, reportOnOpen, onReportOpened, isOwnProfile, isGuest, onStartDM, onSendFriendRequest, onUpdateProfile, onAvatarUpload, onCoverUpload, onClose, onBlockUser, onUnblockUser, onInviteToRoom, onReportProfile, roomModeration, fallbackData
 }: ProfileCardProps) {
     const { formatDate: formatLocalizedDate, t } = useLanguageRegion();
     const canEditProfile = !!isOwnProfile && !isGuest && !!onUpdateProfile;
@@ -127,6 +129,12 @@ export default function ProfileCard({
     const [followError, setFollowError] = useState('');
     const [guestActionError, setGuestActionError] = useState('');
     const [showReportModal, setShowReportModal] = useState(false);
+    useEffect(() => {
+        if (reportOnOpen && !isGuest && !isOwnProfile && onReportProfile) {
+            setShowReportModal(true);
+            onReportOpened?.();
+        }
+    }, [reportOnOpen, onReportOpened, isGuest, isOwnProfile, onReportProfile]);
     const [reportReason, setReportReason] = useState<ProfileReportReason>('impersonation');
     const [reportDetails, setReportDetails] = useState('');
     const [reportBusy, setReportBusy] = useState(false);

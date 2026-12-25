@@ -2,6 +2,8 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/router';
 import socket, { connectSocket, handleAuthExpiry, restoreAuthenticatedSession } from '../../utils/socket';
+import { useChatAppearance } from '../../utils/useChatAppearance';
+import AppearancePicker from '../../components/AppearancePicker';
 import ChatWindow from '../../components/ChatWindow';
 import MessageInput from '../../components/MessageInput';
 import UserList from '../../components/UserList';
@@ -212,6 +214,8 @@ export default function Room() {
     const chatIsAtBottomRef = useRef(false);
     const roomReadPendingRef = useRef(false);
     const roomReadPendingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const roomAppearance = useChatAppearance('room', joinedRoom === id ? id : '', activeUsername);
+    const [pickerRoom, setPickerRoom] = useState('');
     const [isGuest, setIsGuest] = useState(true);
     const [sessionExpired, setSessionExpired] = useState(false);
     const [roomCountInfo, setRoomCountInfo] = useState<{ created: number; limit: number } | undefined>(undefined);
@@ -437,6 +441,7 @@ export default function Room() {
     useEffect(() => {
         hasJoinedRef.current = false;
         setJoinedRoom(null);
+        setPickerRoom('');
         pendingRoomJumpRef.current = null;
         lastRequestedJumpRef.current = '';
         setTypingUsers([]);
@@ -904,6 +909,7 @@ export default function Room() {
         socket.on('userKicked', ({ username: kickedUsername, by }: { username?: string; by?: string }) => {
             if (kickedUsername && kickedUsername === activeUsernameRef.current) {
                 setJoinedRoom(null);
+        setPickerRoom('');
                 addToast(`You were removed from the room${by ? ` by ${by}` : ''}.`);
             }
         });
@@ -940,6 +946,7 @@ export default function Room() {
             ]);
             if (u === activeUsernameRef.current) {
                 setJoinedRoom(null);
+        setPickerRoom('');
                 addToast(`You were banned from the room${b ? ` by ${b}` : ''}.`);
             }
         });
@@ -982,6 +989,7 @@ export default function Room() {
                 // Do not refresh or fall back to a guest identity for a banned account.
                 socket.disconnect();
                 setJoinedRoom(null);
+        setPickerRoom('');
                 addToast(data.message || 'Your account is currently restricted from using chat.');
                 return;
             }
@@ -1870,11 +1878,11 @@ export default function Room() {
         socket.emit('loadDMMessages', { conversationId });
     }, []);
 
-    const handleViewProfile = useCallback((username: string) => {
+    const handleViewProfile = useCallback((username: string, report = false) => {
         setIsSidebarOpen(true);
         // We pass this via a ref-like mechanism to SidebarMenu
         (window as any).__viewProfileUsername = username;
-        window.dispatchEvent(new CustomEvent('viewProfileInSidebar', { detail: username }));
+        window.dispatchEvent(new CustomEvent('viewProfileInSidebar', { detail: report ? { username, report } : username }));
     }, []);
 
     const handleAvatarUpload = useCallback(async (file: File): Promise<string> => {
@@ -1957,7 +1965,11 @@ export default function Room() {
             </div>
 
             {/* Sidebar Menu */}
+            {pickerRoom === id && id && roomAppearance.current?.canEdit && (
+                <AppearancePicker chat={roomAppearance} close={() => setPickerRoom('')} />
+            )}
             <SidebarMenu
+                onRoomAppearance={!isGuest && roomAppearance.current?.canEdit ? () => setPickerRoom(id) : undefined}
                 isOpen={isSidebarOpen}
                 onClose={() => setIsSidebarOpen(false)}
                 username={activeUsername}
@@ -2252,7 +2264,13 @@ export default function Room() {
                         </div>
                     </div>
 
+                    {roomAppearance.error && roomAppearance.connected && (
+                        <button className="py-1 text-xs text-blue-400" onClick={roomAppearance.retry}>
+                            Background unavailable · Retry
+                        </button>
+                    )}
                     <ChatWindow
+                        background={roomAppearance.style}
                         badgeProfiles={badgeProfiles}
                         messages={messages}
                         hasMoreMessages={hasMoreRoomMessages}
