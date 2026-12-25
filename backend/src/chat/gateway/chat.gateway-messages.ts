@@ -18,10 +18,9 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
     try {
       const username = client.data.user?.username;
 
-      if (!username) {
-        client.emit('error', { message: 'Authentication required' });
-        return;
-      }
+      // A socket without an identity cannot send. Stay quiet so a disconnected
+      // or restricted account does not get a misleading auth toast.
+      if (!username) return;
       const access = await this.authorizeRoomAccess(client, data.room, { requireWritable: true });
       if (!access) {
         client.emit('error', { status: 403, message: 'You are not authorized to use this room.' });
@@ -206,10 +205,9 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
     try {
       const username = client.data.user?.username;
 
-      if (!username) {
-        client.emit('error', { message: 'Authentication required' });
-        return;
-      }
+      // A socket without an identity cannot send. Stay quiet so a disconnected
+      // or restricted account does not get a misleading auth toast.
+      if (!username) return;
       const access = await this.authorizeRoomAccess(client, data.room, { requireWritable: true });
       if (!access) {
         client.emit('error', { status: 403, message: 'You are not authorized to use this room.' });
@@ -826,10 +824,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
     @ConnectedSocket() client: AuthenticatedSocket,
   ) {
     const username = client.data.user?.username;
-    if (!username) {
-      client.emit('error', { message: 'Authentication required' });
-      return;
-    }
+    if (!username) return;
 
     try {
       const access = await this.authorizeRoomAccess(client, data.room, { requireWritable: true });

@@ -269,6 +269,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         onUpdateProfile={props.onUpdateProfile}
                         onAvatarUpload={props.onAvatarUpload}
                         onCoverUpload={props.onCoverUpload}
+                        roomModeration={props.roomModeration}
                         fallbackData={{
                             displayName: props.displayName,
                             avatar: props.avatar,
@@ -277,7 +278,8 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                             country: props.country,
                             gender: props.gender,
                             status: props.status,
-                            globalRole: props.currentUserGlobalRole || props.currentUserRole
+                            globalRole: props.currentUserGlobalRole || props.currentUserRole,
+                            role: props.currentUserRole
                         }}
                     />
                 );

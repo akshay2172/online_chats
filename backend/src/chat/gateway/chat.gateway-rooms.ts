@@ -692,10 +692,8 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       }
       const room = InputSanitizer.sanitizeRoomName(data.room);
       const access = await this.authorizeRoomAccess(client, room);
-      if (!access) {
-        client.emit('error', { status: 403, message: 'You are not an active member of this room.' });
-        return;
-      }
+      // Leaving is idempotent. A stale or repeated leave must not show an error.
+      if (!access) return;
 
       client.leave(room);
       if (client.data.user?.type === 'guest' && client.data.user.guestId &&

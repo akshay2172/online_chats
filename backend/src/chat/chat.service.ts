@@ -880,6 +880,45 @@ export class ChatService implements OnModuleInit {
     return this.roomBanModel.create(banData);
   }
 
+  async unbanGuestPlatform(guestId: string): Promise<{
+    found: boolean;
+    deactivated: number;
+    recordId?: string;
+    username?: string;
+  }> {
+    const identityFilter: any = {
+      roomName: 'PLATFORM',
+      targetType: 'guest',
+      targetId: guestId,
+    };
+    const activeBan = await this.roomBanModel
+      .findOne({ ...identityFilter, isActive: true })
+      .sort({ createdAt: -1 })
+      .lean();
+    if (activeBan) {
+      const result: any = await this.roomBanModel.updateMany(
+        { ...identityFilter, isActive: true },
+        { $set: { isActive: false } },
+      );
+      return {
+        found: true,
+        deactivated: result?.modifiedCount ?? result?.nModified ?? 1,
+        recordId: (activeBan as any)._id?.toString?.(),
+        username: (activeBan as any).targetUsername || (activeBan as any).username,
+      };
+    }
+    const existingBan = await this.roomBanModel
+      .findOne(identityFilter)
+      .sort({ createdAt: -1 })
+      .lean();
+    return {
+      found: !!existingBan,
+      deactivated: 0,
+      recordId: (existingBan as any)?._id?.toString?.(),
+      username: (existingBan as any)?.targetUsername || (existingBan as any)?.username,
+    };
+  }
+
   async isUserBanned(roomName: string, username: string, guestId?: string): Promise<boolean> {
     const identityFilter: any[] = [{ username }];
     if (guestId) identityFilter.push({ targetId: guestId });

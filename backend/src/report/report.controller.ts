@@ -130,6 +130,15 @@ export class ReportController {
     return this.reportService.liftBan(req.user.username, username, body?.note, roomName);
   }
 
+  @Patch('banned-users/guests/:guestId/unban')
+  unbanGuestUser(
+    @Req() req: any,
+    @Param('guestId') guestId: string,
+    @Body() body: LiftPlatformBlockDto,
+  ) {
+    return this.reportService.liftGuestPlatformBan(req.user.username, guestId, body?.note);
+  }
+
   @Patch('suspended-users/:username/unsuspend')
   unsuspendUser(
     @Req() req: any,

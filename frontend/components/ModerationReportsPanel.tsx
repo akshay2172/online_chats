@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Ban, ChevronLeft, ChevronRight, Clock, EyeOff, Loader2, RefreshCw, Search, Shield, Unlock, User } from 'lucide-react';
 import { useLanguageRegion } from '../pages/_app';
+import { banScope, bannedUserUnbanPath, isGuestPlatformBan } from '../utils/moderation-bans';
 
 type ReportStatus = 'pending' | 'under_review' | 'resolved' | 'dismissed' | 'withdrawn';
 type ReportAction = 'warn' | 'suspend' | 'ban' | 'dismiss';
@@ -54,9 +55,11 @@ interface PlatformUserRecord {
     globalRole?: string;
     createdAt?: string;
     platformSuspendedUntil?: string;
-    ban?: { moderator?: string; reason?: string; createdAt?: string } | null;
+    ban?: { moderator?: string; reason?: string; createdAt?: string; expiresAt?: string; banType?: string } | null;
     suspension?: { moderator?: string; reason?: string; createdAt?: string } | null;
     recordKind?: 'platform' | 'room';
+    targetType?: 'user' | 'guest';
+    targetId?: string;
     roomName?: string;
     roomBanId?: string;
 }
@@ -285,9 +288,10 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
 
     const liftBlock = async (user: PlatformUserRecord) => {
         const isBanned = section === 'banned-users';
+        const scope = isBanned ? banScope(user) : 'platform';
         const confirmed = window.confirm(
             isBanned
-                ? user.recordKind === 'room'
+                ? scope === 'room'
                     ? t(`Lift the room ban on @${user.username} from ${user.roomName}?`)
                     : t(`Lift the platform ban on @${user.username}?`)
                 : t(`End the suspension of @${user.username} now?`),
@@ -298,22 +302,25 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
         setMessage('');
         try {
             await request(
-                scopedPath(
-                    isBanned && user.recordKind === 'room'
-                        ? `/room-bans/${encodeURIComponent(user.roomName || '')}/${encodeURIComponent(user.username)}/unban`
-                        : `/${isBanned ? 'banned-users' : 'suspended-users'}/${encodeURIComponent(user.username)}/${isBanned ? 'unban' : 'unsuspend'}`,
-                ),
+                isBanned && scope === 'room'
+                    ? `/room-bans/${encodeURIComponent(user.roomName || '')}/${encodeURIComponent(user.username)}/unban`
+                    : scopedPath(bannedUserUnbanPath(user, isBanned)),
                 { method: 'PATCH', body: JSON.stringify({}) },
             );
             setMessage(
                 isBanned
-                    ? user.recordKind === 'room'
+                    ? scope === 'room'
                         ? t(`@${user.username} is no longer banned from ${user.roomName}.`)
                         : t(`@${user.username} is no longer banned.`)
                     : t(`The suspension of @${user.username} ended.`),
             );
-            if (isBanned) await loadBannedUsers();
-            else await loadSuspendedUsers();
+            if (isBanned) {
+                setBannedUsers(current => current.filter(item => item._id !== user._id));
+                setBannedUsersTotal(current => Math.max(0, current - 1));
+                await loadBannedUsers();
+            } else {
+                await loadSuspendedUsers();
+            }
         } catch (actionError) {
             setError(actionError instanceof Error ? actionError.message : 'Could not lift the block.');
         } finally {
@@ -728,9 +735,19 @@ function PlatformUserList({
                             )}
                             <div className="min-w-0 flex-1">
                                 <p className="truncate text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{user.displayName || user.username}</p>
-                                <p className="truncate text-xs" style={{ color: 'var(--text-muted)' }}>@{user.username}{user.globalRole && user.globalRole !== 'user' ? ` · ${user.globalRole}` : ''}</p>
-                                {isBanned && user.recordKind === 'room' && user.roomName && (
+                                <p className="truncate text-xs" style={{ color: 'var(--text-muted)' }}>@{user.username}{isGuestPlatformBan(user) ? ` · ${t('Guest')}` : ''}{user.globalRole && user.globalRole !== 'user' ? ` · ${user.globalRole}` : ''}</p>
+                                {isBanned && banScope(user) === 'room' && user.roomName && (
                                     <p className="mt-1 text-xs" style={{ color: 'var(--text-secondary)' }}>{t('Room')}: {user.roomName}</p>
+                                )}
+                                {isBanned && user.targetType === 'guest' && (
+                                    <p className="mt-1 break-all text-xs" style={{ color: 'var(--text-secondary)' }}>
+                                        {t('Guest')}{user.targetId ? ` · ${t('Guest ID')}: ${user.targetId}` : ''}
+                                    </p>
+                                )}
+                                {isBanned && banScope(user) === 'platform' && user.ban?.expiresAt && (
+                                    <p className="mt-2 text-xs font-semibold text-red-600 dark:text-red-400">
+                                        {t('Expires')}: {formatDateTime(user.ban.expiresAt)}
+                                    </p>
                                 )}
                                 {!isBanned && user.platformSuspendedUntil && (
                                     <p className="mt-2 text-xs font-semibold text-orange-600 dark:text-orange-400">
@@ -770,7 +787,7 @@ function PlatformUserList({
                             <span
                                 className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-semibold ${isBanned ? 'bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-200' : 'bg-orange-100 text-orange-800 dark:bg-orange-950/50 dark:text-orange-200'}`}
                             >
-                                {isBanned ? user.recordKind === 'room' ? t('Room ban') : t('Platform ban') : t('Suspended')}
+                                {isBanned ? (banScope(user) === 'room' ? t('Room ban') : t('Platform ban')) : t('Suspended')}
                             </span>
                         </div>
                     </article>

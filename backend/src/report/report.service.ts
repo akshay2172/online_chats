@@ -561,16 +561,36 @@ export class ReportService {
         ban: latestBanByUsername.get(user.username) || null,
         createdAt: (latestBanByUsername.get(user.username) as any)?.createdAt,
       })),
-      ...roomBans.map(ban => ({
-        _id: ban._id.toString(),
-        ...userByUsername.get(ban.username),
-        username: ban.username,
-        recordKind: 'room' as const,
-        roomName: ban.roomName,
-        roomBanId: ban._id.toString(),
-        createdAt: (ban as any).createdAt,
-        ban: { moderator: ban.bannedBy, reason: ban.reason, createdAt: (ban as any).createdAt, expiresAt: ban.expiresAt },
-      })),
+      ...roomBans.map(ban => {
+        const targetType: 'user' | 'guest' = ban.targetType ||
+          ((ban.username || '').startsWith('Guest_') ? 'guest' : 'user');
+        // Platform-scoped records live in the RoomBan collection with the sentinel
+        // room name PLATFORM. Never expose that sentinel as a real room.
+        const isPlatformBan = ban.roomName === 'PLATFORM';
+        const registeredUser = isPlatformBan ? undefined : userByUsername.get(ban.username);
+        const displayName = isPlatformBan
+          ? ban.targetUsername || ban.username
+          : registeredUser?.displayName || ban.username;
+        return {
+          _id: ban._id.toString(),
+          ...(registeredUser || {}),
+          username: ban.username,
+          displayName,
+          targetType,
+          ...(ban.targetId ? { targetId: ban.targetId } : {}),
+          recordKind: isPlatformBan ? ('platform' as const) : ('room' as const),
+          ...(isPlatformBan ? {} : { roomName: ban.roomName }),
+          roomBanId: ban._id.toString(),
+          createdAt: (ban as any).createdAt,
+          ban: {
+            moderator: ban.bannedBy,
+            reason: ban.reason,
+            createdAt: (ban as any).createdAt,
+            expiresAt: ban.expiresAt,
+            banType: ban.banType,
+          },
+        };
+      }),
     ];
     combined.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
 
@@ -812,6 +832,51 @@ export class ReportService {
     await this.chatGateway.emitNotificationToUser(target.username, notification);
 
     return { success: true, username: target.username };
+  }
+
+  async liftGuestPlatformBan(
+    moderatorUsername: string,
+    guestId: string,
+    note?: string,
+  ) {
+    // Platform bans use platform staff permissions only. No room context is
+    // passed here, so room-only moderators never receive this privilege.
+    await this.requireModerator(moderatorUsername);
+    if (typeof guestId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(guestId)) {
+      throw new BadRequestException('Enter a valid guest ID.');
+    }
+    if (typeof note !== 'undefined' && typeof note !== 'string') {
+      throw new BadRequestException('Moderation notes must be text.');
+    }
+    if (note && note.length > 1000) {
+      throw new BadRequestException('Moderation notes cannot exceed 1000 characters.');
+    }
+
+    const result = await this.chatService.unbanGuestPlatform(guestId);
+    if (!result.found) {
+      throw new NotFoundException('Guest platform ban not found.');
+    }
+
+    if (result.deactivated > 0) {
+      const reason = note?.trim() || 'Platform ban lifted';
+      const targetUsername = result.username || `Guest_${guestId.slice(0, 8)}`;
+      await this.chatService.logModerationAction(
+        'platform_unban',
+        moderatorUsername,
+        targetUsername,
+        'PLATFORM',
+        reason,
+        result.recordId,
+        'platform',
+        { targetType: 'guest', targetId: guestId, targetUsername },
+      );
+    }
+
+    return {
+      success: true,
+      guestId,
+      alreadyLifted: result.deactivated === 0,
+    };
   }
 
   async getReportDetail(moderatorUsername: string, reportId: string, roomName?: string) {

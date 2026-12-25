@@ -454,8 +454,11 @@ export default function Room() {
     }, []);
 
     const addToast = useCallback((text: string) => {
-        const id = Date.now() + Math.random();
-        setToasts((prev: any) => [...prev, { id, text }]);
+        if (!text) return;
+        // Do not stack the same toast twice when two events report one result.
+        setToasts((prev: any) => prev.some(t => t.text === text)
+            ? prev
+            : [...prev, { id: Date.now() + Math.random(), text }]);
     }, []);
 
     const handleChatAtBottomChange = useCallback((isAtBottom: boolean) => {
@@ -680,11 +683,6 @@ export default function Room() {
                 }];
             });
 
-        };
-
-        const onUserEvent = ({ type, username: eventUsername }: { type: string; username: string }) => {
-            if (type === 'join') addToast(`${eventUsername} joined`);
-            else if (type === 'leave') addToast(`${eventUsername} left`);
         };
 
         socket.on('guestSession', onGuestSession);
@@ -980,6 +978,13 @@ export default function Room() {
 
         socket.on('authDowngraded', async (data: any) => {
             console.warn('Auth downgraded:', data.reason);
+            if (data?.reason === 'platform_restricted') {
+                // Do not refresh or fall back to a guest identity for a banned account.
+                socket.disconnect();
+                setJoinedRoom(null);
+                addToast(data.message || 'Your account is currently restricted from using chat.');
+                return;
+            }
             const refreshed = await handleAuthExpiry();
             if (refreshed) {
                 // Token was refreshed successfully - socket reconnected with new token
@@ -1240,7 +1245,7 @@ export default function Room() {
 
     useEffect(() => {
         const handleBeforeUnload = () => {
-            if (id && activeUsernameRef.current) {
+            if (id && activeUsernameRef.current && socket.connected) {
                 socket.emit('leaveRoom', { room: id });
             }
         };
@@ -1266,7 +1271,7 @@ export default function Room() {
             window.removeEventListener('viewProfileInSidebar', forceOpenSidebar);
             window.removeEventListener('openDMCard', openDMCard);
             window.removeEventListener('showToast', onShowToast);
-            if (id && activeUsernameRef.current) {
+            if (id && activeUsernameRef.current && socket.connected) {
                 socket.emit('leaveRoom', { room: id });
             }
         };
