@@ -2463,6 +2463,45 @@ export class ChatService implements OnModuleInit {
     return await this.dmMessageModel.findById(messageId).exec();
   }
 
+  async changeAppearance(
+    kind: 'room' | 'dm', id: string, backgroundId: string,
+    actor: { username: string; userId: string }, globalStaff: boolean, roomId?: Types.ObjectId,
+  ) {
+    const updatedAt = new Date();
+    const update = {
+      $set: {
+        'appearance.backgroundId': backgroundId,
+        'appearance.updatedBy': actor.userId,
+        'appearance.updatedAt': updatedAt,
+      },
+      $inc: { 'appearance.revision': 1 },
+    };
+    // The pre-image gives the actual prior value even for simultaneous writes.
+    const options = { returnDocument: 'before' as const, projection: { appearance: 1, participants: 1 } };
+    const before = kind === 'dm'
+      ? await this.dmConversationModel.findOneAndUpdate(
+          { _id: id, participants: { $size: 2, $in: [actor.username] } }, update, options,
+        )
+      : await this.roomModel.findOneAndUpdate({
+          _id: roomId, name: id, isActive: true, bannedUsers: { $ne: actor.username },
+          ...(globalStaff ? {} : { $or: [{ createdBy: actor.username }, { moderators: actor.username }] }),
+        }, update, options);
+    if (!before) return null;
+
+    const previous = before.appearance?.backgroundId ?? 'default';
+    const revision = (before.appearance?.revision ?? 0) + 1;
+    SecurityLogger.logAppearanceChange({
+      kind, id: String(before._id), userId: actor.userId, previous, next: backgroundId, updatedAt, revision,
+    });
+    if (kind === 'room') {
+      // A secondary log failure must not suppress delivery of a committed change.
+      await this.logModerationAction('chat_appearance', actor.username, actor.username,
+        id, `${previous} → ${backgroundId}`, undefined, 'room', { roomId: String(before._id) })
+        .catch(() => undefined); // logModerationAction already reports the error
+    }
+    return { revision, participants: 'participants' in before ? before.participants : [] };
+  }
+
   async getDMConversationById(conversationId: string): Promise<DMConversationDocument | null> {
     return await this.dmConversationModel.findById(conversationId).exec();
   }

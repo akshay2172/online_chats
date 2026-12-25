@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
+import AppearancePicker from './AppearancePicker';
+import { useChatAppearance } from '../utils/useChatAppearance';
 import socket from '../utils/socket';
 import { resolveMediaUrl } from '../utils/media-url';
 import MessageText from './MessageText';
@@ -79,7 +81,7 @@ interface DMFloatingCardProps {
     onDeleteDM: (conversationId: string) => void;
     onMarkDMAsRead: (conversationId: string) => void;
     onLoadDMMessages: (conversationId: string) => void;
-    onViewProfile?: (username: string) => void;
+    onViewProfile?: (username: string, report?: boolean) => void;
     onReactDM: (conversationId: string, messageId: string, emoji: string, action: 'add' | 'remove') => void;
     onDeleteDMMessage: (conversationId: string, messageId: string) => void;
     onEditDMMessage: (conversationId: string, messageId: string, newMessage: string) => void;
@@ -141,6 +143,8 @@ export default function DMFloatingCard({
     const [showStickerPicker, setShowStickerPicker] = useState(false);
     const [stickers, setStickers] = useState<GiphyGif[]>([]);
     const [isLoadingStickers, setIsLoadingStickers] = useState(false);
+    const appearance = useChatAppearance('dm', isOpen ? activeChat?._id ?? '' : '', currentUser);
+    const [pickerId, setPickerId] = useState('');
     const [showPinned, setShowPinned] = useState(false);
     const [forwardingMessage, setForwardingMessage] = useState<DMMsg | null>(null);
     const [reportingMessage, setReportingMessage] = useState<DMMsg | null>(null);
@@ -725,6 +729,9 @@ export default function DMFloatingCard({
             {activeChat && !showBlockedPanel && (
                 <div className="flex flex-col h-full min-h-0 min-w-0 w-full lg:w-2/3 relative overflow-visible" style={{ backgroundColor: 'var(--bg-secondary)' }}>
 
+                    {pickerId === activeChat._id && (
+                        <AppearancePicker chat={appearance} close={() => setPickerId('')} />
+                    )}
                     {/* Chat Header */}
                     <div className="p-3 border-b flex flex-col gap-2 shrink-0" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
                         <div className="flex justify-between items-center">
@@ -749,6 +756,37 @@ export default function DMFloatingCard({
                                 </div>
                             </div>
                             <div className="flex gap-1">
+                                <details key={activeChat._id} className="relative"
+                                    onBlur={event => {
+                                        if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+                                    }}
+                                    onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
+                                    <summary className="p-1.5 cursor-pointer list-none" aria-label="Conversation menu"
+                                        style={{ color: 'var(--text-muted)' }}><MoreVertical size={16} /></summary>
+                                    <div className="absolute right-0 top-full z-50 w-48 rounded-xl border p-1 shadow-xl text-sm theme-menu"
+                                        style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
+                                        {[
+                                            { label: 'View Profile', action: () => onViewProfile?.(activeChat.otherUser.username) },
+                                            { label: 'Search Messages', action: () => setShowDMSearch(true) },
+                                            { label: 'Pinned Messages', disabled: !pinnedMessages.length, action: () => setShowPinned(true) },
+                                            ...(appearance.current?.canEdit ? [{ label: 'Chat Appearance', action: () => setPickerId(activeChat._id) }] : []),
+                                            { label: 'Clear Chat', action: () => {
+                                                if (window.confirm('Remove this conversation from your list?')) {
+                                                    onDeleteDM(activeChat._id);
+                                                    handleBackToChats();
+                                                }
+                                            } },
+                                            { label: 'Report User', action: () => onViewProfile?.(activeChat.otherUser.username, true) },
+                                        ].map(item => (
+                                            <button key={item.label} type="button" disabled={'disabled' in item && !!item.disabled}
+                                                className="block w-full rounded-lg px-3 py-2 text-left hover:bg-blue-500/15 disabled:opacity-40"
+                                                onClick={event => {
+                                                    event.currentTarget.closest('details')?.removeAttribute('open');
+                                                    item.action();
+                                                }}>{item.label}</button>
+                                        ))}
+                                    </div>
+                                </details>
                                 <button
                                     className="p-1.5 rounded-lg transition-colors"
                                     style={{ color: 'var(--text-muted)' }}
@@ -834,11 +872,16 @@ export default function DMFloatingCard({
                         </div>
                     )}
 
+                    {appearance.error && appearance.connected && (
+                        <button className="py-1 text-xs text-blue-400" onClick={appearance.retry}>
+                            Background unavailable · Retry
+                        </button>
+                    )}
                     {/* Messages Area */}
                     <div
                         ref={chatContainerRef}
                         className="flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-4 relative"
-                        style={{ backgroundColor: 'var(--bg-secondary)' }}
+                        style={{ backgroundColor: 'var(--bg-secondary)', ...appearance.style }}
                     >
                         {dmMessages.length === 0 ? (
                             <div className="flex flex-col items-center justify-center h-full text-center" style={{ color: 'var(--text-muted)' }}>

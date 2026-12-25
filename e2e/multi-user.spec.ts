@@ -673,3 +673,60 @@ test('mobile sidebar help and problem reporting fit the viewport without horizon
   await menu.getByRole('button', { name: 'Close menu' }).click();
   await alice.setViewportSize({ width: 1280, height: 800 });
 });
+
+test('shared DM appearance previews locally, applies on desktop and resets on mobile', async () => {
+  const picker = (page: Page) => page.getByRole('dialog', { name: 'Chat Appearance' });
+  async function showPicker(page: Page) {
+    await page.getByLabel('Conversation menu').click();
+    await page.getByRole('button', { name: 'Chat Appearance' }).click();
+    await expect(picker(page)).toBeVisible();
+  }
+  for (const [page, partner] of [[alice, BOB], [bob, ALICE]] as const) {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/room/general');
+    await expect(messageInput(page)).toBeEnabled();
+    await page.getByRole('button', { name: 'Message ' + partner.username, exact: true }).click();
+    await expect(page.getByLabel('Conversation menu')).toBeVisible();
+  }
+  await bob.setViewportSize({ width: 375, height: 700 });
+  const wallpaper = (page: Page) => page.locator('[style*="planet-01.webp"]:not(dialog *)');
+  await showPicker(alice);
+  await picker(alice).getByRole('button', { name: 'Galaxy', exact: true }).click();
+  await picker(alice).getByRole('button', { name: 'Blue Orbit' }).click();
+  await expect(wallpaper(bob)).toHaveCount(0);
+  await picker(alice).getByText('Apply Background').click();
+  for (const page of [alice, bob]) await expect(wallpaper(page)).toHaveCount(1);
+  await showPicker(bob);
+  await expect(picker(bob).getByRole('button', { name: 'Blue Orbit' })).toHaveAttribute('aria-pressed', 'true');
+  await picker(bob).getByText('Reset to Default').click();
+  await picker(bob).getByText('Apply Background').click();
+  for (const page of [alice, bob]) await expect(wallpaper(page)).toHaveCount(0);
+});
+
+test('room appearance is restricted in Rooms and shared with ordinary viewers', async ({ browser }) => {
+  const staff = await signIn(browser, { username: 'qadave', email: 'qadave@qa.test', password: ALICE.password, displayName: 'Dave' });
+  try {
+    for (const page of [alice, staff.page]) {
+      await page.goto('/room/general');
+      await expect(messageInput(page)).toBeEnabled();
+      await page.getByRole('button', { name: 'Open menu' }).click();
+      await page.getByRole('button', { name: 'Rooms', exact: true }).click();
+    }
+    await expect(alice.getByRole('button', { name: /Chat Appearance/ })).toHaveCount(0);
+    const button = staff.page.getByRole('button', { name: /Chat Appearance/ });
+    await button.click();
+    const dialog = staff.page.getByRole('dialog', { name: 'Chat Appearance' });
+    await dialog.getByRole('button', { name: 'Light Waves' }).click();
+    await dialog.getByText('Apply Background').click();
+    const background = alice.locator('[style*="waves-01.webp"]');
+    await expect(background).toHaveCount(1);
+    await alice.reload();
+    await expect(background).toHaveCount(1);
+    await button.click();
+    await dialog.getByText('Reset to Default').click();
+    await dialog.getByText('Apply Background').click();
+    await expect(background).toHaveCount(0);
+  } finally {
+    await staff.context.close();
+  }
+});

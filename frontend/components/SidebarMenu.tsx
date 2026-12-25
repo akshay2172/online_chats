@@ -62,6 +62,7 @@ interface SidebarMenuProps {
     // Rooms props
     rooms: any[];
     currentRoom: string;
+    onRoomAppearance?: () => void;
     roomCountInfo?: { created: number; limit: number };
     roomBans: any[];
     onCreateRoom: (data: { name: string; description: string; type: 'public' | 'private' }) => Promise<void>;
@@ -131,6 +132,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
     const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
     const [siteUserSearch, setSiteUserSearch] = useState('');
     const [blockedUserSearch, setBlockedUserSearch] = useState('');
+    const [reportOnOpen, setReportOnOpen] = useState(false);
     const [viewingProfileUsername, setViewingProfileUsername] = useState<string>('');
     const [friendsTab, setFriendsTab] = useState<'list' | 'requests'>('list');
     const { darkMode, toggleDarkMode } = useDarkMode();
@@ -159,7 +161,8 @@ export default function SidebarMenu(props: SidebarMenuProps) {
     // Listen for viewProfileInSidebar event from UserList / other components
     useEffect(() => {
         const handler = (e: CustomEvent) => {
-            const username = e.detail;
+            const username = typeof e.detail === 'string' ? e.detail : e.detail?.username;
+            setReportOnOpen(e.detail?.report === true);
             if (username) {
                 setViewingProfileUsername(username);
                 setActivePanel('viewUserProfile');
@@ -289,6 +292,8 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                 return (
                     <ProfileCard
                         username={viewingProfileUsername}
+                        reportOnOpen={reportOnOpen}
+                        onReportOpened={() => setReportOnOpen(false)}
                         isOwnProfile={viewingProfileUsername === props.username}
                         isGuest={props.isGuest}
                         onStartDM={handleStartDM}
@@ -373,6 +378,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
             case 'rooms':
                 return (
                     <RoomManager
+                        onRoomAppearance={props.onRoomAppearance}
                         rooms={props.rooms}
                         currentRoom={props.currentRoom}
                         currentUser={props.username}

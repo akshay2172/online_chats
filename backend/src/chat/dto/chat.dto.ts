@@ -111,3 +111,12 @@ export class RespondFriendRequestDto { @IsString() @MaxLength(128) @Matches(ID) 
 export class RemoveFriendDto { @IsString() @MaxLength(50) @Matches(USER) friendUsername: string; }
 
 export class PlatformBanDto extends UsernameDto { @IsOptional() @IsString() @MaxLength(128) @Matches(ID) guestId?: string; @IsOptional() @IsString() @MaxLength(1000) reason?: string; @IsOptional() @IsInt() @Min(0) @Max(31536000) duration?: number; }
+
+export class ChatAppearanceDto {
+  @IsIn(['room', 'dm']) kind: 'room' | 'dm';
+  @IsString() @Matches(ROOM) id: string;
+}
+
+export class UpdateChatAppearanceDto extends ChatAppearanceDto {
+  @IsString() @Matches(/^[a-z0-9-]{1,48}$/) backgroundId: string;
+}
