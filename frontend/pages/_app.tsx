@@ -1,3 +1,4 @@
+import Head from 'next/head';
 import '../styles/globals.css';
 import type { AppProps } from 'next/app';
 import { useState, useEffect, createContext, useContext, useCallback } from 'react';
@@ -226,10 +227,20 @@ export default function App({ Component, pageProps }: AppProps) {
     window.dispatchEvent(new CustomEvent('darkModeChanged', { detail: value }));
   }, [applyDarkMode]);
 
+  const metadata = (
+    <Head>
+      <title>Orbit</title>
+      <meta name="description" content="Join public rooms, start private chats and share photos and voice messages on Orbit." />
+      <link rel="icon" type="image/webp" href="/orbit.webp" />
+      <link rel="apple-touch-icon" href="/orbit.webp" />
+    </Head>
+  );
+
   // Prevent hydration mismatch by not rendering until mounted
   if (!mounted) {
     return (
       <LanguageRegionContext.Provider value={localeContextValue}>
+        {metadata}
         <div style={{ visibility: 'hidden' }}>
           <Component {...pageProps} />
         </div>
@@ -239,6 +250,7 @@ export default function App({ Component, pageProps }: AppProps) {
 
   return (
     <LanguageRegionContext.Provider value={localeContextValue}>
+      {metadata}
       <DarkModeContext.Provider value={{ darkMode, toggleDarkMode, setDarkMode }}>
         <Component {...pageProps} />
         <AchievementUnlockedToast />

@@ -1,15 +1,15 @@
 // Single source of truth for About and What's New.
 // The version is injected at build time from frontend/package.json (see next.config.js).
 export const APP_INFO = {
-  name: 'Online Hangout',
+  name: 'Orbit',
   version: process.env.NEXT_PUBLIC_APP_VERSION || '1.0.0',
   buildTime: process.env.NEXT_PUBLIC_BUILD_TIME || '',
   description:
     'A real-time chat application built with Next.js and NestJS. Join public and private rooms, send direct messages, share files, and stay connected with friends.',
-  developer: 'Online Hangout development team',
+  developer: 'Orbit development team',
   repositoryUrl: 'https://github.com/akshay2172/online_chats',
   supportUrl: 'https://github.com/akshay2172/online_chats/issues',
-  copyrightHolder: 'Online Hangout',
+  copyrightHolder: 'Orbit',
 };
 
 export interface ChangelogEntry {

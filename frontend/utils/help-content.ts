@@ -256,7 +256,7 @@ export const LEGAL_PARTS: ContentPart[] = [
         id: 'terms-acceptance',
         title: 'Acceptance of terms',
         paragraphs: [
-          'By creating an account or using Online Hangout, you agree to these Terms of Service. If you do not agree, do not use the service.',
+          'By creating an account or using Orbit, you agree to these Terms of Service. If you do not agree, do not use the service.',
         ],
       },
       {
@@ -270,7 +270,7 @@ export const LEGAL_PARTS: ContentPart[] = [
         id: 'terms-acceptable-use',
         title: 'Acceptable use',
         paragraphs: [
-          'Use Online Hangout for personal communication and community chat. Do not use it to break the law, attack the service, or harm other users.',
+          'Use Orbit for personal communication and community chat. Do not use it to break the law, attack the service, or harm other users.',
         ],
       },
       {
@@ -332,7 +332,7 @@ export const LEGAL_PARTS: ContentPart[] = [
         id: 'privacy-collected',
         title: 'Information collected',
         paragraphs: [
-          'Online Hangout collects the information needed to run your account and the chat service. This policy describes what the current application stores and how it is used.',
+          'Orbit collects the information needed to run your account and the chat service. This policy describes what the current application stores and how it is used.',
         ],
       },
       {

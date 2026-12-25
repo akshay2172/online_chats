@@ -470,7 +470,7 @@ test('Help / FAQ, Terms & Privacy, and About sidebar panels work on desktop', as
 
   // About and What's New.
   await menu.getByRole('button', { name: 'About', exact: true }).click();
-  await expect(menu.getByRole('heading', { name: 'Online Hangout' })).toBeVisible();
+  await expect(menu.getByRole('heading', { name: 'Orbit' })).toBeVisible();
   await expect(menu.getByText(/Version \d+\.\d+\.\d+/).first()).toBeVisible();
   await expect(menu.getByRole('heading', { name: "What's New" })).toBeVisible();
   await expect(menu.getByRole('link', { name: 'GitHub repository' })).toHaveAttribute('href', /github\.com\/akshay2172\/online_chats/);
