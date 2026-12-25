@@ -1,4 +1,4 @@
-# Chat Application - Improvements & Fixes
+# Orbit — Real-time chat
 
 ## Media feature configuration
 

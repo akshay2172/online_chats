@@ -1,4 +1,5 @@
-import { ExternalLink, Info, MessageCircle, Sparkles } from 'lucide-react';
+import OrbitMark from './OrbitMark';
+import { ExternalLink, Info, Sparkles } from 'lucide-react';
 import { APP_INFO, CHANGELOG } from '../utils/app-info';
 import { useLanguageRegion } from '../pages/_app';
 
@@ -11,9 +12,7 @@ export default function AboutPanel() {
   return (
     <div className="space-y-5 min-w-0">
       <div className="flex flex-col items-center space-y-3 py-2 text-center">
-        <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-500 to-purple-600 shadow-lg">
-          <MessageCircle className="h-10 w-10 text-white" />
-        </div>
+        <OrbitMark />
         <div>
           <h4 className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{APP_INFO.name}</h4>
           <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
