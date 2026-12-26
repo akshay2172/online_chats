@@ -61,6 +61,6 @@ import { memoryStorage } from 'multer';
     ModerationPermissionService,
     { provide: CHAT_GATEWAY, useExisting: ChatGateway },
   ],
-  exports: [ChatService, ChatGateway, CHAT_GATEWAY],
+  exports: [ModerationPermissionService, ChatService, ChatGateway, CHAT_GATEWAY],
 })
 export class ChatModule { }
