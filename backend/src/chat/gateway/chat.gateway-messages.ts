@@ -107,7 +107,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
 
       let replyToMessage = null;
       if (data.replyTo) {
-        replyToMessage = await this.chatService.getMessageById(data.replyTo);
+        replyToMessage = await this.chatService.getMessageById(data.replyTo, username);
         if (replyToMessage && replyToMessage.room !== access.name) {
           client.emit('error', { message: 'Reply message is not in this room' });
           return;
@@ -230,7 +230,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         return;
       }
       if (data.replyTo) {
-        const reply = await this.chatService.getMessageById(data.replyTo);
+        const reply = await this.chatService.getMessageById(data.replyTo, username);
         if (reply && reply.room !== access.name) {
           client.emit('error', { message: 'Reply message is not in this room' });
           return;
@@ -302,7 +302,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
 
       let replyToMessage = null;
       if (data.replyTo) {
-        const reply = await this.chatService.getMessageById(data.replyTo);
+        const reply = await this.chatService.getMessageById(data.replyTo, username);
         if (reply && reply.room !== access.name) {
           client.emit('error', { message: 'Reply message is not in this room' });
           return;
@@ -591,7 +591,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
           client.emit('error', { message: 'Log in to search across your conversations.' });
           return;
         }
-        const results = await this.chatService.searchAllUserMessages(username, query, 50, data.filters, skip);
+        const results = await this.chatService.searchAllUserMessages(username, query, 50, data.filters, skip, username);
         client.emit('searchResults', {
           results,
           hasMore: results.length === 50,
@@ -600,7 +600,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         });
         return;
       }
-      const results = await this.chatService.searchMessages(access.name, query, 50, data.filters, skip);
+      const results = await this.chatService.searchMessages(access.name, query, 50, data.filters, skip, username);
       client.emit('searchResults', {
         results,
         hasMore: results.length === 50,
@@ -759,7 +759,7 @@ export abstract class ChatGatewayMessageHandlers extends ChatGatewayRoomHandlers
         client.emit('error', { message: 'You are not authorized to view this message.' });
         return;
       }
-      const context = await this.chatService.getMessageContext(access.name, data.messageId);
+      const context = await this.chatService.getMessageContext(access.name, data.messageId, 25, username);
       if (context.status !== 'ok') {
         client.emit('messageUnavailable', {
           room: access.name,
