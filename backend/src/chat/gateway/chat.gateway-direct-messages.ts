@@ -762,6 +762,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         const conversation = await this.chatService.getDMConversationById(String(targetMessage.conversationId));
         if (conversation) {
           for (const p of conversation.participants) {
+            if (!await this.chatService.getDMMessageById(data.messageId, p)) continue;
             const sockets = await this.chatService.getUserSocketIds(p);
             sockets.forEach(s => this.server.to(s).emit('dmMessageEdited', { message: msg }));
           }
