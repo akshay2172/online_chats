@@ -103,6 +103,26 @@ export default function ProfileCard({
     const canEditProfile = !!isOwnProfile && !isGuest && !!onUpdateProfile;
     const canUploadAvatar = canEditProfile && !!onAvatarUpload;
     const canUploadCover = canEditProfile && !!onCoverUpload;
+    const [copiedUser, setCopiedUser] = useState('');
+    const shareProfile = async (name: string) => {
+        const url = new URL('/', window.location.origin);
+        url.searchParams.set('profile', name);
+        if (navigator.share) {
+            try {
+                await navigator.share({ title: '@' + name + ' on Orbit', url: url.href });
+                return;
+            } catch (error) {
+                if (error instanceof Error && error.name === 'AbortError') return;
+            }
+        }
+        try {
+            await navigator.clipboard.writeText(url.href);
+            setCopiedUser(name);
+            window.setTimeout(() => setCopiedUser(''), 2500);
+        } catch {
+            window.prompt('Copy this profile link', url.href);
+        }
+    };
     const [profile, setProfile] = useState<ProfileData | null>(null);
     const [loading, setLoading] = useState(true);
     const [targetRoomContext, setTargetRoomContext] = useState<{ globalRole?: string; isPlatformOwner?: boolean; verified?: boolean; canManageGlobalRoles?: boolean; rooms: Array<{ name: string; targetRole: string; canPromote: boolean }> } | null>(null);
@@ -774,6 +794,13 @@ export default function ProfileCard({
                         <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
                             @{displayProfile.username}
                         </p>
+                        {profile && !isGuestTarget && profile.username === username && (
+                            <button type="button" className="mt-1 text-sm font-semibold hover:underline"
+                                style={{ color: 'var(--accent-color)' }} aria-live="polite"
+                                onClick={() => void shareProfile(profile.username)}>
+                                {copiedUser === username ? 'Link copied' : 'Share Profile'}
+                            </button>
+                        )}
                     </div>
                 </div>
             </div>

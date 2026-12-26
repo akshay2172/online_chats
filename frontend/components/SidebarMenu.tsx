@@ -104,6 +104,7 @@ type PanelType =
     | 'viewUserProfile'
     | 'friends'
     | 'following'
+    | 'banAppeals'
     | 'moderationReports'
     | 'moderationLogs'
     | 'deletedMessageLogs'
@@ -240,6 +241,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
             { icon: <Info className="w-5 h-5" />, label: t('About'), panel: 'about', dividerAfter: true },
             ...(canManageProblemReports
                 ? [
+                    { icon: <Shield className="w-5 h-5" />, label: 'Ban Appeals', panel: 'banAppeals' as PanelType },
                     { icon: <ClipboardList className="w-5 h-5" />, label: t('Problem Reports Management'), panel: 'problemReportsAdmin' as PanelType },
                 ]
                 : []),
@@ -327,6 +329,9 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                         }}
                     />
                 );
+
+            case 'banAppeals':
+                return canManageProblemReports ? <BanAppeals /> : null;
 
             case 'moderationReports':
                 return <ModerationReportsPanel roomName={props.currentRoom} />;
@@ -976,3 +981,61 @@ export default function SidebarMenu(props: SidebarMenuProps) {
     );
 }
 
+
+
+type PendingAppeal = { _id: string; username: string; bannedBy: string; reason: string; createdAt: string };
+
+function BanAppeals() {
+    const [items, setItems] = useState<PendingAppeal[]>([]);
+    const [busy, setBusy] = useState(true);
+    const [error, setError] = useState('');
+    const api = (process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_SOCKET_URL || 'http://localhost:3001').replace(/\/+$/, '') + '/appeals';
+
+    const request = async (path: string, body?: object) => {
+        const response = await fetch(api + path, {
+            credentials: 'include', cache: 'no-store',
+            ...(body ? { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(typeof data.message === 'string' ? data.message : 'Unable to process appeals.');
+        return data;
+    };
+
+    const load = async () => {
+        setError('');
+        setBusy(true);
+        try { setItems(await request('?status=pending')); }
+        catch (e) { setError(e instanceof Error ? e.message : 'Unable to load appeals.'); }
+        finally { setBusy(false); }
+    };
+    useEffect(() => { void load(); }, []);
+
+    const decide = async (item: PendingAppeal, decision: 'approved' | 'rejected') => {
+        const action = decision === 'approved' ? 'Approve and unban' : 'Reject appeal for';
+        const adminNote = window.prompt(action + ' @' + item.username + '? Optional message visible to the applicant.');
+        if (adminNote === null) return;
+        if (adminNote.length > 2000) return setError('Use up to 2,000 characters.');
+        setBusy(true);
+        setError('');
+        try {
+            await request('/' + encodeURIComponent(item._id) + '/review', { decision, adminNote });
+            setItems(previous => previous.filter(row => row._id !== item._id));
+        } catch (e) { setError(e instanceof Error ? e.message : 'Unable to review this appeal.'); }
+        finally { setBusy(false); }
+    };
+
+    return <section className="space-y-4 p-4 text-sm">
+        <button type="button" className="underline" disabled={busy} onClick={load}>{busy ? 'Please wait…' : 'Refresh pending appeals'}</button>
+        {error && <p role="alert" className="break-words text-red-500">{error}</p>}
+        {!busy && !error && !items.length && <p>No pending appeals.</p>}
+        {items.map(item => <article className="space-y-3 rounded-xl border p-4" key={item._id}>
+            <strong>@{item.username}</strong>
+            <p className="text-xs">Banned by {item.bannedBy} · Appealed {new Date(item.createdAt).toLocaleDateString()}</p>
+            <p className="whitespace-pre-wrap break-words">{item.reason}</p>
+            <div className="flex flex-wrap gap-3">
+                <button type="button" disabled={busy} className="rounded-lg bg-blue-600 px-3 py-2 text-white" onClick={() => decide(item, 'approved')}>Approve and unban</button>
+                <button type="button" disabled={busy} className="rounded-lg border px-3 py-2" onClick={() => decide(item, 'rejected')}>Reject</button>
+            </div>
+        </article>)}
+    </section>;
+}

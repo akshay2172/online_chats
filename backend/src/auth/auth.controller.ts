@@ -1,3 +1,5 @@
+import { AppealService } from '../appeal/appeal.service';
+import { IsOptional, IsString, MaxLength } from 'class-validator';
 import { Controller, Post, Body, Res, Req, UseGuards, Get, Patch, Delete } from '@nestjs/common';
 import { Response, Request } from 'express';
 import { AuthService } from './auth.service';
@@ -53,9 +55,25 @@ const REFRESH_TOKEN_COOKIE_OPTIONS = {
   maxAge: refreshCookieMaxAge,
 };
 
+class AccountAppealDto extends LoginDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  reason?: string;
+}
+
 @Controller('api/auth')
 export class AuthController {
-  constructor(private authService: AuthService) { }
+  constructor(private authService: AuthService, private appeals: AppealService) { }
+
+  @Post('appeal')
+  async accountAppeal(@Body() body: AccountAppealDto) {
+    const username = await this.authService.identifyAppellant(body.email, body.password);
+    const appeal = body.reason === undefined
+      ? await this.appeals.getMyAppeal(username)
+      : await this.appeals.submitAppeal(username, body.reason);
+    return { status: appeal?.status || 'none', note: appeal?.adminNote || '' };
+  }
 
   @Post('signup')
   async signup(@Body() body: SignupDto) {

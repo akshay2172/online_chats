@@ -20,6 +20,9 @@ export class Appeal {
     @Prop({ type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' })
     status: AppealStatus;
 
+    @Prop({ type: String })
+    banLogId?: string;
+
     /** Who originally issued the global ban (from moderation log) */
     @Prop({ type: String })
     bannedBy?: string;
@@ -39,6 +42,8 @@ export class Appeal {
 
 export const AppealSchema = SchemaFactory.createForClass(Appeal);
 
-AppealSchema.index({ username: 1 });
+AppealSchema.index({ username: 1 }, {
+    unique: true, partialFilterExpression: { status: 'pending' }, name: 'one_pending_appeal',
+});
 AppealSchema.index({ status: 1 });
 AppealSchema.index({ createdAt: -1 });
