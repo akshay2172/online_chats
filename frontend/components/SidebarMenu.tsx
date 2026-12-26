@@ -860,7 +860,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
         : '';
 
     return (
-        <div className="fixed inset-0 z-50 flex" role="dialog" aria-modal="true" aria-label="Main menu">
+        <div className={`fixed inset-0 flex ${activePanel === 'viewUserProfile' ? 'z-[95]' : 'z-50'}`} role="dialog" aria-modal="true" aria-label="Main menu">
             {/* Backdrop */}
             <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={props.onClose} />
 
