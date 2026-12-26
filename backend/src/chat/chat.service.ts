@@ -1088,6 +1088,14 @@ export class ChatService implements OnModuleInit {
     ] };
   }
 
+  async roomUpdateRecipients(room: string, createdAt: Date) {
+    const users = await this.getUsersInRoom(room);
+    const keys = ['', ...users.map(user => user.name)].map(name => this.historyKey('room', room, name));
+    const hidden = await this.history.find({ _id: { $in: keys }, through: { $gte: createdAt } } as any).toArray();
+    const viewers = new Set(hidden.map(row => row.viewer));
+    return users.filter(user => !viewers.has('') && !viewers.has(user.name)).map(user => user.socketId);
+  }
+
   async clearHistory(kind: 'room' | 'dm', chat: string, actor: string, everyone = false) {
     if (!actor || (everyone && kind !== 'room')) throw new ForbiddenException();
     if (!await this.consumeReportSubmission('chat-history', actor, 60)) throw new ForbiddenException();
