@@ -315,6 +315,7 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
           : user.name === username)
         .map(user => user.socketId);
       const banPayload = {
+        room,
         username,
         guestId: target.guestId,
         targetType: target.isGuest ? 'guest' : 'user',
@@ -833,7 +834,7 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
         targetUsername,
         'PLATFORM',
         data.reason,
-        undefined,
+        bannedUser.platformBanRef,
         'platform',
         { targetType: 'user', targetUsername },
       );
