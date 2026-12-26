@@ -1917,6 +1917,27 @@ export default function Room() {
         window.dispatchEvent(new CustomEvent('viewProfileInSidebar', { detail: report ? { username, report } : username }));
     }, []);
 
+    // Intercept both message links and preview cards before their click handlers.
+    useEffect(() => {
+        const openSharedProfile = (event: MouseEvent) => {
+            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+                event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
+            const link = event.target.closest('a[href]');
+            if (!(link instanceof HTMLAnchorElement) || link.hasAttribute('download')) return;
+            const url = new URL(link.href);
+            if (url.origin !== window.location.origin || url.username || url.password ||
+                !['/', '/room/general'].includes(url.pathname) || url.searchParams.size !== 1) return;
+            const name = url.searchParams.get('profile');
+            if (!name || !/^[A-Za-z0-9_-]{1,50}$/.test(name)) return;
+
+            event.preventDefault();
+            event.stopPropagation();
+            handleViewProfile(name);
+        };
+        document.addEventListener('click', openSharedProfile, true);
+        return () => document.removeEventListener('click', openSharedProfile, true);
+    }, [handleViewProfile]);
+
     const openedProfile = useRef('');
     useEffect(() => {
         const name = router.query.profile;

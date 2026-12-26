@@ -68,6 +68,8 @@ export default function Home() {
   const [appealing, setAppealing] = useState(false);
   const [reason, setReason] = useState('');
   const [appealResult, setAppealResult] = useState('');
+  const [profileLoginRequired, setProfileLoginRequired] = useState(false);
+  const openingProfile = redirectPath?.startsWith('/room/general?profile=') && router.query.appeal !== '1';
   const trimmedUsername = username.trim();
   const isUsernameValid = /^[A-Za-z0-9_-]{3,30}$/.test(trimmedUsername)
     && (isLoggedIn || trimmedUsername.length <= 20);
@@ -119,19 +121,23 @@ export default function Home() {
         setCountry(localStorage.getItem('country') || 'Unknown');
         setIsLoggedIn(true);
         setView('guest');
-        if (redirectPath) void router.replace(redirectPath);
+        if (redirectPath) void router.replace(redirectPath).catch(() => {
+          if (active) setProfileLoginRequired(true);
+        });
       } else if (status === 'expired') {
+        if (openingProfile) setProfileLoginRequired(true);
         localStorage.removeItem('registeredSession');
         localStorage.removeItem('username');
         setUsername('');
         setIsLoggedIn(false);
         setView(redirectPath ? 'login' : 'choice');
-      } else if (redirectPath && !savedUsername) {
+      } else if (redirectPath && (!savedUsername || openingProfile)) {
+        if (openingProfile) setProfileLoginRequired(true);
         setView('login');
       }
     })();
     return () => { active = false; };
-  }, [router.isReady, redirectPath, router.query.appeal]);
+  }, [router.isReady, redirectPath, router.query.appeal, openingProfile]);
 
   // Save a login reply and open the general room.
   const applyLoginData = (data: any) => {
@@ -490,6 +496,10 @@ export default function Home() {
       ))}
     </div>
   );
+
+  if (openingProfile && !profileLoginRequired) {
+    return <main role="status" className="grid min-h-screen place-items-center bg-gray-900 text-white">Opening profile…</main>;
+  }
 
   if (view === 'choice') {
     return (
