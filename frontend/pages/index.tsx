@@ -177,7 +177,7 @@ export default function Home() {
       const data = await response.json();
       if (!response.ok) throw new Error(typeof data.message === 'string' ? data.message : 'Unable to process this request.');
       const labels: Record<string, string> = {
-        none: 'No appeal found.', pending: 'Your appeal is awaiting review.',
+        none: 'No appeal found.', stale: 'This appeal is no longer actionable.', pending: 'Your appeal is awaiting review.',
         approved: 'Appeal approved. You can log in again.', rejected: 'Appeal rejected.',
       };
       setAppealResult([data.active ? 'Platform ban active.' : 'No active platform ban.', labels[data.status], data.note].filter(Boolean).join(' '));
