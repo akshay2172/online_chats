@@ -1,3 +1,4 @@
+import { AppealModule } from '../appeal/appeal.module';
 import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { AuthController } from './auth.controller';
@@ -21,6 +22,7 @@ import { ChatModule } from '../chat/chat.module';
 @Module({
   imports: [
     ChatModule,
+    AppealModule,
     MongooseModule.forFeature([
       { name: User.name, schema: UserSchema },
       { name: Message.name, schema: MessageSchema },
