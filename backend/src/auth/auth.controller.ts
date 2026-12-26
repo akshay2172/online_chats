@@ -72,7 +72,7 @@ export class AuthController {
     const appeal = body.reason === undefined
       ? await this.appeals.getMyAppeal(username)
       : await this.appeals.submitAppeal(username, body.reason);
-    return { status: appeal?.status || 'none', note: appeal?.adminNote || '' };
+    return { status: appeal?.status || 'none', note: appeal?.adminNote || '', active: await this.appeals.hasPlatformBan(username) };
   }
 
   @Post('signup')
