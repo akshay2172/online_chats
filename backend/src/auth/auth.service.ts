@@ -195,7 +195,7 @@ export class AuthService {
     };
   }
 
-  async login(email: string, password: string) {
+  private async verifyCredentials(email: string, password: string) {
     const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     const genericError = () => new UnauthorizedException('Invalid email or password');
     const failureKey = `login_failures:${createHash('sha256').update(normalizedEmail).digest('hex')}`;
@@ -221,6 +221,17 @@ export class AuthService {
     }
     await this.redis.del(failureKey);
 
+    return user;
+  }
+
+  // This path must never create a refresh session or issue chat credentials.
+  async identifyAppellant(email: string, password: string) {
+    const user = await this.verifyCredentials(email, password);
+    return user.username;
+  }
+
+  async login(email: string, password: string) {
+    const user = await this.verifyCredentials(email, password);
     // 🚫 Block globally banned users — Owner is always exempt
     const isOwner = isOwnerUsername(user.username);
     if (!isOwner && user.isPlatformBanned) {
