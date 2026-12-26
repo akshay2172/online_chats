@@ -59,6 +59,10 @@ export class User {
   @Prop({ default: false })
   isPlatformBanned: boolean;
 
+  // Match the moderation record even if the account is lifted and banned again.
+  @Prop({ type: String })
+  platformBanRef?: string;
+
   @Prop({ type: Date })
   platformSuspendedUntil?: Date;
 

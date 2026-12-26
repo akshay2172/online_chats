@@ -1,4 +1,7 @@
 // backend/src/appeal/appeal.module.ts
+import { ChatModule } from '../chat/chat.module';
+import { RoomBan, RoomBanSchema } from '../schemas/room-ban.schema';
+import { Room, RoomSchema } from '../schemas/room.schema';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { Appeal, AppealSchema } from '../schemas/appeal.schema';
@@ -9,7 +12,10 @@ import { AppealController } from './appeal.controller';
 
 @Module({
     imports: [
+        ChatModule,
         MongooseModule.forFeature([
+            { name: RoomBan.name, schema: RoomBanSchema },
+            { name: Room.name, schema: RoomSchema },
             { name: Appeal.name, schema: AppealSchema },
             { name: User.name, schema: UserSchema },
             { name: ModerationLog.name, schema: ModerationLogSchema },

@@ -5,6 +5,15 @@ export class SubmitAppealDto {
   @IsNotEmpty()
   @MaxLength(2000)
   reason: string;
+
+  @IsOptional()
+  @IsIn(['platform', 'room'])
+  banType?: 'platform' | 'room';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  roomName?: string;
 }
 
 export class ReviewAppealDto {

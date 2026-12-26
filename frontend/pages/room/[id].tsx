@@ -1,3 +1,4 @@
+import RoomAppeals from '../../components/RoomAppeals';
 // frontend/pages/room/[id].tsx
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/router';
@@ -205,6 +206,8 @@ export default function Room() {
     const lastRequestedJumpRef = useRef<string>('');
     const lastRequestedDMJumpRef = useRef<string>('');
     const [dmJumpTarget, setDmJumpTarget] = useState<{ conversationId: string; messageId: string; nonce: number } | null>(null);
+    const [deniedRoom, setDeniedRoom] = useState('');
+    useEffect(() => { setDeniedRoom(''); }, [id]);
     const [joinedRoom, setJoinedRoom] = useState<string | null>(null);
     const [dmConversationsLoaded, setDmConversationsLoaded] = useState(false);
     const [unreadMessageId, setUnreadMessageId] = useState<string | null>(null);
@@ -625,6 +628,7 @@ export default function Room() {
             }
             setActiveUsername(data.username);
             setJoinedRoom(data.room);
+            setDeniedRoom('');
             // Keep the URL clean: remove legacy identity query parameters.
             const cleanedQuery: Record<string, any> = { ...router.query };
             ['username', 'gender', 'country', 'avatar', 'id'].forEach(key => {
@@ -879,7 +883,8 @@ export default function Room() {
             }, 5000));
         };
         socket.on('userTyping', onUserTyping);
-        socket.on('error', ({ message }) => {
+        socket.on('error', ({ message, bannedRoom }) => {
+            if (bannedRoom) { setDeniedRoom(bannedRoom); return; }
             if (message === 'Invalid guest session.') {
                 // Drop the expired or mismatched guest token and create a fresh server session.
                 clearGuestSession();
@@ -930,7 +935,7 @@ export default function Room() {
             setRoomBans(prev => prev.filter(ban => ban.username !== u));
             socket.emit('getRoomBans', { room: id });
         });
-        socket.on('userBanned', ({ username: u, guestId, targetType, by: b, reason, duration, expiresAt }) => {
+        socket.on('userBanned', ({ room, username: u, guestId, targetType, by: b, reason, duration, expiresAt }) => {
             setRoomBans(prev => [
                 ...prev.filter(ban => !(ban.username === u && (!guestId || ban.guestId === guestId))),
                 {
@@ -948,6 +953,7 @@ export default function Room() {
             if (u === activeUsernameRef.current) {
                 setJoinedRoom(null);
         setPickerRoom('');
+                if (targetType !== 'guest') setDeniedRoom(room || id);
                 addToast(`You were banned from the room${b ? ` by ${b}` : ''}.`);
             }
         });
@@ -1990,6 +1996,19 @@ export default function Room() {
 
     return (
         <>
+            {deniedRoom && <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/60 p-4">
+                <section role="dialog" aria-modal="true" aria-labelledby="denied-title"
+                    className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-xl p-4"
+                    style={{ backgroundColor: 'var(--bg-primary)', color: 'var(--text-primary)' }}>
+                    <h2 id="denied-title" className="break-words text-lg font-semibold">Access denied · {deniedRoom}</h2>
+                    <p className="mt-1 text-sm">You are banned from this room. Other rooms remain available according to your permissions.</p>
+                    <RoomAppeals key={deniedRoom} roomName={deniedRoom} />
+                    <button type="button" className="rounded-lg border px-3 py-2" onClick={() => {
+                        setDeniedRoom('');
+                        if (deniedRoom === id) setIsSidebarOpen(true);
+                    }}>{deniedRoom === id ? 'Open menu' : 'Close'}</button>
+                </section>
+            </div>}
             <div className="fixed top-5 right-5 space-y-3 z-50">
                 {toasts.map((toast: any) => (
                     <UserToast

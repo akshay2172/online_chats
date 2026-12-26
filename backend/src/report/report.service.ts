@@ -1064,7 +1064,7 @@ export class ReportService {
         actionSideEffectsStarted = true;
         const result = await this.userModel.updateOne(
           { _id: target._id },
-          { $set: { isPlatformBanned: true }, $unset: { platformSuspendedUntil: 1 } },
+          { $set: { isPlatformBanned: true, platformBanRef: claimedReport._id.toString() }, $unset: { platformSuspendedUntil: 1 } },
         );
         if (result.matchedCount === 0) throw new NotFoundException('Reported user no longer exists.');
       }

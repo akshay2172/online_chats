@@ -1,3 +1,4 @@
+import RoomAppeals, { appealRequest } from './RoomAppeals';
 // frontend/components/SidebarMenu.tsx
 import { useState, useEffect } from 'react';
 import {
@@ -104,6 +105,7 @@ type PanelType =
     | 'viewUserProfile'
     | 'friends'
     | 'following'
+    | 'myRoomAppeals'
     | 'banAppeals'
     | 'moderationReports'
     | 'moderationLogs'
@@ -138,6 +140,11 @@ export default function SidebarMenu(props: SidebarMenuProps) {
     const [friendsTab, setFriendsTab] = useState<'list' | 'requests'>('list');
     const { darkMode, toggleDarkMode } = useDarkMode();
     const { t } = useLanguageRegion();
+    const canReviewAppeals = !props.isGuest && (
+        ['owner', 'admin', 'global_mod'].includes(props.currentUserGlobalRole || '') ||
+        ['owner', 'moderator'].includes(props.currentUserRole) ||
+        props.rooms.some(room => room.owner === props.username || room.moderators?.includes(props.username))
+    );
     const canAccessModerationReports = !props.isGuest && (
         ['owner', 'admin', 'global_mod'].includes(props.currentUserGlobalRole || '') ||
         ['owner', 'moderator'].includes(props.currentUserRole)
@@ -239,12 +246,13 @@ export default function SidebarMenu(props: SidebarMenuProps) {
             { icon: <AlertTriangle className="w-5 h-5" />, label: t('Report a Problem'), panel: 'report' },
             { icon: <Shield className="w-5 h-5" />, label: t('Terms & Privacy Policy'), panel: 'terms' },
             { icon: <Info className="w-5 h-5" />, label: t('About'), panel: 'about', dividerAfter: true },
+            ...(!props.isGuest ? [{ icon: <Ban className="w-5 h-5" />, label: 'My Room Appeals', panel: 'myRoomAppeals' as PanelType }] : []),
             ...(canManageProblemReports
                 ? [
-                    { icon: <Shield className="w-5 h-5" />, label: 'Ban Appeals', panel: 'banAppeals' as PanelType },
                     { icon: <ClipboardList className="w-5 h-5" />, label: t('Problem Reports Management'), panel: 'problemReportsAdmin' as PanelType },
                 ]
                 : []),
+            ...(canReviewAppeals ? [{ icon: <Shield className="w-5 h-5" />, label: 'Ban Appeals', panel: 'banAppeals' as PanelType }] : []),
             ...(canAccessModerationReports
                 ? [
                     { icon: <Shield className="w-5 h-5" />, label: t('Moderation Reports'), panel: 'moderationReports' as PanelType },
@@ -330,8 +338,10 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                     />
                 );
 
+            case 'myRoomAppeals':
+                return !props.isGuest ? <RoomAppeals /> : null;
             case 'banAppeals':
-                return canManageProblemReports ? <BanAppeals /> : null;
+                return canReviewAppeals ? <BanAppeals /> : null;
 
             case 'moderationReports':
                 return <ModerationReportsPanel roomName={props.currentRoom} />;
@@ -983,28 +993,19 @@ export default function SidebarMenu(props: SidebarMenuProps) {
 
 
 
-type PendingAppeal = { _id: string; username: string; bannedBy: string; reason: string; createdAt: string };
+type PendingAppeal = {
+    banType: 'room' | 'platform'; roomName?: string; banLogId?: string; banReason?: string;
+    canReview: boolean; blocked?: string; expiresAt?: string; stale?: boolean;
+    _id: string; username: string; bannedBy: string; reason: string; createdAt: string };
 
 function BanAppeals() {
     const [items, setItems] = useState<PendingAppeal[]>([]);
     const [busy, setBusy] = useState(true);
     const [error, setError] = useState('');
-    const api = (process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_SOCKET_URL || 'http://localhost:3001').replace(/\/+$/, '') + '/appeals';
-
-    const request = async (path: string, body?: object) => {
-        const response = await fetch(api + path, {
-            credentials: 'include', cache: 'no-store',
-            ...(body ? { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(typeof data.message === 'string' ? data.message : 'Unable to process appeals.');
-        return data;
-    };
-
     const load = async () => {
         setError('');
         setBusy(true);
-        try { setItems(await request('?status=pending')); }
+        try { setItems(await appealRequest('?status=pending')); }
         catch (e) { setError(e instanceof Error ? e.message : 'Unable to load appeals.'); }
         finally { setBusy(false); }
     };
@@ -1012,13 +1013,13 @@ function BanAppeals() {
 
     const decide = async (item: PendingAppeal, decision: 'approved' | 'rejected') => {
         const action = decision === 'approved' ? 'Approve and unban' : 'Reject appeal for';
-        const adminNote = window.prompt(action + ' @' + item.username + '? Optional message visible to the applicant.');
+        const adminNote = window.prompt(action + ' @' + item.username + (item.roomName ? ' in ' + item.roomName : ' on the platform') + '? Optional message visible to the applicant.');
         if (adminNote === null) return;
         if (adminNote.length > 2000) return setError('Use up to 2,000 characters.');
         setBusy(true);
         setError('');
         try {
-            await request('/' + encodeURIComponent(item._id) + '/review', { decision, adminNote });
+            await appealRequest('/' + encodeURIComponent(item._id) + '/review', 'PATCH', { decision, adminNote });
             setItems(previous => previous.filter(row => row._id !== item._id));
         } catch (e) { setError(e instanceof Error ? e.message : 'Unable to review this appeal.'); }
         finally { setBusy(false); }
@@ -1029,13 +1030,16 @@ function BanAppeals() {
         {error && <p role="alert" className="break-words text-red-500">{error}</p>}
         {!busy && !error && !items.length && <p>No pending appeals.</p>}
         {items.map(item => <article className="space-y-3 rounded-xl border p-4" key={item._id}>
-            <strong>@{item.username}</strong>
+            <strong>{item.banType === 'room' ? 'Room · ' + item.roomName : 'Platform'} · @{item.username}</strong>
+            <p className="break-all text-xs">Ban record {item.banLogId || 'unavailable'}</p>
+            {item.banReason && <p className="break-words">Ban reason — {item.banReason}</p>}
+            {item.expiresAt && <p>Expires {new Date(item.expiresAt).toLocaleString()}</p>}
             <p className="text-xs">Banned by {item.bannedBy} · Appealed {new Date(item.createdAt).toLocaleDateString()}</p>
             <p className="whitespace-pre-wrap break-words">{item.reason}</p>
-            <div className="flex flex-wrap gap-3">
+            {item.canReview ? <div className="flex flex-wrap gap-3">
                 <button type="button" disabled={busy} className="rounded-lg bg-blue-600 px-3 py-2 text-white" onClick={() => decide(item, 'approved')}>Approve and unban</button>
                 <button type="button" disabled={busy} className="rounded-lg border px-3 py-2" onClick={() => decide(item, 'rejected')}>Reject</button>
-            </div>
+            </div> : <p role="status">{item.blocked}</p>}
         </article>)}
     </section>;
 }

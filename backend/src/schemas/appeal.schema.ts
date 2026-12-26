@@ -12,6 +12,19 @@ export class Appeal {
     @Prop({ required: true, index: true })
     username: string;
 
+    // Legacy rows are platform appeals. Keep the existing string log IDs.
+    @Prop({ type: String, enum: ['platform', 'room'], default: 'platform' })
+    banType: 'platform' | 'room';
+
+    @Prop({ type: String, required: function (this: Appeal) { return this.banType === 'room'; } })
+    roomName?: string;
+
+    @Prop({ type: String })
+    roomId?: string;
+
+    @Prop({ type: String })
+    roomBanId?: string;
+
     /** The user's explanation of why they should be unbanned */
     @Prop({ required: true })
     reason: string;
@@ -23,7 +36,7 @@ export class Appeal {
     @Prop({ type: String })
     banLogId?: string;
 
-    /** Who originally issued the global ban (from moderation log) */
+    /** Who originally issued the ban (from moderation log) */
     @Prop({ type: String })
     bannedBy?: string;
 
@@ -42,8 +55,8 @@ export class Appeal {
 
 export const AppealSchema = SchemaFactory.createForClass(Appeal);
 
-AppealSchema.index({ username: 1 }, {
-    unique: true, partialFilterExpression: { status: 'pending' }, name: 'one_pending_appeal',
+AppealSchema.index({ username: 1, banLogId: 1 }, {
+    unique: true, partialFilterExpression: { status: 'pending' }, name: 'one_pending_appeal_per_ban',
 });
 AppealSchema.index({ status: 1 });
 AppealSchema.index({ createdAt: -1 });
