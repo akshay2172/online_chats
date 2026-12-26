@@ -309,6 +309,18 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
           : { targetType: 'user', targetUsername: username },
       );
 
+      // The denial dialog immediately requests the matching moderation record.
+      await this.chatService.logModerationAction(
+        'ban',
+        moderator,
+        username,
+        room,
+        data.reason,
+        ban._id.toString(),
+        'room',
+        this.moderationLogDetails(target, roomDoc, ban.expiresAt),
+      );
+
       const targetSocketIds = (await this.chatService.getUsersInRoom(room))
         .filter(user => target.isGuest
           ? (target.guestId ? user.guestId === target.guestId : user.name === username)
@@ -355,16 +367,6 @@ export abstract class ChatGatewayModerationHandlers extends ChatGatewayMessageHa
           data.duration,
         );
       }
-      await this.chatService.logModerationAction(
-        'ban',
-        moderator,
-        username,
-        room,
-        data.reason,
-        ban._id.toString(),
-        'room',
-        this.moderationLogDetails(target, roomDoc, ban.expiresAt),
-      );
       client.emit('moderationSuccess', {
         action: 'ban',
         username,
