@@ -569,7 +569,8 @@ export class ChatService implements OnModuleInit {
   async banUserPlatform(username: string, isBanned: boolean): Promise<UserDocument | null> {
     return await this.userModel.findOneAndUpdate(
       { username },
-      { isPlatformBanned: isBanned },
+      isBanned ? { $set: { isPlatformBanned: true, platformBanRef: randomUUID() } }
+        : { $set: { isPlatformBanned: false }, $unset: { platformBanRef: 1 } },
       { new: true }
     );
   }
