@@ -141,7 +141,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
         isGuest ? guestIdentity?.guestId : undefined,
       );
       if (isBanned) {
-        client.emit('error', { message: 'You are banned from this room' });
+        client.emit('error', { message: 'You are banned from this room', bannedRoom: isGuest ? undefined : room });
         return;
       }
 
@@ -557,7 +557,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       // Check room-level ban
       const isBanned = await this.chatService.isUserBanned(room.name, username);
       if (isBanned) {
-        client.emit('error', { message: 'You are banned from this room' });
+        client.emit('error', { message: 'You are banned from this room', bannedRoom: room.name });
         return;
       }
 
