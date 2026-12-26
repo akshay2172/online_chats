@@ -115,7 +115,7 @@ const getStatusColor = (status?: string) => {
 
 export default function DMFloatingCard({
     isOpen, onClose, onMinimize, currentUser, currentDisplayName, conversations, activeDMConversation,
-    dmMessages, dmUnreadTotal, onStartDM, onSendDMMessage, onDeleteDM,
+    dmMessages: allMessages, dmUnreadTotal, onStartDM, onSendDMMessage, onDeleteDM,
     onMarkDMAsRead, onLoadDMMessages, onViewProfile, onReactDM, onDeleteDMMessage,
     onEditDMMessage, onSendDMGif, onDMFileUpload, blockedInfo, onClearBlockedInfo,
     onPinDMMessage, onUnpinDMMessage, onReportDMMessage, onSendDMSticker,
@@ -124,6 +124,11 @@ export default function DMFloatingCard({
     const [isMinimized, setIsMinimized] = useState(false);
     const [search, setSearch] = useState('');
     const [activeChat, setActiveChat] = useState<DMConversation | null>(null);
+
+    const dmMessages = React.useMemo(
+        () => allMessages.filter(message => message.conversationId === activeChat?._id),
+        [allMessages, activeChat?._id],
+    );
 
     // Input states
     const [messageText, setMessageText] = useState('');
@@ -657,7 +662,7 @@ export default function DMFloatingCard({
                                         <span className="truncate">{conv.otherUser.displayName || conv.otherUser.username}</span>
                                     </span>
                                     <span className="text-[10px] shrink-0 ml-2" style={{ color: 'var(--text-muted)' }}>
-                                        {formatRelativeTimestamp(conv.lastMessageAt)}
+                                        {conv.lastMessageAt ? formatRelativeTimestamp(conv.lastMessageAt) : null}
                                     </span>
                                 </div>
                                 <div className="flex items-center gap-1.5 overflow-hidden">
@@ -665,7 +670,7 @@ export default function DMFloatingCard({
                                         <CheckCheck className="w-3 h-3 shrink-0" style={{ color: 'var(--accent-color)' }} />
                                     )}
                                     <p className="text-xs truncate max-w-[120px]" style={{ color: conv.unreadCount > 0 ? 'var(--text-primary)' : 'var(--text-secondary)', fontWeight: conv.unreadCount > 0 ? 600 : 400 }}>
-                                        {conv.lastMessage || 'Sent a file'}
+                                        {conv.lastMessage || (conv.lastMessageSender ? 'Sent a file' : 'No messages')}
                                     </p>
                                 </div>
                             </div>
