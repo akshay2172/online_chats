@@ -341,3 +341,26 @@ test('cleanup respects unilateral clears, the earlier DM boundary and reported m
     conversationId: 'thread', createdAt: { $lte: earlier }, isReported: { $ne: true }, isDeleted: false,
   }]);
 });
+
+test('DM clear keeps the conversation and delete hides it only for the participant', async () => {
+  const service = Object.create(ChatService.prototype);
+  const id = 'a'.repeat(24);
+  const writes = [];
+  service.dmConversationModel = {
+    exists: async filter => filter._id === id && filter.participants === 'alice',
+    updateOne: async (filter, update) => writes.push({ filter, update }),
+  };
+  const through = new Date();
+  service.clearHistory = async (kind, chat, actor) => {
+    assert.deepEqual([kind, chat, actor], ['dm', id, 'alice']);
+    return through;
+  };
+  await service.clearDMHistory(id, 'alice', false);
+  await service.clearDMHistory(id, 'alice', true);
+  await assert.rejects(service.clearDMHistory(id, 'other', true));
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0].update, { $set: { 'unreadCount.alice': 0 } });
+  assert.deepEqual(writes[1].update.$addToSet, { deletedBy: 'alice' });
+  assert.equal(writes[1].filter.participants, 'alice');
+  assert.equal(writes[1].filter.$or[0].lastMessageAt.$lte, through);
+});
