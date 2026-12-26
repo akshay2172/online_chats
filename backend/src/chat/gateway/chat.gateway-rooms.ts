@@ -630,7 +630,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       if (identity?.type !== 'access' || !identity.userId) throw new Error('Authentication required');
       const access = await this.authorizeRoomAccess(client, name);
       const actor = await this.chatService.getUserById(identity.userId);
-      if (!access || !actor || actor.username !== access.username ||
+      if (!access || !actor || actor.username !== access.username || await this.chatService.isPlatformBanned(actor.username) ||
           (everyone && !this.canClearRoom(access.room, actor))) throw new Error('Access denied');
       const through = await this.chatService.clearHistory('room', access.name, actor.username, everyone);
       const targets = everyone ? access.name : [client.id, ...await this.chatService.getUserSocketIds(actor.username)];
