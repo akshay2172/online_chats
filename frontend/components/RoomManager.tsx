@@ -160,6 +160,7 @@ export default function RoomManager({
 
   const handleDeleteRoom = () => {
     if (!deleteConfirmRoom || isDeletingRoom) return;
+    if (window.prompt(`Type "${deleteConfirmRoom.name}" to delete this room for everyone.`) !== deleteConfirmRoom.name) return;
     setIsDeletingRoom(true);
     onDeleteRoom(deleteConfirmRoom.id);
     setDeleteConfirmRoom(null);
@@ -233,7 +234,11 @@ export default function RoomManager({
   const canDeleteRoom = (room: Room) => {
     if (!currentUser || isGuest) return false;
     if (room.isSystemRoom || /^general$/i.test(room.name)) return false;
-    if (userRole === 'owner' || room.owner === currentUser) return true;
+    return userRole === 'owner' || room.owner === currentUser;
+  };
+
+  const canManageRoom = (room: Room) => {
+    if (canDeleteRoom(room)) return true;
     const isMember = room.members?.includes(currentUser);
     const hasRoomAdminRole = room.moderators?.includes(currentUser);
     const isPlatformStaff = userRole === 'admin' || userRole === 'global_mod';
@@ -243,7 +248,7 @@ export default function RoomManager({
   const canEditRoom = (room: Room) => {
     if (!currentUser || isGuest || !onUpdateRoom) return false;
     if (room.isSystemRoom || /^general$/i.test(room.name)) return userRole === 'admin' || userRole === 'owner';
-    return canDeleteRoom(room);
+    return canManageRoom(room);
   };
 
   const canManageRoom = (room: Room) => {
