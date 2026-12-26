@@ -798,3 +798,42 @@ test('SECURITY: DTO validation rejects unknown fields, wrong types, invalid enum
     reporterId: 'another-user',
   }), BadRequestException);
 });
+
+test('appeal verification checks the password without issuing a chat session', async () => {
+  const service = makeAuthService({ user: { username: 'alice', isPlatformBanned: true } });
+  service.verifyPassword = async supplied => supplied === 'valid';
+  service.createRefreshSession = async () => assert.fail('An appeal cannot sign in');
+  await assert.rejects(service.identifyAppellant('alice@example.org', 'wrong'), UnauthorizedException);
+  assert.equal(await service.identifyAppellant('alice@example.org', 'valid'), 'alice');
+  await assert.rejects(service.login('alice@example.org', 'valid'), ForbiddenException);
+});
+
+test('appeal submissions reject empty text, active accounts and duplicate pending requests', async () => {
+  const { AppealService } = require('../src/appeal/appeal.service');
+  const service = new AppealService({ findOne: async () => ({ status: 'pending' }) },
+    { findOne: async ({ username }) => ({ isPlatformBanned: username === 'restricted' }) }, {});
+  await assert.rejects(service.submitAppeal('restricted', '   '), BadRequestException);
+  await assert.rejects(service.submitAppeal('active', 'Please review'), BadRequestException);
+  await assert.rejects(service.submitAppeal('restricted', 'Please review'), /pending appeal/);
+});
+
+test('appeal decisions require an independent active admin and an unclaimed appeal', async () => {
+  const { AppealService } = require('../src/appeal/appeal.service');
+  let unbans = 0;
+  const appeal = { username: 'alice', bannedBy: 'issuer', status: 'pending' };
+  const service = new AppealService({
+    findById: async () => appeal,
+    findOneAndUpdate: async () => null,
+  }, {
+    findOne: async ({ username }) => ({ globalRole: username === 'member' ? 'user' : 'admin', isPlatformBanned: username === 'blocked' }),
+    updateOne: async () => { unbans++; },
+  }, { findOne: () => ({ sort: async () => null }) });
+  for (const actor of ['member', 'issuer', 'alice', 'blocked']) {
+    await assert.rejects(service.reviewAppeal('id', actor, 'approved'), ForbiddenException);
+  }
+  await assert.rejects(service.reviewAppeal('id', 'independent', 'approved'), BadRequestException);
+  assert.equal(unbans, 0);
+  service.appealModel.findOneAndUpdate = async () => ({ ...appeal, status: 'approved' });
+  await service.reviewAppeal('id', 'independent', 'approved');
+  assert.equal(unbans, 1);
+});
