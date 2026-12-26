@@ -1079,6 +1079,8 @@ export default function Room() {
         socket.on('roomHistoryCleared', ({ room, through }) => {
             resetSearch();
             if (room !== id) return;
+            roomHistoryOffsetRef.current = 0;
+            setHasMoreRoomMessages(false);
             const newer = (msg: any) => new Date(msg.createdAt || msg.timestamp) > new Date(through);
             setMessages(prev => prev.filter(newer));
             setPinnedMessages(prev => prev.filter(newer));
