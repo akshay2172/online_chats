@@ -237,14 +237,6 @@ export default function RoomManager({
     return userRole === 'owner' || room.owner === currentUser;
   };
 
-  const canManageRoom = (room: Room) => {
-    if (canDeleteRoom(room)) return true;
-    const isMember = room.members?.includes(currentUser);
-    const hasRoomAdminRole = room.moderators?.includes(currentUser);
-    const isPlatformStaff = userRole === 'admin' || userRole === 'global_mod';
-    return !!isMember && (hasRoomAdminRole || isPlatformStaff);
-  };
-
   const canEditRoom = (room: Room) => {
     if (!currentUser || isGuest || !onUpdateRoom) return false;
     if (room.isSystemRoom || /^general$/i.test(room.name)) return userRole === 'admin' || userRole === 'owner';
@@ -252,7 +244,7 @@ export default function RoomManager({
   };
 
   const canManageRoom = (room: Room) => {
-    if (!currentUser) return false;
+    if (!currentUser || isGuest) return false;
     if (userRole === 'owner') return true;
     if (room.owner === currentUser) return true;
     const isMember = room.members?.includes(currentUser);
