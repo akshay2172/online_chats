@@ -187,6 +187,27 @@ export default function DMFloatingCard({
         onClearBlockedInfo?.();
     };
 
+    useEffect(() => {
+        const reset = ({ conversationId }: { conversationId: string }) => {
+            if (activeChat?._id !== conversationId) return;
+            setReplyTo(null);
+            setEditingMessageId(null);
+            setShowPinned(false);
+            setShowDMSearch(false);
+            setDmSearchQuery('');
+        };
+        const remove = (data: { conversationId: string }) => {
+            reset(data);
+            if (activeChat?._id === data.conversationId) setActiveChat(null);
+        };
+        socket.on('dmConversationCleared', reset);
+        socket.on('dmConversationDeleted', remove);
+        return () => {
+            socket.off('dmConversationCleared', reset);
+            socket.off('dmConversationDeleted', remove);
+        };
+    }, [activeChat?._id]);
+
     const handleMinimizeToggle = () => {
         setIsMinimized(!isMinimized);
         if (onMinimize) onMinimize();
@@ -771,11 +792,11 @@ export default function DMFloatingCard({
                                             { label: 'Pinned Messages', disabled: !pinnedMessages.length, action: () => setShowPinned(true) },
                                             ...(appearance.current?.canEdit ? [{ label: 'Chat Appearance', action: () => setPickerId(activeChat._id) }] : []),
                                             { label: 'Clear Chat', action: () => {
-                                                if (window.confirm('Remove this conversation from your list?')) {
-                                                    onDeleteDM(activeChat._id);
-                                                    handleBackToChats();
+                                                if (window.confirm('Clear your message history? The chat will stay in your list. This cannot be undone.')) {
+                                                    socket.emit('clearDMConversation', { conversationId: activeChat._id });
                                                 }
                                             } },
+                                            { label: 'Delete Chat', action: () => onDeleteDM(activeChat._id) },
                                             { label: 'Report User', action: () => onViewProfile?.(activeChat.otherUser.username, true) },
                                         ].map(item => (
                                             <button key={item.label} type="button" disabled={'disabled' in item && !!item.disabled}
