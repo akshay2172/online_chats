@@ -250,7 +250,7 @@ export abstract class ChatGatewayBase implements OnGatewayInit, OnGatewayDisconn
   ) {
     const access = await this.authorizeRoomAccess(client, requestedRoom, options);
     if (!access) return null;
-    const message = await this.chatService.getMessageById(messageId);
+    const message = await this.chatService.getMessageById(messageId, access.username);
     if (!message || message.room !== access.name) return null;
     return { ...access, message };
   }

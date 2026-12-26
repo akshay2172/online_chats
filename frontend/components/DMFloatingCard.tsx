@@ -115,7 +115,7 @@ const getStatusColor = (status?: string) => {
 
 export default function DMFloatingCard({
     isOpen, onClose, onMinimize, currentUser, currentDisplayName, conversations, activeDMConversation,
-    dmMessages, dmUnreadTotal, onStartDM, onSendDMMessage, onDeleteDM,
+    dmMessages: allMessages, dmUnreadTotal, onStartDM, onSendDMMessage, onDeleteDM,
     onMarkDMAsRead, onLoadDMMessages, onViewProfile, onReactDM, onDeleteDMMessage,
     onEditDMMessage, onSendDMGif, onDMFileUpload, blockedInfo, onClearBlockedInfo,
     onPinDMMessage, onUnpinDMMessage, onReportDMMessage, onSendDMSticker,
@@ -124,6 +124,11 @@ export default function DMFloatingCard({
     const [isMinimized, setIsMinimized] = useState(false);
     const [search, setSearch] = useState('');
     const [activeChat, setActiveChat] = useState<DMConversation | null>(null);
+
+    const dmMessages = React.useMemo(
+        () => allMessages.filter(message => message.conversationId === activeChat?._id),
+        [allMessages, activeChat?._id],
+    );
 
     // Input states
     const [messageText, setMessageText] = useState('');
@@ -186,6 +191,27 @@ export default function DMFloatingCard({
         setDmSearchQuery('');
         onClearBlockedInfo?.();
     };
+
+    useEffect(() => {
+        const reset = ({ conversationId }: { conversationId: string }) => {
+            if (activeChat?._id !== conversationId) return;
+            setReplyTo(null);
+            setEditingMessageId(null);
+            setShowPinned(false);
+            setShowDMSearch(false);
+            setDmSearchQuery('');
+        };
+        const remove = (data: { conversationId: string }) => {
+            reset(data);
+            if (activeChat?._id === data.conversationId) setActiveChat(null);
+        };
+        socket.on('dmConversationCleared', reset);
+        socket.on('dmConversationDeleted', remove);
+        return () => {
+            socket.off('dmConversationCleared', reset);
+            socket.off('dmConversationDeleted', remove);
+        };
+    }, [activeChat?._id]);
 
     const handleMinimizeToggle = () => {
         setIsMinimized(!isMinimized);
@@ -636,7 +662,7 @@ export default function DMFloatingCard({
                                         <span className="truncate">{conv.otherUser.displayName || conv.otherUser.username}</span>
                                     </span>
                                     <span className="text-[10px] shrink-0 ml-2" style={{ color: 'var(--text-muted)' }}>
-                                        {formatRelativeTimestamp(conv.lastMessageAt)}
+                                        {conv.lastMessageAt ? formatRelativeTimestamp(conv.lastMessageAt) : null}
                                     </span>
                                 </div>
                                 <div className="flex items-center gap-1.5 overflow-hidden">
@@ -644,7 +670,7 @@ export default function DMFloatingCard({
                                         <CheckCheck className="w-3 h-3 shrink-0" style={{ color: 'var(--accent-color)' }} />
                                     )}
                                     <p className="text-xs truncate max-w-[120px]" style={{ color: conv.unreadCount > 0 ? 'var(--text-primary)' : 'var(--text-secondary)', fontWeight: conv.unreadCount > 0 ? 600 : 400 }}>
-                                        {conv.lastMessage || 'Sent a file'}
+                                        {conv.lastMessage || (conv.lastMessageSender ? 'Sent a file' : 'No messages')}
                                     </p>
                                 </div>
                             </div>
@@ -771,11 +797,11 @@ export default function DMFloatingCard({
                                             { label: 'Pinned Messages', disabled: !pinnedMessages.length, action: () => setShowPinned(true) },
                                             ...(appearance.current?.canEdit ? [{ label: 'Chat Appearance', action: () => setPickerId(activeChat._id) }] : []),
                                             { label: 'Clear Chat', action: () => {
-                                                if (window.confirm('Remove this conversation from your list?')) {
-                                                    onDeleteDM(activeChat._id);
-                                                    handleBackToChats();
+                                                if (window.confirm('Clear your message history? The chat will stay in your list. This cannot be undone.')) {
+                                                    socket.emit('clearDMConversation', { conversationId: activeChat._id });
                                                 }
                                             } },
+                                            { label: 'Delete Chat', action: () => onDeleteDM(activeChat._id) },
                                             { label: 'Report User', action: () => onViewProfile?.(activeChat.otherUser.username, true) },
                                         ].map(item => (
                                             <button key={item.label} type="button" disabled={'disabled' in item && !!item.disabled}

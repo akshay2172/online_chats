@@ -26,7 +26,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
 
       const pageSize = 100;
       const skip = Math.max(0, Math.floor(data.skip || 0));
-      const page = await this.chatService.getMessages(access.name, pageSize + 1, skip);
+      const page = await this.chatService.getMessages(access.name, pageSize + 1, skip, access.username);
       ack?.({
         success: true,
         messages: page.slice(0, pageSize).reverse(),
@@ -242,10 +242,10 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
       if (!isGuest) await this.chatService.updateUserStatus(username, 'online');
 
       // Load Messages & Data
-      const messages = await this.chatService.getMessages(room, 100);
+      const messages = await this.chatService.getMessages(room, 100, 0, username);
       client.emit('loadMessages', messages.reverse());
 
-      const pinnedMessages = await this.chatService.getPinnedMessages(room);
+      const pinnedMessages = await this.chatService.getPinnedMessages(room, username);
       client.emit('loadPinnedMessages', pinnedMessages);
 
       if (!isGuest) {
@@ -269,6 +269,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
 
       // Emit room info for the client
       if (roomDoc) {
+        client.emit('historyPermission', { room, allowed: !!authenticatedUser && this.canClearRoom(roomDoc, authenticatedUser) });
         client.emit('roomInfo', {
           name: roomDoc.name,
           displayName: roomDoc.displayName || roomDoc.name,
@@ -573,6 +574,7 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
 
       // Now join the room
       client.join(room.name);
+      client.emit('historyPermission', { room: room.name, allowed: this.canClearRoom(room, authenticatedUser) });
       // Registered profile details come from the database, never from the payload.
       const displayName = authenticatedUser.displayName || authenticatedUser.username || username;
 
@@ -605,6 +607,40 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
   }
 
 
+  private canClearRoom(room: { name: string; isSystemRoom?: boolean; createdBy?: string },
+    actor: { username: string; globalRole?: string }) {
+    const system = room.isSystemRoom || /^general$/i.test(room.name);
+    return this.chatService.isOwner?.(actor.username) || actor.globalRole === 'admin'
+      || (!system && room.createdBy === actor.username);
+  }
+
+  @SubscribeMessage('clearRoomHistory')
+  clearMyRoom(@MessageBody() data: Dto.RoomDto, @ConnectedSocket() client: AuthenticatedSocket) {
+    return this.clearRoomFor(client, data.room, false);
+  }
+
+  @SubscribeMessage('clearRoomForEveryone')
+  clearSharedRoom(@MessageBody() data: Dto.RoomDto, @ConnectedSocket() client: AuthenticatedSocket) {
+    return this.clearRoomFor(client, data.room, true);
+  }
+
+  private async clearRoomFor(client: AuthenticatedSocket, name: string, everyone: boolean) {
+    try {
+      const identity = client.data.user;
+      if (identity?.type !== 'access' || !identity.userId) throw new Error('Authentication required');
+      const access = await this.authorizeRoomAccess(client, name);
+      const actor = await this.chatService.getUserById(identity.userId);
+      if (!access || !actor || actor.username !== access.username || await this.chatService.isPlatformBanned(actor.username) ||
+          (everyone && !this.canClearRoom(access.room, actor))) throw new Error('Access denied');
+      const through = await this.chatService.clearHistory('room', access.name, actor.username, everyone);
+      const targets = everyone ? access.name : [client.id, ...await this.chatService.getUserSocketIds(actor.username)];
+      this.server.to(targets).emit('roomHistoryCleared', { room: access.name, through });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'clearRoomHistory', user: client.data.user?.username });
+      client.emit('error', { message: 'Unable to clear room history.' });
+    }
+  }
+
   @SubscribeMessage('deleteRoom')
   async handleDeleteRoom(
     @MessageBody() data: Dto.DeleteRoomDto,
@@ -636,21 +672,21 @@ export abstract class ChatGatewayRoomHandlers extends ChatGatewayBase {
 
       // ðŸ‘‘ Owner can delete ANY room regardless of ownership
       const isPlatformOwner = this.chatService.isOwner(requestUser);
-      const isRoomMember = room.members?.includes(requestUser) || room.createdBy === requestUser;
-      const isRoomModerator = room.moderators?.includes(requestUser);
-      const isPlatformStaff = actor.globalRole === 'admin' || actor.globalRole === 'global_mod';
-      const canDelete = isPlatformOwner || room.createdBy === requestUser
-        || (isRoomMember && (isPlatformStaff || isRoomModerator));
+      const canDelete = isPlatformOwner || room.createdBy === requestUser;
       if (!canDelete) {
-        client.emit('error', { message: 'You can delete only rooms you created or rooms you manage as a member.' });
+        client.emit('error', { message: 'Only the room creator or platform owner can delete this room.' });
         return;
       }
 
-      await this.chatService.deleteRoom(data.roomId);
+      if (!await this.chatService.deleteRoom(data.roomId)) {
+        client.emit('error', { message: 'Room unavailable.' });
+        return;
+      }
 
       const deletedPayload = { roomId: data.roomId, name: room.name };
       this.server.to(room.name).emit('roomDeleted', deletedPayload);
-      client.emit('roomDeleted', deletedPayload);
+      if (!client.rooms.has(room.name)) client.emit('roomDeleted', deletedPayload);
+      this.server.in(room.name).socketsLeave(room.name);
       this.server.emit('roomListUpdated', (await this.chatService.getAllPublicRooms()).map(publicRoom => this.serializeRoom(publicRoom)));
 
       // Refresh the room list and the created-room count for every member.

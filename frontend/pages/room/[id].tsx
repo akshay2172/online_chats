@@ -172,6 +172,7 @@ export default function Room() {
     const activeUsernameRef = useRef(activeUsername);
     const notificationModeRef = useRef<MessageNotificationMode>('all');
 
+    const [clearableRoom, setClearableRoom] = useState('');
     const [messages, setMessages] = useState<Message[]>([]);
     const roomHistoryOffsetRef = useRef(0);
     const [hasMoreRoomMessages, setHasMoreRoomMessages] = useState(false);
@@ -1070,12 +1071,32 @@ export default function Room() {
         socket.on('dmConversationUpdated', () => {
             socket.emit('getDMConversations');
         });
+        const resetSearch = () => {
+            clearSearchSession(activeUsernameRef.current);
+            setSearchResults([]);
+            setShowSearch(false);
+        };
+        socket.on('historyPermission', ({ room, allowed }) => setClearableRoom(allowed ? room : ''));
+        socket.on('roomHistoryCleared', ({ room, through }) => {
+            resetSearch();
+            if (room !== id) return;
+            roomHistoryOffsetRef.current = 0;
+            setHasMoreRoomMessages(false);
+            const newer = (msg: any) => new Date(msg.createdAt || msg.timestamp) > new Date(through);
+            setMessages(prev => prev.filter(newer));
+            setPinnedMessages(prev => prev.filter(newer));
+            setReplyingTo(null);
+        });
+        const clearDM = ({ conversationId, through }: { conversationId: string; through: string }) => {
+            resetSearch();
+            setDmMessages(prev => prev.filter(m => m.conversationId !== conversationId || new Date(m.createdAt) > new Date(through)));
+            socket.emit('getDMConversations');
+        };
+        socket.on('dmConversationCleared', clearDM);
         socket.on('dmConversationDeleted', (data: any) => {
+            clearDM(data);
             setDmConversations(prev => prev.filter(c => c._id !== data.conversationId));
-            if (activeDMConversation?._id === data.conversationId) {
-                setActiveDMConversation(null);
-                setDmMessages([]);
-            }
+            if (activeDMConversationRef.current?._id === data.conversationId) setActiveDMConversation(null);
         });
         socket.on('dmRead', (data: any) => {
             setDmConversations(prev => {
@@ -1231,6 +1252,9 @@ export default function Room() {
             socket.off('dmMessagesLoaded');
             socket.off('dmConversationUpdated');
             socket.off('dmConversationDeleted');
+            socket.off('dmConversationCleared');
+            socket.off('historyPermission');
+            socket.off('roomHistoryCleared');
             socket.off('dmRead');
             socket.off('avatarUpdated');
             socket.off('userProfileData');
@@ -1513,7 +1537,7 @@ export default function Room() {
             query: searchQueryText,
             filters: searchFilters,
             scope: searchScope,
-            results: searchResults,
+            results: [],
             hasMore: searchHasMore,
             scrollTop: searchScrollTop,
             target: searchTarget,
@@ -1535,7 +1559,7 @@ export default function Room() {
             setSearchQueryText(saved.query || '');
             setSearchFilters(saved.filters || {});
             setSearchScope(saved.scope || 'conversation');
-            setSearchResults(Array.isArray(saved.results) ? saved.results : []);
+            setSearchResults([]);
             setSearchHasMore(Boolean(saved.hasMore));
             setSearchScrollTop(Number(saved.scrollTop) || 0);
             setSearchTarget(saved.target || { type: 'room', id, label: id });
@@ -1725,6 +1749,7 @@ export default function Room() {
     }, []);
 
     const handleDeleteDMConversation = useCallback((conversationId: string) => {
+        if (!window.confirm('Clear your history and remove this chat from your list? This cannot be undone. The other person keeps their copy.')) return;
         socket.emit('deleteDMConversation', { conversationId });
     }, []);
 
@@ -2232,6 +2257,29 @@ export default function Room() {
                                         )}
                                     </div>
                                 </div>
+
+                                {!isGuest && (
+                                    <details className="relative shrink-0">
+                                        <summary aria-label="Room history options" className="cursor-pointer list-none p-2 text-xl">⋮</summary>
+                                        <div className="absolute right-0 top-full z-50 w-56 rounded-xl border p-1 shadow-xl theme-menu"
+                                            style={{ backgroundColor: 'var(--bg-primary)' }}>
+                                            <button type="button" className="block w-full p-3 text-left text-sm" onClick={event => {
+                                                event.currentTarget.closest('details')?.removeAttribute('open');
+                                                if (window.confirm('Clear room history only for you? This cannot be undone.')) {
+                                                    socket.emit('clearRoomHistory', { room: id });
+                                                }
+                                            }}>Clear Chat for Me</button>
+                                            {clearableRoom === id && (
+                                                <button type="button" className="block w-full p-3 text-left text-sm text-red-500" onClick={event => {
+                                                    event.currentTarget.closest('details')?.removeAttribute('open');
+                                                    if (window.prompt(`Clear chat for everyone? Type "${id}" to confirm. This cannot be undone.`) === id) {
+                                                        socket.emit('clearRoomForEveryone', { room: id });
+                                                    }
+                                                }}>Clear Chat for Everyone</button>
+                                            )}
+                                        </div>
+                                    </details>
+                                )}
 
                                 {!isGuest && (
                                     <button

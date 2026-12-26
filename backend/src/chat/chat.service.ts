@@ -121,6 +121,9 @@ export class ChatService implements OnModuleInit {
     @Optional() private readonly deletedMessageLogsService?: DeletedMessageLogsService,
   ) {
     // Auto-delete inactive rooms every 24 hours on startup
+    setInterval(() => {
+      this.cleanupClearedHistory().catch(error => SecurityLogger.logError(error, { event: 'cleanupClearedHistory' }));
+    }, 24 * 60 * 60 * 1000).unref();
     setInterval(() => this.autoDeleteInactiveRooms(), 24 * 60 * 60 * 1000);
   }
 
@@ -1048,17 +1051,81 @@ export class ChatService implements OnModuleInit {
     return message;
   }
 
-  async getMessages(room: string, limit: number = 100, skip: number = 0): Promise<MessageDocument[]> {
+  // Store one high-water mark per viewer and chat. The empty viewer is
+  // reserved for room-wide clears. JSON tuples avoid dynamic Mongo field names.
+  private historyKey(kind: string, id: string, viewer: string) {
+    return JSON.stringify([kind, id, viewer]);
+  }
+
+  private get history() {
+    return this.messageModel.db.collection('chat_history_state');
+  }
+
+  private async cutoffs(kind: string, ids: string[], viewer: string) {
+    const keys = ids.flatMap(id => [
+      this.historyKey(kind, id, viewer),
+      ...(kind === 'room' ? [this.historyKey(kind, id, '')] : []),
+    ]);
+    const rows = await this.history.find({ _id: { $in: keys } } as any).toArray();
+    const dates = new Map<string, Date>();
+    for (const row of rows) {
+      if (!dates.has(row.chat) || dates.get(row.chat) < row.through) dates.set(row.chat, row.through);
+    }
+    return dates;
+  }
+
+  private async visible(kind: string, id: string, viewer: string) {
+    const through = (await this.cutoffs(kind, [id], viewer)).get(id);
+    return through ? { createdAt: { $gt: through } } : {};
+  }
+
+  private async searchScope(kind: string, ids: string[], viewer: string) {
+    const dates = await this.cutoffs(kind, ids, viewer);
+    const field = kind === 'room' ? 'room' : 'conversationId';
+    return { $or: [
+      { [field]: { $in: ids.filter(id => !dates.has(id)) } },
+      ...Array.from(dates, ([id, through]) => ({ [field]: id, createdAt: { $gt: through } })),
+    ] };
+  }
+
+  async roomUpdateRecipients(room: string, createdAt: Date) {
+    const users = await this.getUsersInRoom(room);
+    const keys = ['', ...users.map(user => user.name)].map(name => this.historyKey('room', room, name));
+    const hidden = await this.history.find({ _id: { $in: keys }, through: { $gte: createdAt } } as any).toArray();
+    const viewers = new Set(hidden.map(row => row.viewer));
+    return users.filter(user => !viewers.has('') && !viewers.has(user.name)).map(user => user.socketId);
+  }
+
+  async clearHistory(kind: 'room' | 'dm', chat: string, actor: string, everyone = false) {
+    if (!actor || (everyone && kind !== 'room')) throw new ForbiddenException();
+    if (!await this.consumeReportSubmission('chat-history', actor, 60)) throw new ForbiddenException();
+    const viewer = everyone ? '' : actor;
+    const through = new Date();
+    const _id = this.historyKey(kind, chat, viewer);
+    await this.history.updateOne({ _id } as any,
+      { $max: { through }, $set: { kind, chat, viewer } }, { upsert: true });
+    if (everyone) {
+      await this.messageModel.db.collection('room_history_audit').insertOne({ actor, chat, through });
+    }
+    return through;
+  }
+
+  async getMessages(room: string, limit: number = 100, skip: number = 0, viewer = ''): Promise<MessageDocument[]> {
     return await this.messageModel
-      .find({ room, isDeleted: false })
+      .find({ ...await this.visible('room', room, viewer), room, isDeleted: false })
       .sort({ createdAt: -1 })
       .limit(limit)
       .skip(skip)
       .exec();
   }
 
-  async getMessageById(messageId: string): Promise<MessageDocument | null> {
-    return await this.messageModel.findById(messageId).exec();
+  async getMessageById(messageId: string, viewer?: string): Promise<MessageDocument | null> {
+    const message = await this.messageModel.findById(messageId).exec();
+    if (message && viewer) {
+      const range = await this.visible('room', message.room, viewer);
+      if (range.createdAt && message.createdAt <= range.createdAt.$gt) return null;
+    }
+    return message;
   }
 
   async updateMessage(messageId: string, updates: any): Promise<MessageDocument | null> {
@@ -1261,8 +1328,9 @@ export class ChatService implements OnModuleInit {
       mentions?: string;
     },
     skip: number = 0,
+    viewer = '',
   ): Promise<MessageDocument[]> {
-    const conditions: any[] = [{ room }, { isDeleted: false }];
+    const conditions: any[] = [await this.visible('room', room, viewer), { room }, { isDeleted: false }];
 
     // Text query (optional - can search with only filters)  
     // Text query (optional - can search with only filters)  
@@ -1348,6 +1416,7 @@ export class ChatService implements OnModuleInit {
       mentions?: string;
     },
     skip: number = 0,
+    viewer = '',
   ): Promise<DMMessageDocument[]> {
     const effectiveFilters = { ...(filters || {}) };
     let modifiedQuery = query || '';
@@ -1355,7 +1424,7 @@ export class ChatService implements OnModuleInit {
       effectiveFilters.has = 'link';
       modifiedQuery = modifiedQuery.replace(/has:link/gi, '').trim();
     }
-    const conditions: any[] = [{ conversationId }, { isDeleted: false }];
+    const conditions: any[] = [await this.visible('dm', conversationId, viewer), { conversationId }, { isDeleted: false }];
     if (modifiedQuery) {
       const escapedQuery = modifiedQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       conditions.push({
@@ -1478,14 +1547,14 @@ export class ChatService implements OnModuleInit {
     const [roomMessages, dmMessages] = await Promise.all([
       roomNames.length
         ? this.messageModel
-            .find(buildConditions([{ room: { $in: roomNames } }, { isDeleted: false }], true))
+            .find(buildConditions([await this.searchScope('room', roomNames, username), { isDeleted: false }], true))
             .sort({ createdAt: -1 })
             .limit(fetchLimit)
             .exec()
         : Promise.resolve([]),
       conversationIds.length
         ? this.dmMessageModel
-            .find(buildConditions([{ conversationId: { $in: conversationIds } }, { isDeleted: false }], false))
+            .find(buildConditions([await this.searchScope('dm', conversationIds, username), { isDeleted: false }], false))
             .sort({ createdAt: -1 })
             .limit(fetchLimit)
             .exec()
@@ -1526,15 +1595,17 @@ export class ChatService implements OnModuleInit {
 
   // Fetch one message plus a window around it. Used when a search result or a
   // deep link points to a message older than the loaded chat history.
-  async getMessageContext(room: string, messageId: string, limit: number = 25): Promise<{ status: 'ok' | 'not_found' | 'deleted' | 'wrong_room'; messages?: any[]; targetMessageId?: string }> {
+  async getMessageContext(room: string, messageId: string, limit: number = 25, viewer = ''): Promise<{ status: 'ok' | 'not_found' | 'deleted' | 'wrong_room'; messages?: any[]; targetMessageId?: string }> {
     if (!/^[a-f0-9]{24}$/i.test(messageId)) return { status: 'not_found' };
     const target = await this.messageModel.findById(messageId).exec();
     if (!target) return { status: 'not_found' };
     if (target.room !== room) return { status: 'wrong_room' };
+    const range = await this.visible('room', room, viewer);
+    if (range.createdAt && target.createdAt <= range.createdAt.$gt) return { status: 'not_found' };
     if (target.isDeleted) return { status: 'deleted' };
     const [before, fromTarget] = await Promise.all([
       this.messageModel
-        .find({ room, isDeleted: false, createdAt: { $lt: target.createdAt } })
+        .find({ room, isDeleted: false, createdAt: { ...range.createdAt, $lt: target.createdAt } })
         .sort({ createdAt: -1 })
         .limit(limit)
         .exec(),
@@ -1550,15 +1621,17 @@ export class ChatService implements OnModuleInit {
     return { status: 'ok', messages, targetMessageId: String(target._id) };
   }
 
-  async getDMMessageContext(conversationId: string, messageId: string, limit: number = 25): Promise<{ status: 'ok' | 'not_found' | 'deleted' | 'wrong_room'; messages?: any[]; targetMessageId?: string }> {
+  async getDMMessageContext(conversationId: string, messageId: string, limit: number = 25, viewer = ''): Promise<{ status: 'ok' | 'not_found' | 'deleted' | 'wrong_room'; messages?: any[]; targetMessageId?: string }> {
     if (!/^[a-f0-9]{24}$/i.test(messageId)) return { status: 'not_found' };
     const target = await this.dmMessageModel.findById(messageId).exec();
     if (!target) return { status: 'not_found' };
     if (String(target.conversationId) !== conversationId) return { status: 'wrong_room' };
+    const range = await this.visible('dm', conversationId, viewer);
+    if (range.createdAt && target.createdAt <= range.createdAt.$gt) return { status: 'not_found' };
     if (target.isDeleted) return { status: 'deleted' };
     const [before, fromTarget] = await Promise.all([
       this.dmMessageModel
-        .find({ conversationId, isDeleted: false, createdAt: { $lt: target.createdAt } })
+        .find({ conversationId, isDeleted: false, createdAt: { ...range.createdAt, $lt: target.createdAt } })
         .sort({ createdAt: -1 })
         .limit(limit)
         .exec(),
@@ -1587,9 +1660,9 @@ export class ChatService implements OnModuleInit {
       .exec();
   }
 
-  async getPinnedMessages(room: string): Promise<MessageDocument[]> {
+  async getPinnedMessages(room: string, viewer = ''): Promise<MessageDocument[]> {
     return await this.messageModel
-      .find({ room, isPinned: true, isDeleted: false })
+      .find({ ...await this.visible('room', room, viewer), room, isPinned: true, isDeleted: false })
       .sort({ createdAt: -1 })
       .exec();
   }
@@ -1767,9 +1840,15 @@ export class ChatService implements OnModuleInit {
   async deleteRoom(roomId: string): Promise<RoomDocument | null> {
     const room = await this.roomModel.findById(roomId).select('name isSystemRoom').exec();
     if (!room || room.isSystemRoom || /^general$/i.test(room.name)) return null;
-    return await this.roomModel
-      .findByIdAndUpdate(roomId, { isActive: false }, { new: true })
-      .exec();
+    const deleted = await this.roomModel.findOneAndUpdate(
+      { _id: roomId, isActive: true, isSystemRoom: { $ne: true } },
+      { isActive: false }, { new: true },
+    ).exec();
+    if (deleted) {
+      await this.history.updateOne({ _id: this.historyKey('room', deleted.name, '') } as any,
+        { $max: { through: new Date() }, $set: { kind: 'room', chat: deleted.name, viewer: '' } }, { upsert: true });
+    }
+    return deleted;
   }
 
   async updateRoom(
@@ -1845,6 +1924,7 @@ export class ChatService implements OnModuleInit {
   async getUnreadCount(room: string, username: string): Promise<number> {
     return await this.messageModel.countDocuments({
       room,
+      ...await this.visible('room', room, username),
       sender: { $ne: username },
       readBy: { $ne: username },
       isDeleted: false,
@@ -1909,7 +1989,7 @@ export class ChatService implements OnModuleInit {
   }
 
   // Infinite scroll - load older messages
-  async loadOlderMessages(room: string, beforeMessageId: string, limit: number = 50): Promise<MessageDocument[]> {
+  async loadOlderMessages(room: string, beforeMessageId: string, limit: number = 50, viewer = ''): Promise<MessageDocument[]> {
     const beforeMessage = await this.messageModel.findById(beforeMessageId);
     if (!beforeMessage) return [];
 
@@ -1917,7 +1997,7 @@ export class ChatService implements OnModuleInit {
       .find({
         room,
         isDeleted: false,
-        createdAt: { $lt: beforeMessage.createdAt },
+        createdAt: { ...(await this.visible('room', room, viewer)).createdAt, $lt: beforeMessage.createdAt },
       })
       .sort({ createdAt: -1 })
       .limit(limit)
@@ -1956,12 +2036,43 @@ export class ChatService implements OnModuleInit {
   }
 
   // --- 🧹 SOFT DELETE & EXPIRED DATA CLEANUP ---
+  // A later clear restarts the grace period. Never purge on one user's
+  // personal room clear or a unilateral DM clear.
+  async cleanupClearedHistory(now = new Date()) {
+    const cutoff = new Date(now.getTime() - 30 * 86400000);
+    const eligible = { through: { $lte: cutoff }, $or: [
+      { kind: 'room', viewer: '' }, { kind: 'dm' },
+    ] };
+    const unheld = { isReported: { $ne: true }, isDeleted: false };
+    for await (const state of this.history.find(eligible)) {
+      if (state.kind === 'room') {
+        await this.messageModel.deleteMany({
+          room: state.chat, createdAt: { $lte: state.through }, ...unheld,
+        });
+        continue;
+      }
+      const dm = await this.dmConversationModel.findById(state.chat).select('participants').lean();
+      if (dm?.participants?.length !== 2 || dm.participants[0] !== state.viewer) continue;
+      const other = dm.participants[1];
+      if (!other || other === state.viewer) continue;
+      const otherState = await this.history.findOne({
+        _id: this.historyKey('dm', state.chat, other), through: { $lte: cutoff },
+      } as any);
+      if (!otherState) continue;
+      const through = new Date(Math.min(+state.through, +otherState.through));
+      await this.dmMessageModel.deleteMany({
+        conversationId: state.chat, createdAt: { $lte: through }, ...unheld,
+      });
+    }
+  }
+
   async cleanupSoftDeletedMessages(daysOld: number = 30): Promise<{ deletedCount: number }> {
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() - daysOld);
 
     const result = await this.messageModel.deleteMany({
       isDeleted: true,
+      isReported: { $ne: true },
       updatedAt: { $lt: cutoffDate }
     });
 
@@ -2300,33 +2411,16 @@ export class ChatService implements OnModuleInit {
 
     // Update conversation metadata only for a newly persisted message.
     if (!duplicate) {
-      const conversation = await this.dmConversationModel.findById(conversationId);
-      if (conversation) {
-        conversation.lastMessage = message.substring(0, 100);
-        conversation.lastMessageSender = sender;
-        conversation.lastMessageAt = new Date();
-
-        // Ensure unreadCount is a Map
-        if (!conversation.unreadCount || typeof conversation.unreadCount.get !== 'function') {
-          const oldData = conversation.unreadCount || {};
-          conversation.unreadCount = new Map<string, number>();
-          for (const [k, v] of Object.entries(oldData)) {
-            if (typeof v === 'number') conversation.unreadCount.set(k, v);
-          }
-        }
-
-        // Increment unread for receiver
-        const currentUnread = conversation.unreadCount.get(receiver) || 0;
-        conversation.unreadCount.set(receiver, currentUnread + 1);
-
-        // If receiver had soft-deleted, un-delete so they see the new message
-        if (conversation.deletedBy?.includes(receiver)) {
-          conversation.deletedBy = conversation.deletedBy.filter(u => u !== receiver);
-          conversation.markModified('deletedBy');
-        }
-
-        await conversation.save();
-      }
+      // Update both participants in one write. A new outgoing message also
+      // restores a conversation deleted on another device.
+      await this.dmConversationModel.updateOne(
+        { _id: conversationId, participants: { $all: [sender, receiver] } },
+        {
+          $set: { lastMessage: message.slice(0, 100), lastMessageSender: sender, lastMessageAt: dmMessage.createdAt },
+          $inc: { ['unreadCount.' + receiver]: 1 },
+          $pull: { deletedBy: { $in: [sender, receiver] } },
+        },
+      );
     }
 
     await this.userStatsService?.recordMessage({
@@ -2351,6 +2445,7 @@ export class ChatService implements OnModuleInit {
       .lean()
       .exec();
 
+    const dates = await this.cutoffs('dm', conversations.map(c => String(c._id)), username);
     // Enrich with other user's profile data
     const enriched = await Promise.all(
       conversations.map(async (conv) => {
@@ -2365,6 +2460,9 @@ export class ChatService implements OnModuleInit {
         const otherConnected = otherSocketIds.length > 0;
         return {
           ...conv,
+          deletedBy: undefined,
+          ...(dates.get(String(conv._id)) >= conv.lastMessageAt
+            ? { lastMessage: '', lastMessageSender: '', lastMessageAt: null } : {}),
           otherUser: otherUser
             ? {
                 ...publicOtherUser,
@@ -2387,9 +2485,10 @@ export class ChatService implements OnModuleInit {
     conversationId: string,
     limit: number = 50,
     skip: number = 0,
+    viewer = '',
   ): Promise<DMMessageDocument[]> {
     return await this.dmMessageModel
-      .find({ conversationId, isDeleted: false })
+      .find({ ...await this.visible('dm', conversationId, viewer), conversationId, isDeleted: false })
       .sort({ createdAt: -1 })
       .limit(limit)
       .skip(skip)
@@ -2441,10 +2540,18 @@ export class ChatService implements OnModuleInit {
     return [];
   }
 
-  async deleteDMConversation(conversationId: string, username: string): Promise<void> {
-    await this.dmConversationModel.findByIdAndUpdate(conversationId, {
-      $addToSet: { deletedBy: username },
+  async clearDMHistory(conversationId: string, username: string, remove: boolean) {
+    if (!/^[a-f0-9]{24}$/.test(conversationId) || !username || /[.$]/.test(username)) throw new ForbiddenException();
+    const filter = { _id: conversationId, participants: username };
+    if (!await this.dmConversationModel.exists(filter)) throw new ForbiddenException();
+    const through = await this.clearHistory('dm', conversationId, username);
+    await this.dmConversationModel.updateOne({
+      ...filter, $or: [{ lastMessageAt: { $lte: through } }, { lastMessageAt: null }],
+    }, {
+      $set: { ['unreadCount.' + username]: 0 },
+      ...(remove ? { $addToSet: { deletedBy: username } } : {}),
     });
+    return through;
   }
 
   async pinDMMessage(messageId: string): Promise<DMMessageDocument | null> {
@@ -2459,8 +2566,13 @@ export class ChatService implements OnModuleInit {
     return await this.dmMessageModel.findByIdAndUpdate(messageId, { isReported: true }, { new: true }).exec();
   }
 
-  async getDMMessageById(messageId: string): Promise<DMMessageDocument | null> {
-    return await this.dmMessageModel.findById(messageId).exec();
+  async getDMMessageById(messageId: string, viewer?: string): Promise<DMMessageDocument | null> {
+    const message = await this.dmMessageModel.findById(messageId).exec();
+    if (message && viewer) {
+      const range = await this.visible('dm', message.conversationId, viewer);
+      if (range.createdAt && message.createdAt <= range.createdAt.$gt) return null;
+    }
+    return message;
   }
 
   async changeAppearance(
