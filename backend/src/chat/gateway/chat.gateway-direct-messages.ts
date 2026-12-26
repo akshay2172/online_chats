@@ -161,11 +161,15 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       const conversation = await this.chatService.getOrCreateDMConversation(username, data.targetUsername);
 
       // Load recent messages
-      const messages = await this.chatService.getDMMessages(conversation._id.toString(), 50);
+      const messages = await this.chatService.getDMMessages(conversation._id.toString(), 50, 0, username);
 
       // ✅ FIX: Enrich conversation with otherUser data (matches getDMConversations format)
       const enrichedConversation = {
         ...conversation.toObject(),
+        deletedBy: undefined,
+        lastMessage: messages[0]?.message?.slice(0, 100) || '',
+        lastMessageSender: messages[0]?.sender || '',
+        lastMessageAt: messages[0]?.createdAt || null,
         otherUser: {
           username: targetUser.username,
           avatar: targetUser.avatar,
@@ -259,7 +263,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       // Build reply context
       let replyToMessage = null;
       if (data.replyTo) {
-        const replyMsg = await this.chatService.getDMMessageById(data.replyTo);
+        const replyMsg = await this.chatService.getDMMessageById(data.replyTo, username);
         // A reply may only quote a message from this same conversation.
         if (replyMsg && String(replyMsg.conversationId) !== data.conversationId) {
           this.denyDMAccess(client);
@@ -382,7 +386,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       const messages = await this.chatService.getDMMessages(
         data.conversationId,
         50,
-        data.skip || 0,
+        data.skip || 0, username,
       );
 
       client.emit('dmMessagesLoaded', {
@@ -434,30 +438,30 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
 
 
   @SubscribeMessage('deleteDMConversation')
-  async handleDeleteDMConversation(
-    @MessageBody() data: Dto.ConversationDto,
-    @ConnectedSocket() client: AuthenticatedSocket,
-  ) {
-    try {
-      const username = client.data.user?.username;
-      if (!username) {
-        client.emit('error', { message: 'Authentication required.' });
-        return;
-      }
-
-      if (!(await this.canAccessDM(username, data.conversationId))) {
-        this.denyDMAccess(client);
-        return;
-      }
-
-      await this.chatService.deleteDMConversation(data.conversationId, username);
-      client.emit('dmConversationDeleted', { conversationId: data.conversationId });
-    } catch (error) {
-      SecurityLogger.logError(error, { event: 'deleteDMConversation', user: client.data.user?.username });
-      client.emit('error', { message: 'Failed to delete DM conversation.' });
-    }
+  handleDeleteDMConversation(@MessageBody() data: Dto.ConversationDto, @ConnectedSocket() client: AuthenticatedSocket) {
+    return this.changeDMHistory(client, data.conversationId, true);
   }
 
+  @SubscribeMessage('clearDMConversation')
+  handleClearDMConversation(@MessageBody() data: Dto.ConversationDto, @ConnectedSocket() client: AuthenticatedSocket) {
+    return this.changeDMHistory(client, data.conversationId, false);
+  }
+
+  private async changeDMHistory(client: AuthenticatedSocket, conversationId: string, remove: boolean) {
+    try {
+      const identity = client.data.user;
+      if (identity?.type !== 'access' || !identity.userId || typeof conversationId !== 'string') return this.denyDMAccess(client);
+      const actor = await this.chatService.getUserById(identity.userId);
+      if (!actor || actor.username !== identity.username) return this.denyDMAccess(client);
+      const through = await this.chatService.clearDMHistory(conversationId, actor.username, remove);
+      const sockets = await this.chatService.getUserSocketIds(actor.username);
+      this.server.to([client.id, ...sockets]).emit(remove ? 'dmConversationDeleted' : 'dmConversationCleared',
+        { conversationId, through });
+    } catch (error) {
+      SecurityLogger.logError(error, { event: 'changeDMHistory', user: client.data.user?.username });
+      client.emit('error', { message: 'Unable to change conversation history.' });
+    }
+  }
 
   @SubscribeMessage('pinDMMessage')
   async handlePinDMMessage(
@@ -471,7 +475,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         this.denyDMAccess(client);
         return;
       }
-      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId, username);
       if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
         this.denyDMAccess(client);
         return;
@@ -508,7 +512,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         this.denyDMAccess(client);
         return;
       }
-      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId, username);
       if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
         this.denyDMAccess(client);
         return;
@@ -562,7 +566,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         return;
       }
       const skip = data.skip || 0;
-      const results = await this.chatService.searchDMMessages(data.conversationId, query, 50, data.filters, skip);
+      const results = await this.chatService.searchDMMessages(data.conversationId, query, 50, data.filters, skip, username);
       client.emit('searchResults', {
         results: results.map((msg: any) => ({
           ...(msg.toObject ? msg.toObject() : msg),
@@ -594,7 +598,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         this.denyDMAccess(client);
         return;
       }
-      const context = await this.chatService.getDMMessageContext(data.conversationId, data.messageId);
+      const context = await this.chatService.getDMMessageContext(data.conversationId, data.messageId, 25, username);
       if (context.status !== 'ok') {
         client.emit('dmMessageUnavailable', {
           conversationId: data.conversationId,
@@ -629,7 +633,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         this.denyDMAccess(client);
         return;
       }
-      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId, username);
       if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
         this.denyDMAccess(client);
         return;
@@ -652,7 +656,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
       const username = client.data.user?.username;
       if (!username) return;
       if (!(await this.authorizeDMContact(client, data.conversationId))) return;
-      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId, username);
       if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
         this.denyDMAccess(client);
         return;
@@ -702,7 +706,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         this.denyDMAccess(client);
         return;
       }
-      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId, username);
       if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
         this.denyDMAccess(client);
         return;
@@ -742,7 +746,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
         client.emit('error', { status: 429, message: 'Rate limit exceeded. Please slow down.' });
         return;
       }
-      const targetMessage = await this.chatService.getDMMessageById(data.messageId);
+      const targetMessage = await this.chatService.getDMMessageById(data.messageId, username);
       if (!targetMessage || String(targetMessage.conversationId) !== data.conversationId) {
         this.denyDMAccess(client);
         return;
@@ -797,7 +801,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
 
       let replyToMessage = null;
       if (data.replyTo) {
-        const reply = await this.chatService.getDMMessageById(data.replyTo);
+        const reply = await this.chatService.getDMMessageById(data.replyTo, username);
         if (!reply || String(reply.conversationId) !== data.conversationId) {
           this.denyDMAccess(client);
           return;
@@ -877,7 +881,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
 
       let replyToMessage = null;
       if (data.replyTo) {
-        const reply = await this.chatService.getDMMessageById(data.replyTo);
+        const reply = await this.chatService.getDMMessageById(data.replyTo, username);
         if (reply && String(reply.conversationId) !== data.conversationId) {
           this.denyDMAccess(client);
           return;
@@ -960,7 +964,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
           this.denyDMAccess(client);
           return;
         }
-        source = await this.chatService.getDMMessageById(data.messageId);
+        source = await this.chatService.getDMMessageById(data.messageId, username);
         if (!source || String(source.conversationId) !== data.sourceConversationId) {
           this.denyDMAccess(client);
           return;
@@ -975,7 +979,7 @@ export abstract class ChatGatewayDirectMessageHandlers extends ChatGatewayModera
           client.emit('error', { status: 403, message: 'You cannot access the source room.' });
           return;
         }
-        source = await this.chatService.getMessageById(data.messageId);
+        source = await this.chatService.getMessageById(data.messageId, username);
         if (!source || source.room !== sourceAccess.name) {
           client.emit('error', { status: 403, message: 'Message is not in the source room.' });
           return;
