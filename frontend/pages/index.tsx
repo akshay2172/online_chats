@@ -60,9 +60,14 @@ export default function Home() {
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const router = useRouter();
   const redirectQuery = router.query.redirect;
-  const inviteRedirectPath = typeof redirectQuery === 'string' && /^\/invite\/[A-Za-z0-9_-]+$/.test(redirectQuery)
+  const redirectPath = typeof redirectQuery === 'string' && /^\/invite\/[A-Za-z0-9_-]+$/.test(redirectQuery)
     ? redirectQuery
-    : null;
+    : typeof router.query.profile === 'string' && /^[A-Za-z0-9_-]{1,50}$/.test(router.query.profile)
+      ? '/room/general?profile=' + encodeURIComponent(router.query.profile)
+      : null;
+  const [appealing, setAppealing] = useState(false);
+  const [reason, setReason] = useState('');
+  const [appealResult, setAppealResult] = useState('');
   const trimmedUsername = username.trim();
   const isUsernameValid = /^[A-Za-z0-9_-]{3,30}$/.test(trimmedUsername)
     && (isLoggedIn || trimmedUsername.length <= 20);
@@ -87,6 +92,11 @@ export default function Home() {
   // Check if user is already logged in
   useEffect(() => {
     if (!router.isReady) return;
+    if (router.query.appeal === '1') {
+      setAppealing(true);
+      setView('login');
+      return;
+    }
     let active = true;
     const savedUsername = localStorage.getItem('username');
     void (async () => {
@@ -109,19 +119,19 @@ export default function Home() {
         setCountry(localStorage.getItem('country') || 'Unknown');
         setIsLoggedIn(true);
         setView('guest');
-        if (inviteRedirectPath) void router.replace(inviteRedirectPath);
+        if (redirectPath) void router.replace(redirectPath);
       } else if (status === 'expired') {
         localStorage.removeItem('registeredSession');
         localStorage.removeItem('username');
         setUsername('');
         setIsLoggedIn(false);
-        setView(inviteRedirectPath ? 'login' : 'choice');
-      } else if (inviteRedirectPath && !savedUsername) {
+        setView(redirectPath ? 'login' : 'choice');
+      } else if (redirectPath && !savedUsername) {
         setView('login');
       }
     })();
     return () => { active = false; };
-  }, [router.isReady, inviteRedirectPath]);
+  }, [router.isReady, redirectPath, router.query.appeal]);
 
   // Save a login reply and open the general room.
   const applyLoginData = (data: any) => {
@@ -146,10 +156,36 @@ export default function Home() {
     setCountry(countryVal);
     setIsLoggedIn(true);
 
-    if (inviteRedirectPath) {
-      void router.push(inviteRedirectPath);
+    if (redirectPath) {
+      void router.push(redirectPath);
     } else {
       void router.push('/room/general');
+    }
+  };
+
+  const requestAppeal = async (submit: boolean) => {
+    if (isLoading) return;
+    if (!email.trim() || !password) return setAppealResult('Enter your account email and password.');
+    if (submit && !reason.trim()) return setAppealResult('Explain why the ban should be reviewed.');
+    setIsLoading(true);
+    setAppealResult('');
+    try {
+      const response = await fetch(process.env.NEXT_PUBLIC_API_URL + '/api/auth/appeal', {
+        method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, ...(submit ? { reason: reason.trim() } : {}) }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(typeof data.message === 'string' ? data.message : 'Unable to process this request.');
+      const labels: Record<string, string> = {
+        none: 'No appeal found.', pending: 'Your appeal is awaiting review.',
+        approved: 'Appeal approved. You can log in again.', rejected: 'Appeal rejected.',
+      };
+      setAppealResult([labels[data.status], data.note].filter(Boolean).join(' '));
+      if (submit) setReason('');
+    } catch (error) {
+      setAppealResult(error instanceof Error ? error.message : 'Unable to reach the server.');
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -169,6 +205,11 @@ export default function Home() {
         const data = await response.json();
         applyLoginData(data);
       } else {
+        if (response.status === 403 && /permanently banned/i.test((await response.json()).message || '')) {
+          setAppealing(true);
+          setAppealResult('Your account is permanently banned. You can request a review below.');
+          return;
+        }
         addToast(authError(response.status, 'Login failed. Check your email and password.'));
       }
     } catch (error) {
@@ -469,11 +510,11 @@ export default function Home() {
           <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
             <div className="text-center mb-8">
               <OrbitMark />
-              <h2 className="text-2xl font-bold text-white">Welcome Back</h2>
-              <p className="text-gray-400 text-sm mt-2">Login to your account</p>
+              <h2 className="text-2xl font-bold text-white">{appealing ? 'Appeal a ban' : 'Welcome Back'}</h2>
+              <p className="text-gray-400 text-sm mt-2">{appealing ? 'Verify your account to appeal a permanent platform ban or check its status.' : 'Login to your account'}</p>
             </div>
 
-            <form className="space-y-4" onSubmit={e => { e.preventDefault(); void handleLogin(); }}>
+            <form className="space-y-4" onSubmit={e => { e.preventDefault(); void (appealing ? requestAppeal(true) : handleLogin()); }}>
               <label htmlFor="login-email" className="sr-only">Email</label>
               <input
                 id="login-email"
@@ -495,6 +536,16 @@ export default function Home() {
                 value={password}
                 onChange={e => setPassword(e.target.value)}
               />
+              {appealing && <>
+                <label htmlFor="appeal-reason" className="block text-sm text-white">Why should we reconsider your ban?</label>
+                <textarea id="appeal-reason" rows={4} maxLength={2000} required value={reason}
+                  onChange={e => setReason(e.target.value)} placeholder="Describe what happened. Do not include your password."
+                  className="w-full rounded-lg border border-gray-700 bg-gray-800 p-3 text-white" />
+                <p className="text-xs text-gray-400">{reason.length} / 2000</p>
+                <p role="status" className="break-words text-sm text-blue-200">{appealResult}</p>
+                <button type="button" disabled={isLoading} className="text-sm text-blue-300 underline"
+                  onClick={() => void requestAppeal(false)}>Check appeal status</button>
+              </>}
               <div className="-mt-2 flex justify-end">
                 <button
                   type="button"
@@ -509,9 +560,13 @@ export default function Home() {
                 disabled={isLoading}
                 className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isLoading ? 'Logging in...' : 'Login'}
+                {isLoading ? 'Please wait…' : appealing ? 'Submit appeal' : 'Login'}
               </button>
 
+              <button type="button" disabled={isLoading} className="w-full text-sm text-blue-300 hover:underline"
+                onClick={() => { setAppealing(!appealing); setReason(''); setAppealResult(''); }}>
+                {appealing ? 'Return to login' : 'Appeal a ban or check status'}
+              </button>
               {otpUserId && (  
                 <button  
                   type="button"
