@@ -76,15 +76,15 @@ test('Global Admin and Global Moderator cannot platform-ban the Platform Owner',
   }
 });
 
-test('room deletion is scoped to creator, room staff membership, and platform owner', async () => {
+test('room deletion is scoped to creator and platform owner', async () => {
   const cases = [
     { username: 'creator', createdBy: 'creator', role: 'user', allowed: true },
     { username: 'regular-user', createdBy: 'someone-else', role: 'user', members: ['regular-user'], allowed: false },
-    { username: 'global-moderator-member', createdBy: 'someone-else', role: 'global_mod', members: ['global-moderator-member'], allowed: true },
+    { username: 'global-moderator-member', createdBy: 'someone-else', role: 'global_mod', members: ['global-moderator-member'], allowed: false },
     { username: 'global-moderator-outsider', createdBy: 'someone-else', role: 'global_mod', members: [], allowed: false },
-    { username: 'admin-member', createdBy: 'someone-else', role: 'admin', members: ['admin-member'], allowed: true },
+    { username: 'admin-member', createdBy: 'someone-else', role: 'admin', members: ['admin-member'], allowed: false },
     { username: 'admin-outsider', createdBy: 'someone-else', role: 'admin', members: [], allowed: false },
-    { username: 'promoted-room-moderator', createdBy: 'someone-else', role: 'user', members: ['promoted-room-moderator'], moderators: ['promoted-room-moderator'], allowed: true },
+    { username: 'promoted-room-moderator', createdBy: 'someone-else', role: 'user', members: ['promoted-room-moderator'], moderators: ['promoted-room-moderator'], allowed: false },
     { username: 'owner', createdBy: 'someone-else', role: 'owner', allowed: true },
   ];
 
@@ -96,16 +96,18 @@ test('room deletion is scoped to creator, room staff membership, and platform ow
       getRoomById: async () => ({ _id: 'room-id', name: 'project-room', createdBy: scenario.createdBy, members: scenario.members || [], moderators: scenario.moderators || [] }),
       getUserById: async () => ({ username: scenario.username, globalRole: scenario.role === 'owner' ? 'user' : scenario.role }),
       isOwner: username => username === 'owner',
-      deleteRoom: async () => { deleted = true; },
+      deleteRoom: async () => { deleted = true; return {}; },
       getAllPublicRooms: async () => [],
       getUserSocketIds: async () => [],
       getUserRoomCount: async () => ({ created: 0, limit: 3 }),
     };
     gateway.server = {
+      in: () => ({ socketsLeave() {} }),
       to: () => ({ emit: (event, payload) => events.push({ event, payload }) }),
       emit: (event, payload) => events.push({ event, payload }),
     };
     const client = {
+      rooms: new Set(),
       data: { user: { type: 'access', userId: 'actor-id', username: scenario.username } },
       emit: (event, payload) => events.push({ event, payload }),
     };
@@ -280,4 +282,62 @@ test('platform warning records count toward warning eligibility', async () => {
 
   assert.equal(await service.hasActiveWarnings('alice'), true);
   assert.deepEqual(filter.action, { $in: ['platform_warning', 'warn'] });
+});
+
+
+test('room-wide history permissions protect the lobby and exclude moderators', () => {
+  const gateway = Object.create(ChatGatewayRoomHandlers.prototype);
+  gateway.chatService = { isOwner: name => name === 'platform' };
+  const room = { name: 'project', createdBy: 'creator' };
+  for (const [username, globalRole, expected] of [
+    ['member', 'user', false], ['mod', 'global_mod', false],
+    ['creator', 'user', true], ['admin', 'admin', true], ['platform', 'user', true],
+  ]) {
+    assert.equal(gateway.canClearRoom(room, { username, globalRole }), expected);
+  }
+  assert.equal(gateway.canClearRoom({ ...room, name: 'General' }, { username: 'creator' }), false);
+});
+
+test('history boundaries isolate viewers and use the latest shared or personal clear', async () => {
+  const service = Object.create(ChatService.prototype);
+  const rows = new Map();
+  const history = {
+    updateOne: async ({ _id }, update) => rows.set(_id, { ...update.$set, ...update.$max }),
+    find: ({ _id }) => ({ toArray: async () => _id.$in.map(key => rows.get(key)).filter(Boolean) }),
+  };
+  service.consumeReportSubmission = async () => true;
+  service.messageModel = { db: { collection: name => name === 'chat_history_state' ? history : { insertOne: async () => {} } } };
+  const mine = await service.clearHistory('room', 'project', 'alice');
+  assert.deepEqual(await service.visible('room', 'project', 'alice'), { createdAt: { $gt: mine } });
+  assert.deepEqual(await service.visible('room', 'project', 'bob'), {});
+  const shared = await service.clearHistory('room', 'project', 'creator', true);
+  assert.deepEqual(await service.visible('room', 'project', 'bob'), { createdAt: { $gt: shared } });
+  assert.deepEqual(await service.visible('dm', 'project', 'alice'), {});
+  await assert.rejects(service.clearHistory('dm', 'project', 'alice', true));
+  service.dmConversationModel = { exists: async () => false };
+  await assert.rejects(service.clearDMHistory('a'.repeat(24), 'outsider', true));
+});
+
+test('cleanup respects unilateral clears, the earlier DM boundary and reported messages', async () => {
+  const service = Object.create(ChatService.prototype);
+  const through = new Date('2026-01-10');
+  const earlier = new Date('2026-01-05');
+  let second = null;
+  const history = {
+    find: () => [{ kind: 'dm', viewer: 'alice', chat: 'thread', through }],
+    findOne: async () => second,
+  };
+  service.messageModel = { db: { collection: () => history } };
+  service.dmConversationModel = { findById: () => ({
+    select: () => ({ lean: async () => ({ participants: ['alice', 'bob'] }) }),
+  }) };
+  const deleted = [];
+  service.dmMessageModel = { deleteMany: async filter => deleted.push(filter) };
+  await service.cleanupClearedHistory(new Date('2026-03-01'));
+  assert.equal(deleted.length, 0);
+  second = { through: earlier };
+  await service.cleanupClearedHistory(new Date('2026-03-01'));
+  assert.deepEqual(deleted, [{
+    conversationId: 'thread', createdAt: { $lte: earlier }, isReported: { $ne: true }, isDeleted: false,
+  }]);
 });
