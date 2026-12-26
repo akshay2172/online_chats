@@ -180,7 +180,7 @@ export default function Home() {
         none: 'No appeal found.', pending: 'Your appeal is awaiting review.',
         approved: 'Appeal approved. You can log in again.', rejected: 'Appeal rejected.',
       };
-      setAppealResult([labels[data.status], data.note].filter(Boolean).join(' '));
+      setAppealResult([data.active ? 'Platform ban active.' : 'No active platform ban.', labels[data.status], data.note].filter(Boolean).join(' '));
       if (submit) setReason('');
     } catch (error) {
       setAppealResult(error instanceof Error ? error.message : 'Unable to reach the server.');
