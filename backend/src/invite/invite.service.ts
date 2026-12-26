@@ -206,7 +206,7 @@ export class InviteService {
           },
         },
       ],
-      { new: true },
+      { returnDocument: 'after', updatePipeline: true },
     ).exec();
 
     if (!claimedInvite) {

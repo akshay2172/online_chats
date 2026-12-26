@@ -200,3 +200,30 @@ test('a GIF reply in a DM retains the original media URL and reply reference', a
   assert.equal(saved[0][7].message, originalGif);
   assert.ok(emitted.some(item => item.event === 'receiveDMMessage'));
 });
+
+test('a recipient can preview and claim a private room invite through Mongoose', async () => {
+  const { Mongoose } = require('mongoose');
+  const { InviteSchema } = require('../src/schemas/invite.schema');
+  const { InviteService } = require('../src/invite/invite.service');
+  const Invite = new Mongoose().model('Invite', InviteSchema);
+  const room = { _id: 'room-1', name: 'private-room', type: 'private', isActive: true, members: [] };
+  const invite = new Invite({
+    code: 'abc123xy', roomId: room._id, roomName: room.name, createdBy: 'owner',
+    expiresAt: new Date(Date.now() + 60000), maxUses: 1,
+  });
+  // Stub only the database calls so Mongoose validates the update pipeline.
+  Invite.collection.findOne = async () => invite.toObject();
+  Invite.collection.findOneAndUpdate = async (filter, pipeline) => {
+    assert.equal(filter.code, invite.code);
+    assert.ok(Array.isArray(pipeline));
+    return invite.toObject();
+  };
+  const service = new InviteService(Invite, {
+    findOne: () => ({ exec: async () => room }),
+    findById: async () => room,
+    updateOne: (_, update) => ({ exec: async () => room.members.push(update.$addToSet.members) }),
+  });
+  assert.equal((await service.getPublicInvite(invite.code)).roomName, room.name);
+  assert.deepEqual(await service.useInvite(invite.code, 'recipient'), { success: true, roomName: room.name });
+  assert.deepEqual(room.members, ['recipient']);
+});
