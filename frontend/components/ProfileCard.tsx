@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from 'react';
 import {
     User, Calendar, MapPin, Clock, Shield, Users as UsersIcon,
     MessageCircle, Globe, Cake, UserCheck, Activity, Edit, X, Check,
-    Camera, Loader2, UserPlus, MoreVertical, UserX, Ban, Bell, BellOff
+    Camera, Loader2, UserPlus, MoreVertical, Share2, UserX, Ban, Bell, BellOff
 } from 'lucide-react';
 import socket, { handleAuthExpiry } from '../utils/socket';
 import { useLanguageRegion } from '../pages/_app';
@@ -402,6 +402,9 @@ export default function ProfileCard({
     } as ProfileData : null);
     const isGuestTarget = displayProfile?.identityType === 'guest' || displayProfile?.isGuest === true;
 
+    const canShareProfile = !!profile && !isGuestTarget && profile.username === username;
+    const canActOnOtherUser = !isOwnProfile && !isGuest;
+
     // Initialize edit fields when displayProfile becomes available
     useEffect(() => {
         if (displayProfile && !isEditing) {
@@ -794,13 +797,6 @@ export default function ProfileCard({
                         <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
                             @{displayProfile.username}
                         </p>
-                        {profile && !isGuestTarget && profile.username === username && (
-                            <button type="button" className="mt-1 text-sm font-semibold hover:underline"
-                                style={{ color: 'var(--accent-color)' }} aria-live="polite"
-                                onClick={() => void shareProfile(profile.username)}>
-                                {copiedUser === username ? 'Link copied' : 'Share Profile'}
-                            </button>
-                        )}
                     </div>
                 </div>
             </div>
@@ -823,11 +819,12 @@ export default function ProfileCard({
                     ))}
                 </div>
 
-                {/* 3-dots Menu for Other Users (registered users only) */}
-                {!isOwnProfile && displayProfile && !isGuest && (
+                {(canShareProfile || canActOnOtherUser) && (
                     <div className="ml-auto relative">
                         <button
                             onClick={() => setShowOptionsPopup(!showOptionsPopup)}
+                            type="button"
+                            aria-expanded={showOptionsPopup}
                             aria-label="Profile options"
                             className="flex items-center justify-center w-8 h-8 rounded-full transition-all hover:opacity-80"
                             style={{ color: 'var(--text-primary)' }}
@@ -836,7 +833,19 @@ export default function ProfileCard({
                         </button>
                         {showOptionsPopup && (
                             <div className="absolute right-0 mt-2 w-56 max-h-[70vh] overflow-y-auto rounded-lg shadow-xl z-20 animate-in fade-in slide-in-from-top-2" style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }}>
-                                {!isGuestTarget && (
+                                {canShareProfile && (
+                                    <button
+                                        type="button"
+                                        onClick={() => void shareProfile(username)}
+                                        className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm font-medium transition-colors hover-bg-secondary"
+                                        style={{ color: 'var(--text-primary)' }}
+                                        aria-live="polite"
+                                    >
+                                        <Share2 className="h-4 w-4" aria-hidden="true" />
+                                        {t(copiedUser === username ? 'Link copied' : 'Share Profile')}
+                                    </button>
+                                )}
+                                {canActOnOtherUser && !isGuestTarget && (
                                 <button
                                     onClick={() => {
                                         setShowOptionsPopup(false);
@@ -857,7 +866,7 @@ export default function ProfileCard({
                                     {profileBlocked ? `✓ ${t('Unblock User')}` : `⛔ ${t('Block User')}`}
                                 </button>
                                 )}
-                                {!isGuest && !isGuestTarget && (
+                                {canActOnOtherUser && !isGuestTarget && (
                                 <button
                                     onClick={() => { setShowOptionsPopup(false); if (onInviteToRoom) onInviteToRoom(displayProfile.username); }}
                                     className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm transition-colors hover-bg-secondary"
@@ -873,7 +882,7 @@ export default function ProfileCard({
                                     {t('Invite to Room')}
                                 </button>
                                 )}
-                                {!isGuest && !isGuestTarget && onReportProfile && (
+                                {canActOnOtherUser && !isGuestTarget && onReportProfile && (
                                     <button
                                         onClick={() => {
                                             setShowOptionsPopup(false);
@@ -894,7 +903,7 @@ export default function ProfileCard({
                                         {t('Report Profile')}
                                     </button>
                                 )}
-                                {roomModeration && !isPlatformOwnerTarget && (canModerateTarget || !!targetRoomContext?.rooms.length || !!targetRoomContext?.canManageGlobalRoles) && (
+                                {canActOnOtherUser && roomModeration && !isPlatformOwnerTarget && (canModerateTarget || !!targetRoomContext?.rooms.length || !!targetRoomContext?.canManageGlobalRoles) && (
                                     <>
                                         <div className="my-1 border-t" style={{ borderColor: 'var(--border-color)' }} />
                                         {targetRoomContext?.canManageGlobalRoles && roomModeration.onSetGlobalRole && (
