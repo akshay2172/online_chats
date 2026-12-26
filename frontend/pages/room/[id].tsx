@@ -990,7 +990,8 @@ export default function Room() {
                 socket.disconnect();
                 setJoinedRoom(null);
         setPickerRoom('');
-                addToast(data.message || 'Your account is currently restricted from using chat.');
+                if (/permanent|banned/i.test(data.message || '')) void router.replace('/?appeal=1');
+                else addToast(data.message || 'Your account is currently restricted from using chat.');
                 return;
             }
             const refreshed = await handleAuthExpiry();
@@ -1884,6 +1885,16 @@ export default function Room() {
         (window as any).__viewProfileUsername = username;
         window.dispatchEvent(new CustomEvent('viewProfileInSidebar', { detail: report ? { username, report } : username }));
     }, []);
+
+    const openedProfile = useRef('');
+    useEffect(() => {
+        const name = router.query.profile;
+        if (!name) { openedProfile.current = ''; return; }
+        if (!router.isReady || !joinedRoom || joinedRoom !== id || typeof name !== 'string' ||
+            !/^[A-Za-z0-9_-]{1,50}$/.test(name) || openedProfile.current === name) return;
+        openedProfile.current = name;
+        handleViewProfile(name);
+    }, [router.isReady, router.query.profile, joinedRoom, id, handleViewProfile]);
 
     const handleAvatarUpload = useCallback(async (file: File): Promise<string> => {
         return new Promise((resolve, reject) => {
