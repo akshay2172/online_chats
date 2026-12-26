@@ -19,6 +19,9 @@ export class AppealService {
     // SUBMIT APPEAL (banned user only)
     // ---------------------------------------------------------------
     async submitAppeal(username: string, reason: string): Promise<AppealDocument> {
+        if (typeof reason !== 'string' || !reason.trim() || reason.length > 2000) {
+            throw new BadRequestException('Enter an explanation of up to 2,000 characters.');
+        }
         // 1. Confirm user is actually globally banned
         const user = await this.userModel.findOne({ username });
         if (!user) throw new NotFoundException('User not found.');
@@ -34,14 +37,22 @@ export class AppealService {
 
         // 3. Find who issued the ban (most recent 'ban' or 'platformBan' log entry)
         const banLog = await this.modLogModel
-            .findOne({ targetUser: username, action: { $in: ['platformBan', 'platform_ban', 'ban'] } })
+            .findOne({ targetUser: username, action: { $in: ['platformBan', 'platform_ban', 'platform_banned'] } })
             .sort({ createdAt: -1 });
 
-        return await this.appealModel.create({
+        const recent = await this.appealModel.exists({
+            username, status: 'rejected', reviewedAt: { $gt: new Date(Date.now() - 86400000) },
+        });
+        if (recent) throw new BadRequestException('Wait 24 hours after a rejection before appealing again.');
+        return this.appealModel.create({
+            banLogId: banLog?._id.toString(),
             username,
             reason: reason.trim().slice(0, 2000), // cap at 2000 chars
             bannedBy: banLog?.moderator ?? 'unknown',
             status: 'pending',
+        }).catch(error => {
+            if (error.code === 11000) throw new BadRequestException('An appeal is already pending.');
+            throw error;
         });
     }
 
@@ -93,28 +104,36 @@ export class AppealService {
         }
 
         // 3. Prevent reviewing own moderation action
-        if (appeal.bannedBy === adminUsername) {
+        if (appeal.username === adminUsername || appeal.bannedBy === adminUsername) {
             throw new ForbiddenException(
                 'You cannot review an appeal for a ban that you issued. Another admin must handle this.',
             );
         }
 
-        // 4. Apply decision
-        appeal.status = decision;
-        appeal.reviewedBy = adminUsername;
-        appeal.reviewedAt = new Date();
-        appeal.adminNote = adminNote?.trim() ?? '';
-        await appeal.save();
-
-        // 5. If approved → unban the user
-        if (decision === 'approved') {
-            await this.userModel.findOneAndUpdate(
-                { username: appeal.username },
-                { isPlatformBanned: false },
-            );
+        const latest = await this.modLogModel.findOne({
+            targetUser: appeal.username, action: { $in: ['platformBan', 'platform_ban', 'platform_banned'] },
+        }).sort({ createdAt: -1 });
+        if (decision === 'approved' && (latest?.moderator === adminUsername ||
+            (appeal.banLogId && latest?._id.toString() !== appeal.banLogId))) {
+            throw new ForbiddenException('This ban requires a different reviewer or a new appeal.');
         }
-
-        return appeal;
+        const reviewed = await this.appealModel.findOneAndUpdate(
+            { _id: appealId, status: 'pending' },
+            { $set: { status: decision, reviewedBy: adminUsername, reviewedAt: new Date(), adminNote: adminNote?.trim() || '' } },
+            { new: true },
+        );
+        if (!reviewed) throw new BadRequestException('This appeal has already been reviewed.');
+        if (decision === 'approved') {
+            try {
+                await this.userModel.updateOne({ username: appeal.username, isPlatformBanned: true },
+                    { $set: { isPlatformBanned: false } });
+            } catch (error) {
+                await this.appealModel.updateOne({ _id: appealId, status: decision, reviewedBy: adminUsername },
+                    { $set: { status: 'pending' }, $unset: { reviewedBy: 1, reviewedAt: 1, adminNote: 1 } });
+                throw error;
+            }
+        }
+        return reviewed;
     }
 
     // ---------------------------------------------------------------
@@ -136,7 +155,7 @@ export class AppealService {
         if (isOwner) return;
 
         const user = await this.userModel.findOne({ username });
-        if (!user || user.globalRole !== 'admin') {
+        if (!user || user.globalRole !== 'admin' || user.isPlatformBanned || user.platformSuspendedUntil > new Date()) {
             throw new ForbiddenException('Only admins can access appeal management.');
         }
     }
