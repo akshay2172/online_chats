@@ -13,15 +13,16 @@ import { WsExceptionFilter } from './filters/ws-exception.filter';
 import { NotificationDocument } from '../schemas/notification.schema';
 
 import { ChatGatewayAppearanceHandlers } from './gateway/chat.gateway-appearance';
+import { getAllowedOrigins, socketOriginGuard } from '../utils/allowed-origins';
 
-const configuredOrigins = process.env.ALLOWED_ORIGINS?.split(',').map(origin => origin.trim()).filter(Boolean);
-const allowedOrigins = configuredOrigins?.length ? configuredOrigins : ['http://localhost:3000'];
+const allowedOrigins = getAllowedOrigins();
 
 @WebSocketGateway({
   cors: {
     origin: allowedOrigins,
     credentials: true,
   },
+  allowRequest: socketOriginGuard(allowedOrigins, process.env.NODE_ENV === 'production'),
   maxHttpBufferSize: 10 * 1024 * 1024 // 10MB for file uploads
 })
 @UsePipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true, exceptionFactory: (errors) => new WsException(errors) }))

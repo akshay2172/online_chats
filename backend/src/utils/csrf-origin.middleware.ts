@@ -1,15 +1,7 @@
-import { NextFunction, Request, Response } from 'express';
-import { isAllowedOrigin } from './allowed-origins';
+import type { NextFunction, Request, Response } from 'express';
+import { hasTrustedSource } from './allowed-origins';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
-
-function originFromReferer(referer: string): string | null {
-  try {
-    return new URL(referer).origin;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * CSRF defense for cookie-authenticated unsafe requests.
@@ -25,12 +17,8 @@ export function csrfOriginProtection(req: Request, res: Response, next: NextFunc
     return;
   }
 
-  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-  const refererHeader = typeof req.headers.referer === 'string' ? req.headers.referer : '';
-  const suppliedOrigin = originHeader || (refererHeader ? originFromReferer(refererHeader) : null);
-
-  if (suppliedOrigin) {
-    if (!isAllowedOrigin(suppliedOrigin)) {
+  if (req.headers.origin !== undefined || req.headers.referer !== undefined) {
+    if (!hasTrustedSource(req.headers)) {
       res.status(403).json({ message: 'Request rejected: untrusted origin.' });
       return;
     }
@@ -40,7 +28,7 @@ export function csrfOriginProtection(req: Request, res: Response, next: NextFunc
 
   const cookieHeader = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
   const hasAuthCookie = /(?:^|;\s*)(?:accessToken|refreshToken)=/.test(cookieHeader);
-  if (hasAuthCookie) {
+  if (hasAuthCookie || req.cookies?.accessToken || req.cookies?.refreshToken) {
     res.status(403).json({ message: 'Request rejected: missing origin.' });
     return;
   }

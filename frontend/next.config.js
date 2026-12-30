@@ -39,7 +39,7 @@ const nextConfig = {
           },
           {
             key: 'Content-Security-Policy',
-            value: "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+            value: "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; script-src-attr 'none'",
           },
           {
             key: 'Content-Security-Policy-Report-Only',
@@ -52,7 +52,7 @@ const nextConfig = {
               "connect-src 'self' https: wss:",
               "media-src 'self' data: blob: https:",
               "object-src 'none'",
-              "base-uri 'self'",
+              "base-uri 'none'",
               "frame-ancestors 'none'",
               "form-action 'self'",
             ].join('; '),

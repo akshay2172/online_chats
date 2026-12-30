@@ -14,10 +14,12 @@ const { AuthService } = require('../src/auth/auth.service');
 const {
   getPasswordPolicyError,
   assertDevLoginConfiguration,
+  assertProductionSecrets,
   secretsMatch,
 } = require('../src/auth/auth-security');
 const { checkSessionRevocation } = require('../src/auth/session-check');
 const { JwtAuthGuard } = require('../src/auth/jwt-auth.guard');
+const { getAllowedOrigins, socketOriginGuard } = require('../src/utils/allowed-origins');
 const { csrfOriginProtection } = require('../src/utils/csrf-origin.middleware');
 const {
   isPublicAddress,
@@ -178,21 +180,14 @@ test('SECURITY: developer owner login fails closed when the secret is missing or
   });
 });
 
-test('SECURITY: production configuration rejects enabled developer login without a strong secret', () => {
-  assert.throws(
-    () => assertDevLoginConfiguration({ NODE_ENV: 'production', DEV_LOGIN_ENABLED: 'true' }),
-    /requires DEV_LOGIN_SECRET/i,
-  );
-  assert.throws(
-    () => assertDevLoginConfiguration({ NODE_ENV: 'production', DEV_LOGIN_ENABLED: 'true', DEV_LOGIN_SECRET: 'too-short' }),
-    /requires DEV_LOGIN_SECRET/i,
-  );
-  assert.doesNotThrow(() => assertDevLoginConfiguration({
-    NODE_ENV: 'production',
-    DEV_LOGIN_ENABLED: 'true',
-    DEV_LOGIN_SECRET: 'a'.repeat(32),
-  }));
-  assert.doesNotThrow(() => assertDevLoginConfiguration({ DEV_LOGIN_ENABLED: 'false' }));
+test('SECURITY: production disables developer login even with a configured secret', async () => {
+  const env = { NODE_ENV: 'production', DEV_LOGIN_ENABLED: 'true', DEV_LOGIN_SECRET: 'a'.repeat(32) };
+  assert.throws(() => assertDevLoginConfiguration(env), /disabled in production/i);
+  assert.doesNotThrow(() => assertDevLoginConfiguration({ ...env, DEV_LOGIN_ENABLED: 'false' }));
+  await withEnv(env, async () => {
+    const service = makeAuthService();
+    await assert.rejects(() => service.devOwnerLogin(env.DEV_LOGIN_SECRET), /disabled/i);
+  });
 });
 
 test('SECURITY: developer owner login rejects a wrong secret and never logs it', async () => {
@@ -489,6 +484,54 @@ function runCsrf({ method = 'POST', headers = {} }) {
   return { res, nextCalled };
 }
 
+test('SECURITY: production requires separate token and OTP secrets', () => {
+  const env = {
+    NODE_ENV: 'production',
+    JWT_SECRET: 'a'.repeat(32),
+    JWT_REFRESH_SECRET: 'b'.repeat(32),
+    OTP_SECRET: 'c'.repeat(32),
+  };
+  assert.doesNotThrow(() => assertProductionSecrets(env));
+  for (const name of ['JWT_SECRET', 'JWT_REFRESH_SECRET', 'OTP_SECRET']) {
+    for (const value of [undefined, 'x'.repeat(31), ' '.repeat(32)]) {
+      assert.throws(() => assertProductionSecrets({ ...env, [name]: value }), new RegExp(name));
+    }
+  }
+  assert.throws(() => assertProductionSecrets({ ...env, OTP_SECRET: env.JWT_SECRET }), /distinct/);
+  assert.doesNotThrow(() => assertProductionSecrets({ NODE_ENV: 'test' }));
+});
+
+test('SECURITY: production origins are explicit HTTPS origins and local defaults stay local', () => {
+  const origins = ALLOWED_ORIGINS => getAllowedOrigins({ NODE_ENV: 'production', ALLOWED_ORIGINS });
+  assert.deepEqual(getAllowedOrigins({}), ['http://localhost:3000']);
+  assert.deepEqual(origins(' https://CHAT.example:443/,https://chat.example,https://chat.example:8443 '),
+    ['https://chat.example', 'https://chat.example:8443']);
+  for (const value of [undefined, ' ', '*', 'http://chat.example', 'https://*.example',
+    'https://chat.example/app', 'https://chat.example,invalid']) {
+    assert.throws(() => origins(value), /ALLOWED_ORIGINS/);
+  }
+});
+
+test('SECURITY: Socket.IO validates browser origins and supports same-origin polling', () => {
+  const accepts = (headers, production = true) => {
+    let accepted;
+    socketOriginGuard(['https://chat.example'], production)({ headers }, (err, ok) => {
+      assert.equal(err, null);
+      accepted = ok;
+    });
+    return accepted;
+  };
+  const referer = 'https://chat.example/room';
+  assert.equal(accepts({ origin: 'https://chat.example' }), true);
+  assert.equal(accepts({ referer }), true);
+  assert.equal(accepts({ origin: 'https://other.example', referer }), false);
+  assert.equal(accepts({ origin: 'null', referer }), false);
+  assert.equal(accepts({ origin: 'https://chat.example:8443' }), false);
+  assert.equal(accepts({}), false);
+  assert.equal(accepts({}, false), true);
+  assert.equal(accepts({ cookie: 'accessToken=test' }, false), false);
+});
+
 test('SECURITY: CSRF origin checks block untrusted and missing-origin cookie mutations', async () => {
   await withEnv({ ALLOWED_ORIGINS: 'https://chat.example' }, async () => {
     let result = runCsrf({ method: 'POST', headers: { origin: 'https://evil.example', cookie: 'accessToken=abc' } });
@@ -514,6 +557,11 @@ test('SECURITY: CSRF origin checks block untrusted and missing-origin cookie mut
     assert.equal(result.nextCalled, true);
     result = runCsrf({ method: 'POST', headers: { referer: 'http://chat.example/settings', cookie: 'accessToken=abc' } });
     assert.equal(result.res.statusCode, 403);
+
+    for (const origin of ['', 'null', 'https://chat.example/path']) {
+      result = runCsrf({ headers: { origin, referer: 'https://chat.example/settings' } });
+      assert.equal(result.res.statusCode, 403);
+    }
 
     // Safe methods are not blocked.
     result = runCsrf({ method: 'GET', headers: { origin: 'https://evil.example', cookie: 'accessToken=abc' } });
