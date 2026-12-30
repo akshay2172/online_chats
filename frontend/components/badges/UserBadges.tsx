@@ -4,6 +4,7 @@ import type { BadgeInfo, BadgeProfile } from '../../utils/badge-api';
 interface Props {
   profile?: BadgeProfile | null;
   displayLimit?: number;
+  onViewAll?: () => void;
   showRoomBadges?: boolean;
   className?: string;
 }
@@ -11,6 +12,7 @@ interface Props {
 export default function UserBadges({
   profile,
   displayLimit = 3,
+  onViewAll,
   showRoomBadges = true,
   className = '',
 }: Props) {
@@ -69,6 +71,7 @@ export default function UserBadges({
           type="button"
           onClick={(event) => {
             event.stopPropagation();
+            if (onViewAll) return onViewAll();
             window.dispatchEvent(new CustomEvent('openBadgeCollection', { detail: { username: profile.username } }));
           }}
           className="rounded-full px-1 text-[10px] font-semibold leading-none transition-colors hover:underline"

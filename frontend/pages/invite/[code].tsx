@@ -1,10 +1,12 @@
+import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useEffect, useState } from 'react';
 
 export default function InvitePage() {
   const router = useRouter();
   const { code } = router.query;
-  const [invite, setInvite] = useState(null);
+  const [invite, setInvite] = useState<{ roomName: string; createdBy: string; description?: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isAccepting, setIsAccepting] = useState(false);
@@ -15,27 +17,27 @@ export default function InvitePage() {
   ).replace(/\/+$/, '');
 
   useEffect(() => {
-    if (code) {
-      void fetchInvite();
-    }
-  }, [code]);
-
-  const fetchInvite = async () => {
+    if (!code) return;
+    const controller = new AbortController();
+    setInvite(null);
     setIsLoading(true);
     setError('');
-    try {
-      const response = await fetch(`${apiUrl}/api/invites/${encodeURIComponent(String(code))}`, {
-        cache: 'no-store',
-      });
+    fetch(`${apiUrl}/api/invites/${encodeURIComponent(String(code))}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    }).then(async response => {
       const data = await response.json();
-      if (!response.ok) throw new Error(data.message || 'Invalid or expired invite');
-      setInvite(data);
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not load this invite.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
+      if (!response.ok || !data.roomName) throw new Error(data.message || 'Invalid or expired invite');
+      if (!controller.signal.aborted) setInvite(data);
+    }).catch(requestError => {
+      if (!controller.signal.aborted) {
+        setError(requestError instanceof Error ? requestError.message : 'Could not load this invite.');
+      }
+    }).finally(() => {
+      if (!controller.signal.aborted) setIsLoading(false);
+    });
+    return () => controller.abort();
+  }, [code, apiUrl, attempt]);
 
   const acceptInvite = async () => {
     const username = localStorage.getItem('username');
@@ -43,7 +45,6 @@ export default function InvitePage() {
 
     if (!username) {
       router.push({ pathname: '/', query: { redirect: `/invite/${encodeURIComponent(String(code))}` } });
-      alert('Please log in to accept invite');
       return;
     }
 
@@ -73,52 +74,30 @@ export default function InvitePage() {
     }
   };
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <p>Loading invite...</p>
-      </div>
-    );
-  }
-  
-  if (error) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-center">
-          <h1 className="text-2xl font-bold text-red-600 mb-2">Error</h1>
-          <p>{error}</p>
-        </div>
-      </div>
-    );
-  }
-  
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-100">
-      <div className="max-w-md w-full p-8 bg-white rounded-lg shadow-lg">
-        <h1 className="text-2xl font-bold mb-2">Room Invitation</h1>
-        <p className="text-gray-600 mb-6">
-          You've been invited to join <strong>{invite?.roomName}</strong>
-        </p>
-        
-        <div className="mb-6 p-4 bg-gray-50 rounded">
-          <p className="text-sm text-gray-600">
-            Invited by: <strong>{invite?.createdBy}</strong>
-          </p>
-          {invite?.description && (
-            <p className="text-sm text-gray-600 mt-2">
-              {invite.description}
-            </p>
-          )}
-        </div>
-        
-        <button
-          onClick={acceptInvite}
-          disabled={isAccepting}
-          className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors"
-        >
-          {isAccepting ? 'Accepting...' : 'Accept Invitation'}
-        </button>
-      </div>
-    </div>
+    <main className="min-h-dvh grid place-items-center p-4">
+      <section className="theme-card max-w-md min-w-0 w-full p-5 sm:p-8 rounded-xl border shadow-lg [overflow-wrap:anywhere]">
+        <h1 className="text-2xl font-bold mb-3">Room Invitation</h1>
+        {isLoading && <p role="status">Loading invite…</p>}
+        {invite && (
+          <>
+            <p>You’ve been invited to join <strong>{invite.roomName}</strong></p>
+            <p className="my-4 text-sm">Invited by <strong>{invite.createdBy}</strong></p>
+            {invite.description && <p className="mb-4 text-sm">{invite.description}</p>}
+          </>
+        )}
+        {error && <p role="alert" className="mb-4">{error}</p>}
+        {!isLoading && (
+          <button
+            onClick={invite ? acceptInvite : () => setAttempt(value => value + 1)}
+            disabled={isAccepting}
+            className="w-full py-3 bg-blue-700 hover:bg-blue-800 text-white rounded-lg font-medium disabled:opacity-60"
+          >
+            {!invite ? 'Try again' : isAccepting ? 'Accepting…' : 'Accept Invitation'}
+          </button>
+        )}
+        <Link href="/" className="block text-center underline mt-2 py-3">Back to Orbit</Link>
+      </section>
+    </main>
   );
 }

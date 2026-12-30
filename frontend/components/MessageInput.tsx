@@ -16,7 +16,8 @@ import {
   FileImage,
   Loader2
 } from 'lucide-react';
-import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
+import type { EmojiClickData } from 'emoji-picker-react';
+import EmojiPanel from './EmojiPanel';
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import { GIPHY_API_KEY, searchGiphy, type GiphyGif } from '../utils/giphy';
 import ReplyPreview, { ReplyPreviewData } from './ReplyPreview';
@@ -65,7 +66,6 @@ const MessageInput: React.FC<Props> = ({
   const [stickers, setStickers] = useState<GiphyGif[]>([]);
   const [isLoadingGifs, setIsLoadingGifs] = useState(false);
   const [isLoadingStickers, setIsLoadingStickers] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
   const [isUploading, setIsUploading] = useState(false);
 
   const { darkMode, toggleDarkMode } = useDarkMode();
@@ -199,7 +199,7 @@ const MessageInput: React.FC<Props> = ({
 
     if (selectedFile && onFileUpload) {
       const uploaded = await handleFileUpload(selectedFile);
-      if (uploaded) setSelectedFile(null);
+      if (uploaded) setSelectedFile(current => current === selectedFile ? null : current);
     } else if (input.trim()) {
       const mentions = extractMentions(input);
       onSend(input.trim(), replyTo ? String(replyTo._id || replyTo.id) : null, mentions, 'text');
@@ -211,11 +211,12 @@ const MessageInput: React.FC<Props> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSend();
     }
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !showEmojiPicker && !showGifPicker && !showStickerPicker && !showMenu) {
       if (replyTo !== null) {
         onCancelReply?.();
       }
@@ -250,6 +251,7 @@ const MessageInput: React.FC<Props> = ({
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (file) {
       if (file.size > 30 * 1024 * 1024) {
         alert('File size must be less than 30MB');
@@ -262,6 +264,7 @@ const MessageInput: React.FC<Props> = ({
 
   const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (file) {
       if (file.size > 10 * 1024 * 1024) {
         alert('Image size must be less than 10MB');
@@ -276,26 +279,14 @@ const MessageInput: React.FC<Props> = ({
     if (!onFileUpload) return false;
 
     setIsUploading(true);
-    setUploadProgress(0);
-
-    // Simulate progress for better UX
-    const progressInterval = setInterval(() => {
-      setUploadProgress(prev => Math.min(prev + 10, 90));
-    }, 200);
-
     try {
       await onFileUpload(file);
-      setUploadProgress(100);
       return true;
-    } catch (error) {
-      console.error('Upload failed:', error);
+    } catch {
+      // The room displays the failure. Keep the attachment ready for retry.
       return false;
     } finally {
-      clearInterval(progressInterval);
-      setTimeout(() => {
-        setIsUploading(false);
-        setUploadProgress(0);
-      }, 500);
+      setIsUploading(false);
     }
   };
 
@@ -460,6 +451,7 @@ const MessageInput: React.FC<Props> = ({
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       const target = event.target as Node;
+      if (target instanceof Element && target.closest('[data-composer-toggle]')) return;
       if (showEmojiPicker && emojiPickerRef.current && !emojiPickerRef.current.contains(target)) {
         setShowEmojiPicker(false);
       }
@@ -474,21 +466,34 @@ const MessageInput: React.FC<Props> = ({
       }
     };
 
+    if (!showEmojiPicker && !showMenu && !showGifPicker && !showStickerPicker) return;
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setShowEmojiPicker(false);
+      setShowMenu(false);
+      setShowGifPicker(false);
+      setShowStickerPicker(false);
+      inputRef.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener('keydown', dismiss);
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('keydown', dismiss);
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
   }, [showEmojiPicker, showMenu, showGifPicker, showStickerPicker]);
 
   // Voice recording UI
   if (isRecording) {
     return (
       <div
-        className="border-t px-4 py-3 shrink-0"
+        className="orbit-composer relative border-t px-2 py-2 sm:px-4 sm:py-3 shrink-0"
         style={{
           backgroundColor: 'var(--bg-primary)',
           borderColor: 'var(--border-color)'
         }}
       >
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-2 flex-1">
             <div className="w-3 h-3 bg-red-500 rounded-full animate-pulse"></div>
             <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>{t('Recording...')}</span>
@@ -515,7 +520,7 @@ const MessageInput: React.FC<Props> = ({
 
   return (
     <div
-      className="border-t px-4 py-3 shrink-0"
+      className="orbit-composer relative border-t px-2 py-2 sm:px-4 sm:py-3 shrink-0"
       style={{
         backgroundColor: 'var(--bg-primary)',
         borderColor: 'var(--border-color)'
@@ -553,7 +558,7 @@ const MessageInput: React.FC<Props> = ({
             )}
           </div>
           <button
-            onClick={onCancelReply}
+            aria-label={t('Cancel reply')} onClick={onCancelReply}
             className="p-1 rounded-full transition-colors shrink-0 hover-bg-tertiary"
           >
             <X className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
@@ -584,7 +589,7 @@ const MessageInput: React.FC<Props> = ({
             </span>
           </div>
           <button
-            onClick={() => setSelectedFile(null)}
+            disabled={isUploading} aria-label={t('Remove attachment')} onClick={() => setSelectedFile(null)}
             className="p-1 rounded-full transition-colors shrink-0 hover-bg-tertiary"
           >
             <X className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
@@ -592,25 +597,10 @@ const MessageInput: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Upload Progress */}
       {isUploading && (
-        <div className="mb-3">
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('Uploading...')}</span>
-            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{uploadProgress}%</span>
-          </div>
-          <div
-            className="w-full h-2 rounded-full overflow-hidden"
-            style={{ backgroundColor: 'var(--bg-tertiary)' }}
-          >
-            <div
-              className="h-full rounded-full transition-all duration-300"
-              style={{
-                width: `${uploadProgress}%`,
-                backgroundColor: 'var(--accent-color)'
-              }}
-            />
-          </div>
+        <div role="status" className="mb-2 flex items-center gap-2 text-sm">
+          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          {t('Uploading...')}
         </div>
       )}
 
@@ -643,7 +633,7 @@ const MessageInput: React.FC<Props> = ({
       {showGifPicker && (
         <div
           ref={gifPickerRef}
-          className="mb-2 border rounded-lg shadow-lg p-4 max-h-96 overflow-y-auto"
+          className="mb-2 border rounded-lg shadow-lg p-4 orbit-tray overflow-y-auto"
           style={{
             backgroundColor: 'var(--menu-bg)',
             borderColor: 'var(--border-color)'
@@ -652,7 +642,7 @@ const MessageInput: React.FC<Props> = ({
           <div className="mb-3">
             <input
               type="text"
-              placeholder={t('Search GIFs...')}
+              aria-label={t('Search GIFs...')} placeholder={t('Search GIFs...')}
               value={gifSearch}
               onChange={(e) => {
                 setGifSearch(e.target.value);
@@ -668,7 +658,7 @@ const MessageInput: React.FC<Props> = ({
           </div>
           {!GIPHY_API_KEY ? (
             <p className="py-4 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-              Configure NEXT_PUBLIC_GIPHY_API_KEY to enable GIF search.
+              GIF search is unavailable.
             </p>
           ) : isLoadingGifs ? (
             <div className="flex items-center justify-center py-8">
@@ -677,14 +667,10 @@ const MessageInput: React.FC<Props> = ({
           ) : (
             <div className="grid grid-cols-3 gap-2">
               {gifs.map((gif, i) => (
-                <img
-                  key={i}
-                  src={gif.preview}
-                  alt="GIF"
-                  className="w-full h-24 object-cover rounded cursor-pointer hover:opacity-80 transition-opacity"
-                  onClick={() => handleGifSelect(gif)}
-                  loading="lazy"
-                />
+                <button type="button" key={gif.id} onClick={() => handleGifSelect(gif)}
+                  aria-label={`Send GIF ${gif.title || i + 1}`} className="rounded hover:opacity-80">
+                  <img src={gif.preview} alt="" loading="lazy" className="w-full h-24 object-cover rounded" />
+                </button>
               ))}
             </div>
           )}
@@ -695,7 +681,7 @@ const MessageInput: React.FC<Props> = ({
       {showStickerPicker && (
         <div
           ref={stickerPickerRef}
-          className="mb-2 border rounded-lg shadow-lg p-4 max-h-96 overflow-y-auto"
+          className="mb-2 border rounded-lg shadow-lg p-4 orbit-tray overflow-y-auto"
           style={{
             backgroundColor: 'var(--menu-bg)',
             borderColor: 'var(--border-color)'
@@ -714,7 +700,9 @@ const MessageInput: React.FC<Props> = ({
               Refresh
             </button>
           </div>
-          {isLoadingStickers ? (
+          {!GIPHY_API_KEY ? (
+            <p role="status">Stickers are unavailable.</p>
+          ) : isLoadingStickers ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="w-8 h-8 animate-spin" style={{ color: 'var(--accent-color)' }} />
             </div>
@@ -725,14 +713,10 @@ const MessageInput: React.FC<Props> = ({
           ) : (
             <div className="grid grid-cols-4 gap-2">
               {stickers.map((sticker, i) => (
-                <img
-                  key={i}
-                  src={sticker.preview}
-                  alt="Sticker"
-                  className="w-full h-20 object-contain cursor-pointer hover:opacity-80 hover:scale-105 transition-all"
-                  onClick={() => handleStickerSelect(sticker.url)}
-                  loading="lazy"
-                />
+                <button type="button" key={sticker.id} onClick={() => handleStickerSelect(sticker.url)}
+                  aria-label={`Send sticker ${sticker.title || i + 1}`} className="rounded hover:opacity-80">
+                  <img src={sticker.preview} alt="" loading="lazy" className="w-full h-20 object-contain rounded" />
+                </button>
               ))}
             </div>
           )}
@@ -759,7 +743,8 @@ const MessageInput: React.FC<Props> = ({
         {/* Menu Button */}
         <div className="relative shrink-0">
           <button
-            onClick={() => setShowMenu(!showMenu)}
+            data-composer-toggle aria-expanded={showMenu}
+            onClick={() => { setShowEmojiPicker(false); setShowGifPicker(false); setShowStickerPicker(false); setShowMenu(!showMenu); }}
             className="p-2 rounded-full transition-colors hover-bg-secondary hover-text-primary"
             style={{
               color: 'var(--text-muted)',
@@ -773,7 +758,7 @@ const MessageInput: React.FC<Props> = ({
           {showMenu && (
             <div
               ref={menuRef}
-              className="absolute bottom-full left-0 mb-2 rounded-xl shadow-xl py-1.5 min-w-[180px] z-50 theme-menu border"
+              className="absolute bottom-full left-0 mb-2 rounded-xl shadow-xl py-1.5 orbit-tray overflow-y-auto min-w-[180px] z-50 theme-menu border"
               style={{
                 backgroundColor: 'var(--menu-bg)',
                 borderColor: 'var(--border-color)'
@@ -847,9 +832,10 @@ const MessageInput: React.FC<Props> = ({
         </div>
 
         {/* Text Input */}
-        <div className="flex-1 min-w-0 relative flex items-end">
+        <div className="flex-1 min-w-0 flex items-end">
           <textarea
             ref={inputRef}
+            aria-label={t('Type a message')}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -857,17 +843,18 @@ const MessageInput: React.FC<Props> = ({
             disabled={disabled}
             rows={MIN_ROWS}
             style={{
-              minHeight: `${MIN_ROWS * LINE_HEIGHT}px`,
-              maxHeight: `${MAX_ROWS * LINE_HEIGHT}px`,
+              minHeight: '44px',
+              maxHeight: `min(${MAX_ROWS * LINE_HEIGHT}px, 30dvh)`,
               backgroundColor: 'var(--bg-secondary)',
               color: 'var(--text-primary)'
             }}
-            className="w-full min-w-0 resize-none overflow-y-auto py-2.5 pl-4 pr-10 border-0 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all disabled:opacity-50 disabled:cursor-not-allowed text-[15px] leading-5 break-words"
+            className="w-full min-w-0 resize-none overflow-y-auto py-2.5 pl-3 pr-11 border-0 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all disabled:opacity-50 disabled:cursor-not-allowed text-[15px] leading-5 break-words"
           />
 
           <button
-            onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-            className="absolute right-2 bottom-2 p-1.5 rounded-full transition-colors"
+            data-composer-toggle aria-expanded={showEmojiPicker}
+            onClick={() => { setShowMenu(false); setShowGifPicker(false); setShowStickerPicker(false); setShowEmojiPicker(!showEmojiPicker); }}
+            className="relative -ml-11 size-11 shrink-0 grid place-items-center rounded-full transition-colors"
             style={{
               color: 'var(--text-muted)',
               '--hover-bg': 'var(--bg-tertiary)',
@@ -890,16 +877,9 @@ const MessageInput: React.FC<Props> = ({
           {showEmojiPicker && (
             <div
               ref={emojiPickerRef}
-              className="absolute bottom-full right-0 mb-2 z-50 shadow-2xl rounded-xl overflow-hidden"
+              className="orbit-room-picker absolute bottom-full z-50 shadow-2xl rounded-xl overflow-hidden"
             >
-              <EmojiPicker
-                onEmojiClick={handleEmojiClick}
-                width={300}
-                height={350}
-                previewConfig={{ showPreview: false }}
-                skinTonesDisabled
-                theme={darkMode ? EmojiTheme.DARK : EmojiTheme.LIGHT}
-              />
+              <EmojiPanel onPick={handleEmojiClick} />
             </div>
           )}
         </div>
@@ -932,6 +912,7 @@ const MessageInput: React.FC<Props> = ({
         {(input.trim() || selectedFile) && (
           <button
             onClick={handleSend}
+            aria-label={t('Send message')}
             disabled={disabled || isUploading}
             className={`p-3 rounded-full transition-all duration-200 shrink-0 ${!disabled && !isUploading
               ? 'bg-blue-500 hover:bg-blue-600 text-white shadow-md hover:shadow-lg transform hover:scale-105'

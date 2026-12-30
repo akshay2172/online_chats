@@ -1,3 +1,4 @@
+import { useOverlay } from '../../utils/useOverlay';
 import RoomAppeals from '../../components/RoomAppeals';
 // frontend/pages/room/[id].tsx
 import { useEffect, useState, useCallback, useRef } from 'react';
@@ -212,6 +213,8 @@ export default function Room() {
     const [dmConversationsLoaded, setDmConversationsLoaded] = useState(false);
     const [unreadMessageId, setUnreadMessageId] = useState<string | null>(null);
     const [showUserList, setShowUserList] = useState(false);
+    const [desktop, setDesktop] = useState(false);
+    const usersPanel = useOverlay<HTMLDivElement>(showUserList && !desktop, () => setShowUserList(false));
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const lastNotificationJumpRef = useRef<string | null>(null);
     const notificationCountRequestVersionRef = useRef(0);
@@ -455,7 +458,10 @@ export default function Room() {
 
     useEffect(() => {
         const desktopQuery = window.matchMedia('(min-width: 1024px)');
-        const syncUserListVisibility = () => setShowUserList(desktopQuery.matches);
+        const syncUserListVisibility = () => {
+            setDesktop(desktopQuery.matches);
+            setShowUserList(desktopQuery.matches);
+        };
 
         syncUserListVisibility();
         desktopQuery.addEventListener('change', syncUserListVisibility);
@@ -1183,7 +1189,7 @@ export default function Room() {
             }
         });
 
-        socket.on('profileUpdateSuccess', (updatedUser: any) => {
+        const profileSaved = (updatedUser: Pick<User, 'bio' | 'displayName' | 'status' | 'avatar'> & { age?: number }) => {
             if (updatedUser.bio !== undefined) localStorage.setItem('bio', updatedUser.bio);
             if (updatedUser.displayName !== undefined) localStorage.setItem('displayName', updatedUser.displayName);
             if (updatedUser.status !== undefined) localStorage.setItem('status', updatedUser.status);
@@ -1200,7 +1206,8 @@ export default function Room() {
             } : prev);
 
             addToast('Profile updated successfully');
-        });
+        };
+        socket.on('profileUpdateSuccess', profileSaved);
 
         const initTimer = setTimeout(() => setIsInitializing(false), 3000);
 
@@ -1263,6 +1270,7 @@ export default function Room() {
             socket.off('roomHistoryCleared');
             socket.off('dmRead');
             socket.off('avatarUpdated');
+            socket.off('profileUpdateSuccess', profileSaved);
             socket.off('userProfileData');
             socket.off('dmMessageReaction');
             socket.off('dmMessageDeleted');
@@ -1466,7 +1474,9 @@ export default function Room() {
         socket.emit('reactMessage', { room: id, messageId: String(messageId), emoji, action });
     }, [id]);
 
-    const handleSearchMessages = useCallback((query: string, filters: SearchFilters, skip = 0, scope?: SearchScope) => {
+    const handleSearchMessages = useCallback((
+        query: string, filters: SearchFilters, skip = 0, scope?: SearchScope, targetOverride?: SearchTarget,
+    ) => {
         if (skip === 0) {
             setSearchResults([]);
             setSearchHasMore(false);
@@ -1480,7 +1490,7 @@ export default function Room() {
             return;
         }
         setIsSearching(true);
-        const target = searchTarget || { type: 'room' as const, id, label: id };
+        const target = targetOverride || searchTarget || { type: 'room' as const, id, label: id };
         if (effectiveScope === 'all') {
             socket.emit('searchMessages', { room: id, query, filters, skip, scope: 'all' });
         } else if (target.type === 'dm') {
@@ -1533,7 +1543,7 @@ export default function Room() {
         replaceRoomQuery({ search: undefined });
     }, [replaceRoomQuery, resetSearchState]);
 
-    // Keep the search query, filters, results and scroll position in session
+    // Keep the search query, filters and scroll position in session
     // storage so mobile back navigation can restore the exact search view.
     useEffect(() => {
         if (!activeUsername) return;
@@ -1558,22 +1568,21 @@ export default function Room() {
             skipSearchRestoreRef.current = false;
             return;
         }
-        if (showSearch || skipSearchRestoreRef.current) return;
+        if (showSearch || skipSearchRestoreRef.current || !isConnected || joinedRoom !== id) return;
         const saved = readSearchSession(activeUsername);
         searchOpenSavedRef.current = true;
         if (saved) {
-            setSearchQueryText(saved.query || '');
-            setSearchFilters(saved.filters || {});
-            setSearchScope(saved.scope || 'conversation');
-            setSearchResults([]);
-            setSearchHasMore(Boolean(saved.hasMore));
+            // Restore the filters only. Always ask the server for current, authorized results.
+            const target = saved.target || { type: 'room' as const, id, label: id };
+            setSearchTarget(target);
             setSearchScrollTop(Number(saved.scrollTop) || 0);
-            setSearchTarget(saved.target || { type: 'room', id, label: id });
+            handleSearchMessages(saved.query || '', saved.filters || {}, 0,
+                isGuest ? 'conversation' : saved.scope, target);
         } else {
             setSearchTarget({ type: 'room', id, label: id });
         }
         setShowSearch(true);
-    }, [router.isReady, router.query.search, activeUsername, id, showSearch]);
+    }, [router.isReady, router.query.search, activeUsername, id, showSearch, isConnected, joinedRoom, isGuest, handleSearchMessages]);
 
     const handleSearchStateChange = useCallback((state: { query: string; filters: SearchFilters; scope: SearchScope; scrollTop: number }) => {
         setSearchQueryText(state.query);
@@ -2030,7 +2039,7 @@ export default function Room() {
                     }}>{deniedRoom === id ? 'Open menu' : 'Close'}</button>
                 </section>
             </div>}
-            <div className="fixed top-5 right-5 space-y-3 z-50">
+            <div className="fixed top-3 right-3 max-w-[calc(100vw-1.5rem)] space-y-2 z-50">
                 {toasts.map((toast: any) => (
                     <UserToast
                         key={toast.id}
@@ -2174,16 +2183,16 @@ export default function Room() {
             />
 
 
-            <div className="flex gap-0 sm:gap-4 p-0 sm:p-5 h-screen" style={{ backgroundColor: 'var(--bg-secondary)' }}>
-                <div className="flex flex-col min-w-0 rounded-2xl shadow-lg overflow-hidden transition-all duration-300 relative" style={{ flex: 1, backgroundColor: 'var(--bg-primary)' }}>
+            <main className="orbit-screen orbit-room flex gap-3 md:p-3 xl:p-5" style={{ backgroundColor: 'var(--bg-secondary)' }}>
+                <div className="orbit-conversation flex flex-col min-w-0 min-h-0 md:rounded-2xl shadow-sm overflow-hidden relative" style={{ flex: 1, backgroundColor: 'var(--bg-primary)' }}>
 
                     {/* Header */}
-                    <div className="px-3 sm:px-6 py-3 sm:py-4 z-10 border-b flex flex-col gap-2" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
+                    <div className="orbit-room-header px-2 py-2 z-10 border-b shrink-0" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
                         <div className="flex items-center justify-between">
-                            <div className="flex items-center space-x-3 flex-1 overflow-hidden">
+                            <div className="flex min-w-0 items-center gap-2 flex-1 overflow-hidden">
                                 <button 
                                     onClick={() => setIsSidebarOpen(true)} 
-                                    className="p-2 rounded-lg relative transition-colors mr-2 group shrink-0" 
+                                    className="p-2 rounded-lg relative transition-colors group shrink-0"
                                     style={{ backgroundColor: 'var(--bg-secondary)' }} 
                                     aria-label={t('Open menu')}
                                     aria-expanded={isSidebarOpen}
@@ -2196,36 +2205,37 @@ export default function Room() {
                                     )}
                                 </button>
                                 {currentRoomInfo?.avatar ? (
-                                    <img src={resolveMediaUrl(currentRoomInfo.avatar)} alt="" className="w-10 h-10 rounded-full object-cover shrink-0 shadow-sm" />
+                                    <img src={resolveMediaUrl(currentRoomInfo.avatar)} alt="" className="orbit-room-avatar w-10 h-10 rounded-full object-cover shrink-0 shadow-sm" />
                                 ) : (
-                                    <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-blue-600 rounded-full flex items-center justify-center text-white font-semibold shrink-0 shadow-sm">
+                                    <div className="orbit-room-avatar w-10 h-10 bg-gradient-to-br from-blue-500 to-blue-600 rounded-full flex items-center justify-center text-white font-semibold shrink-0 shadow-sm">
                                         {(currentRoomInfo?.displayName || id)?.charAt(0).toUpperCase() || '?'}
                                     </div>
                                 )}
                                 <div className="min-w-0">
-                                    <h2 className="text-lg font-bold truncate capitalize" style={{ color: 'var(--text-primary)' }}>
+                                    <h2 className="text-base font-semibold truncate capitalize" style={{ color: 'var(--text-primary)' }}>
                                         {/* FIX: Handle undefined id */}
                                         {currentRoomInfo?.displayName || currentRoomInfo?.name || (id && typeof id === 'string' ? id : t('Loading...'))}
                                     </h2>
-                                    <span className="text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
-                                        {messages.length} {t('messages')} • {users.length} {t('users')}
+                                    <span className="block truncate text-xs" style={{ color: 'var(--text-muted)' }}>
+                                        <span role="status">{!isConnected && t('Connecting...')}</span>
+                                        {isConnected && <><span className="orbit-message-count">{messages.length} {t('messages')} · </span>{users.length} {t('users')}</>}
                                     </span>
                                     {currentRoomInfo?.description && (
-                                        <p className="text-xs opacity-70 truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                        <p className="orbit-room-description text-xs truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
                                             {currentRoomInfo.description}
                                         </p>
                                     )}
                                 </div>
                             </div>
 
-                            <div className="flex items-center gap-3">
+                            <div className="orbit-room-tools flex shrink-0 items-center">
                                 {/* Search Component */}
-                                <div className="relative group hidden sm:block">
+                                <div className="orbit-quick-search relative group">
                                     <div className="relative flex items-center">
                                         <input
                                             type="text"
                                             placeholder={t('Search messages...')}
-                                            className="w-48 md:w-64 pl-9 pr-4 py-2 rounded-xl text-sm border outline-none focus:ring-2 focus:ring-blue-500/50 transition-all font-medium"
+                                            className="w-full pl-9 pr-4 py-2 rounded-xl text-sm border outline-none focus:ring-2 focus:ring-blue-500/50 transition-all font-medium"
                                             style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
                                             value={searchQuery}
                                             onChange={(e) => {
@@ -2259,7 +2269,7 @@ export default function Room() {
                                                         <span className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>{t('Searching Archive...')}</span>
                                                     </div>
                                                 ) : searchResults.length > 0 ? (
-                                                    <div className="max-h-[400px] overflow-y-auto py-2 custom-scrollbar">
+                                                    <div className="max-h-[min(400px,55dvh)] overflow-y-auto py-2 custom-scrollbar">
                                                         <div className="px-4 py-2 text-[10px] font-bold uppercase tracking-widest" style={{ color: 'var(--text-muted)' }}>{searchResults.length} {t('Results')}</div>
                                                         {searchResults.map((msg: any) => (
                                                             <div
@@ -2299,7 +2309,16 @@ export default function Room() {
                                 </div>
 
                                 {!isGuest && (
-                                    <details className="relative shrink-0">
+                                    <details className="orbit-history shrink-0"
+                                        onKeyDown={event => {
+                                            if (event.key === 'Escape') {
+                                                event.currentTarget.open = false;
+                                                event.currentTarget.querySelector('summary')?.focus();
+                                            }
+                                        }}
+                                        onBlur={event => {
+                                            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+                                        }}>
                                         <summary aria-label="Room history options" className="cursor-pointer list-none p-2 text-xl">⋮</summary>
                                         <div className="absolute right-0 top-full z-50 w-56 rounded-xl border p-1 shadow-xl theme-menu"
                                             style={{ backgroundColor: 'var(--bg-primary)' }}>
@@ -2351,11 +2370,14 @@ export default function Room() {
                                     <Filter className="w-5 h-5" />
                                 </button>
 
-                                <div className="text-sm border-l pl-4 hidden lg:block" style={{ borderColor: 'var(--border-color)' }}>
+                                <div className="orbit-identity text-sm truncate border-l pl-3" style={{ borderColor: 'var(--border-color)' }}>
                                     <span className="font-medium" style={{ color: 'var(--text-muted)' }}>{localQuery?.displayName || activeUsername}</span>
                                 </div>
 
-                                <button onClick={() => setShowUserList(!showUserList)} className={`p-2 rounded-xl transition-all relative shadow-sm ${showUserList ? 'bg-blue-500 text-white shadow-blue-500/20 hover:bg-blue-600' : 'hover:opacity-80'}`} style={{ backgroundColor: !showUserList ? 'var(--bg-secondary)' : undefined, color: !showUserList ? 'var(--text-secondary)' : undefined }} aria-label={t('Toggle user list')}>
+                                <button aria-expanded={showUserList && !(desktop && showSearch)} onClick={() => {
+                                    if (desktop && showSearch) { closeSearch(); setShowUserList(true); }
+                                    else setShowUserList(!showUserList);
+                                }} className={`p-2 rounded-xl transition-all relative shadow-sm ${showUserList ? 'bg-blue-500 text-white shadow-blue-500/20 hover:bg-blue-600' : 'hover:opacity-80'}`} style={{ backgroundColor: !showUserList ? 'var(--bg-secondary)' : undefined, color: !showUserList ? 'var(--text-secondary)' : undefined }} aria-label={t('Toggle user list')}>
                                     <Users className="w-5 h-5" />
                                     {users.length > 0 && <span className={`absolute -top-1.5 -right-1.5 text-[10px] font-bold rounded-lg px-1.5 py-0.5 border-2 ${showUserList ? 'bg-white text-blue-500 border-blue-500' : 'bg-blue-500 text-white border-white dark:border-gray-800'}`}>{users.length}</span>}
                                 </button>
@@ -2442,27 +2464,27 @@ export default function Room() {
                     />
                 )}
 
-                <div className={`shrink-0 transition-all duration-300 ease-in-out overflow-hidden h-full ${showUserList ? 'w-72' : 'w-0'} hidden lg:block`} style={{ opacity: showUserList ? 1 : 0 }}>
-                    <div className="w-72 h-full">
-                        <UserList users={users} currentUser={activeUsername} isOpen={true} showToggle={false} badgeProfiles={badgeProfiles} onStartDM={!isGuest ? handleStartDM : undefined} onViewProfile={handleViewProfile} />
+                {showUserList && !showSearch && (desktop ? (
+                    <aside aria-label="Active users" className="h-full w-72 shrink-0">
+                        <UserList users={users} currentUser={activeUsername} isOpen showToggle={false} badgeProfiles={badgeProfiles} onStartDM={!isGuest ? handleStartDM : undefined} onViewProfile={handleViewProfile} />
+                    </aside>
+                ) : (
+                    <div ref={usersPanel} className="orbit-screen z-40" role="dialog" aria-modal="true" aria-label="Active users" tabIndex={-1}>
+                        <div className="absolute inset-0 bg-black/50" onClick={() => setShowUserList(false)} />
+                        <div className="absolute right-0 top-0 h-full w-80 max-w-full shadow-xl" style={{ backgroundColor: 'var(--bg-primary)' }}>
+                            <UserList users={users} currentUser={activeUsername} isOpen showToggle badgeProfiles={badgeProfiles}
+                                onToggle={() => setShowUserList(false)}
+                                onStartDM={isGuest ? undefined : name => { setShowUserList(false); handleStartDM(name); }}
+                                onViewProfile={name => { setShowUserList(false); handleViewProfile(name); }} />
+                        </div>
                     </div>
-                </div>
-
-                {/* Mobile User List Overlay */}
-                <div className={`fixed inset-0 z-40 lg:hidden ${showUserList ? 'block' : 'hidden'}`}>
-                    <div className="absolute inset-0 bg-black/50" onClick={() => setShowUserList(false)} />
-                    <div className="absolute right-0 top-0 h-full w-80 max-w-[85vw] shadow-xl" style={{ backgroundColor: 'var(--bg-primary)' }}>
-                        <UserList users={users} currentUser={activeUsername} isOpen={true} showToggle={true} badgeProfiles={badgeProfiles} onToggle={() => setShowUserList(false)} onStartDM={!isGuest ? handleStartDM : undefined} onViewProfile={handleViewProfile} />
-                    </div>
-                </div>
-
-
-            </div>
+                ))}
+            </main>
 
             {/* Invite Modal */}
             {inviteModalTargetUsername && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm animate-in fade-in">
-                    <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl p-6 w-[90%] max-w-sm border border-gray-200 dark:border-gray-700">
+                    <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl p-6 w-[90%] orbit-dialog max-w-sm overflow-y-auto border border-gray-200 dark:border-gray-700">
                         {(() => {
                             const targetUser = siteUsers.find(user =>
                                 (user.username || user.name) === inviteModalTargetUsername

@@ -1,3 +1,4 @@
+import { useOverlay } from '../utils/useOverlay';
 import RoomAppeals, { appealRequest } from './RoomAppeals';
 // frontend/components/SidebarMenu.tsx
 import { useState, useEffect } from 'react';
@@ -187,14 +188,15 @@ export default function SidebarMenu(props: SidebarMenuProps) {
         };
     }, []);
 
+    const drawer = useOverlay<HTMLDivElement>(props.isOpen, props.onClose);
     useEffect(() => {
-        if (!props.isOpen) return;
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') props.onClose();
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [props.isOpen, props.onClose]);
+        if (!props.isOpen || !drawer.current) return;
+        const body = drawer.current.querySelector('[data-panel-content]');
+        if (body) body.scrollTop = 0;
+        if (document.activeElement === document.body) {
+            drawer.current.querySelector('button')?.focus({ preventScroll: true });
+        }
+    }, [activePanel, settingsTab, props.isOpen, drawer]);
 
     if (!props.isOpen) return null;
 
@@ -791,6 +793,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                 </div>
                             </div>
                             <button
+                                type="button" role="switch" aria-checked={darkMode} aria-label={t('Dark Mode')}
                                 onClick={toggleDarkMode}
                                 className={`relative inline-flex h-7 w-14 items-center rounded-full transition-colors focus:outline-none ${darkMode ? 'bg-indigo-500' : 'bg-gray-300'}`}
                             >
@@ -875,32 +878,32 @@ export default function SidebarMenu(props: SidebarMenuProps) {
         : '';
 
     return (
-        <div className={`fixed inset-0 flex ${activePanel === 'viewUserProfile' ? 'z-[95]' : 'z-50'}`} role="dialog" aria-modal="true" aria-label="Main menu">
+        <div ref={drawer} tabIndex={-1} className={`orbit-screen flex ${activePanel === 'viewUserProfile' ? 'z-[95]' : 'z-50'}`} role="dialog" aria-modal="true" aria-label="Main menu">
             {/* Backdrop */}
             <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={props.onClose} />
 
             {/* Drawer */}
             <div
-                className="relative w-[420px] max-w-[90vw] h-full shadow-2xl flex flex-col"
+                className="orbit-drawer relative w-full sm:max-w-[440px] h-full shadow-2xl flex flex-col"
                 style={{ backgroundColor: 'var(--bg-primary)' }}
             >
                 {/* Header */}
                 <div
-                    className="p-4 flex items-center justify-between shrink-0"
+                    className="p-2 sm:p-3 flex gap-2 items-center justify-between shrink-0"
                     style={{ borderBottom: '1px solid var(--border-color)', backgroundColor: 'var(--bg-secondary)' }}
                 >
                     {activePanel ? (
                         <button
                             onClick={() => { setActivePanel(null); setSettingsTab(null); }}
-                            className="flex items-center gap-2 text-base font-semibold transition-colors"
+                            className="flex min-w-0 min-h-11 items-center gap-2 text-left text-base font-semibold transition-colors"
                             style={{ color: 'var(--text-primary)' }}
                             aria-label="Go back"
                         >
                             <ChevronLeft className="w-5 h-5" />
-                            {panelTitle}
+                            <span className="truncate">{panelTitle}</span>
                         </button>
                     ) : (
-                        <div className="flex items-center gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
                             {props.avatar ? (
                                 <img src={props.avatar} alt={props.username} className="w-10 h-10 rounded-full object-cover border-2" style={{ borderColor: 'var(--accent-color)' }} />
                             ) : (
@@ -908,8 +911,8 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                     {props.username.charAt(0).toUpperCase()}
                                 </div>
                             )}
-                            <div>
-                                <p className="font-semibold text-base" style={{ color: 'var(--text-primary)' }}>
+                            <div className="min-w-0">
+                                <p className="font-semibold text-base truncate" style={{ color: 'var(--text-primary)' }}>
                                     {props.displayName || props.username}
                                 </p>
                                 <p className="text-xs capitalize" style={{ color: 'var(--text-muted)' }}>
@@ -920,7 +923,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                     )}
                     <button
                         onClick={props.onClose}
-                        className="p-2 rounded-lg transition-colors hover:opacity-80"
+                        className="grid size-11 shrink-0 place-items-center rounded-lg transition-colors hover-bg-menu"
                         style={{ color: 'var(--text-muted)' }}
                         aria-label="Close menu"
                     >
@@ -929,13 +932,13 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                 </div>
 
                 {/* Content */}
-                <div className="flex-1 overflow-y-auto p-4">
+                <div data-panel-content className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2 sm:p-4">
                     {activePanel ? (
                         renderPanel()
                     ) : (
-                        <nav className="space-y-1">
-                            {filteredMenuItems.map((item, i) => (
-                                <div key={i}>
+                        <nav aria-label={t('Main menu')} className="space-y-1">
+                            {filteredMenuItems.map((item) => (
+                                <div key={item.panel || item.label}>
                                     <button
                                         onClick={() => {
                                             if (item.action) {
@@ -974,7 +977,7 @@ export default function SidebarMenu(props: SidebarMenuProps) {
                                                 </span>
                                             )}
                                             {item.panel && (
-                                                <ChevronRight className="w-4 h-4 opacity-0 group-hover:opacity-100 transition-opacity" style={{ color: 'var(--text-muted)' }} />
+                                                <ChevronRight className="w-4 h-4 opacity-75 group-hover:opacity-100 transition-opacity" style={{ color: 'var(--text-muted)' }} />
                                             )}
                                         </div>
                                     </button>

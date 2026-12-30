@@ -1,7 +1,8 @@
+import { useOverlay } from '../utils/useOverlay';
 // Report a single chat message. Submissions go to the existing moderation
 // report store, so they appear in My Complaints for the reporter and in
 // Moderation Reports for moderators.
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Flag, Loader2, X } from 'lucide-react';
 import { useLanguageRegion } from '../pages/_app';
@@ -89,13 +90,7 @@ export default function ReportMessageDialog({
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, onClose]);
+  const dialog = useOverlay<HTMLDivElement>(true, () => { if (!busy) onClose(); });
 
   const messageId = String(message._id || message.id || '');
 
@@ -151,12 +146,12 @@ export default function ReportMessageDialog({
   if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/50 p-3 sm:p-4" role="presentation" onClick={() => !busy && onClose()}>
+    <div className="orbit-screen z-[150] flex items-center justify-center bg-black/50 p-3 sm:p-4" role="presentation" onClick={() => !busy && onClose()}>
       <div
-        role="dialog"
+        ref={dialog} role="dialog"
         aria-modal="true"
         aria-label={t('Report message')}
-        className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border shadow-xl"
+        className="orbit-dialog flex w-full max-w-md flex-col overflow-hidden rounded-2xl border shadow-xl"
         style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}
         onClick={(event) => event.stopPropagation()}
       >
