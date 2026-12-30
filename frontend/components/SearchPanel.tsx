@@ -1,3 +1,4 @@
+import { useOverlay } from '../utils/useOverlay';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Search, X, Filter, ArrowRight, ArrowLeft, Image as ImageIcon, FileText, Film, Mic, Sparkles } from 'lucide-react';
 import { useLanguageRegion } from '../pages/_app';
@@ -291,6 +292,18 @@ export default function SearchPanel({
         }
     };
 
+    const [compact, setCompact] = useState(false);
+    useEffect(() => {
+        const mobile = window.matchMedia('(max-width: 1023.98px)');
+        const sync = () => setCompact(mobile.matches);
+        sync();
+        mobile.addEventListener('change', sync);
+        return () => mobile.removeEventListener('change', sync);
+    }, []);
+    const sidebar = useOverlay<HTMLElement>(isOpen && compact, () => {
+        if (activeFilterType) setActiveFilterType(null);
+        else onClose();
+    });
     if (!isOpen) return null;
 
     const senderInfo = (msg: SearchMessage) => {
@@ -333,9 +346,12 @@ export default function SearchPanel({
     };
 
     return (
-        <aside
+        <aside ref={sidebar} tabIndex={-1}
+            onKeyDown={e => {
+                if (!compact && e.key === 'Escape' && !activeFilterType) onClose();
+            }}
             aria-label={t('Advanced Filters')}
-            className="fixed inset-0 z-[130] flex h-[100dvh] w-screen max-w-full flex-col overflow-hidden border-l shadow-2xl lg:static lg:z-auto lg:h-full lg:w-[400px] lg:max-w-[400px] lg:shrink-0"
+            className="orbit-search fixed inset-0 z-[130] flex h-[100dvh] w-screen max-w-full flex-col overflow-hidden border-l shadow-2xl lg:static lg:z-auto lg:h-full lg:w-[400px] lg:max-w-[400px] lg:shrink-0"
             style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}
         >
             {/* Header */}
@@ -357,7 +373,7 @@ export default function SearchPanel({
             </div>
 
             {/* Search Bar & Filters */}
-            <div className="p-3 sm:p-4 space-y-3 sm:space-y-4 shadow-sm shrink-0">
+            <div className="orbit-search-controls p-3 sm:p-4 space-y-3 sm:space-y-4 shadow-sm shrink-0">
                 {allowAllScope && (
                     <div className="grid grid-cols-2 gap-2" role="group" aria-label={t('Search scope')}>
                         {(['conversation', 'all'] as const).map((option) => (

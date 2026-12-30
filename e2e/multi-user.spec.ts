@@ -73,7 +73,7 @@ async function send(page: Page, text: string) {
 async function openMenu(page: Page, text: string) {
   const row = page.getByText(text, { exact: true }).first();
   await row.hover();
-  await page.getByRole('button', { name: 'Message options' }).first().click();
+  await row.locator('xpath=ancestor::*[@data-message-id]').getByRole('button', { name: 'Message options' }).click();
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -112,7 +112,8 @@ test('a new browser context restores the registered session from HttpOnly cookie
 
 test('both users join the general room and see each other', async () => {
   await expect(alice.getByText('general', { exact: false }).first()).toBeVisible();
-  await bob.getByRole('button', { name: 'Toggle user list' }).click();
+  const users = bob.getByRole('button', { name: 'Toggle user list' });
+  if (await users.getAttribute('aria-expanded') !== 'true') await users.click();
   // The user list shows the display name, not the login name.
   await expect(bob.getByText('Alice', { exact: false }).first()).toBeVisible({ timeout: 20_000 });
 });
@@ -240,7 +241,7 @@ test('the message menu stays inside a narrow viewport and closes with Escape', a
   const row = alice.getByText(text, { exact: true }).first();
   await row.scrollIntoViewIfNeeded();
   await row.hover();
-  await alice.getByRole('button', { name: 'Message options' }).first().click();
+  await row.locator('xpath=ancestor::*[@data-message-id]').getByRole('button', { name: 'Message options' }).click();
   await expect(alice.getByRole('button', { name: 'Reply', exact: true })).toBeVisible();
   const box = await alice.getByRole('button', { name: 'Reply', exact: true }).boundingBox();
   expect(box).not.toBeNull();
@@ -256,7 +257,8 @@ test('Report Profile opens the dialog and submits a report', async () => {
   await send(bob, marker);
   await expect(alice.getByText(marker)).toBeVisible({ timeout: 15_000 });
 
-  await alice.getByRole('button', { name: 'Toggle user list' }).click();
+  const users = alice.getByRole('button', { name: 'Toggle user list' });
+  if (await users.getAttribute('aria-expanded') !== 'true') await users.click();
   const bobRow = alice
     .getByRole('button', { name: `Message ${BOB.username}` })
     .locator('xpath=ancestor::div[contains(@class,"cursor-pointer")]');
@@ -285,7 +287,7 @@ test('desktop advanced search opens as a split panel and jumps without closing',
   await send(alice, second);
   await expect(alice.getByText(second)).toBeVisible({ timeout: 15_000 });
 
-  const chatColumn = alice.locator('div.flex.flex-col.min-w-0.rounded-2xl').first();
+  const chatColumn = alice.locator('.orbit-conversation');
   const beforeBox = await chatColumn.boundingBox();
   expect(beforeBox).not.toBeNull();
 
@@ -321,6 +323,9 @@ test('desktop advanced search opens as a split panel and jumps without closing',
 test('mobile advanced search is full screen and Back restores the filters and results', async () => {
   await alice.setViewportSize({ width: 390, height: 844 });
   const stamp = Date.now();
+  // The preceding ordering, forwarding and search journeys share this account.
+  // Let their ten-second message window expire before starting a new search.
+  await alice.waitForTimeout(11_000);
   const target = `p4 mobile search target ${stamp}`;
   await send(alice, target);
   await expect(alice.getByText(target)).toBeVisible({ timeout: 15_000 });
@@ -359,6 +364,7 @@ test('mobile advanced search is full screen and Back restores the filters and re
   await expect(alice.getByRole('complementary', { name: 'Advanced Filters' })).toHaveCount(0);
   await expect(alice).toHaveURL(/message=/);
   await expect(alice.locator(`[data-message-id="${messageId}"]`).locator('..')).toHaveClass(/animate-message-highlight/, { timeout: 10_000 });
+  await expect(alice.locator(`[data-message-id="${messageId}"]`)).toBeInViewport();
   const targetBox = await alice.locator(`[data-message-id="${messageId}"]`).boundingBox();
   expect(targetBox).not.toBeNull();
   expect(targetBox!.y).toBeGreaterThanOrEqual(0);
@@ -729,4 +735,35 @@ test('room appearance is restricted in Rooms and shared with ordinary viewers', 
   } finally {
     await staff.context.close();
   }
+});
+
+test('a narrow DM can send, open more reactions, dismiss and return to the list', async () => {
+  for (const [page, peer] of [[alice, BOB], [bob, ALICE]] as const) {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.goto('/room/general');
+    await expect(messageInput(page)).toBeEnabled();
+    await page.getByRole('button', { name: 'Message ' + peer.username, exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Direct message', exact: true })).toBeVisible();
+  }
+  await alice.setViewportSize({ width: 320, height: 568 });
+  const input = alice.getByRole('textbox', { name: 'Direct message', exact: true });
+  const text = 'qa' + Date.now() + 'a'.repeat(110);
+  await input.fill(text);
+  await alice.getByRole('button', { name: 'Send direct message' }).click();
+  await expect(bob.getByText(text, { exact: true }).first()).toBeVisible();
+  const bubble = alice.locator('.orbit-dm-bubble').filter({ hasText: text }).last();
+  await bubble.hover();
+  await bubble.getByRole('button', { name: 'Direct message options' }).click();
+  await alice.getByRole('button', { name: 'More reactions' }).click();
+  const picker = alice.getByRole('dialog', { name: 'More reactions' });
+  await expect(picker.locator('.EmojiPickerReact')).toBeVisible();
+  await expect(picker).toBeInViewport({ ratio: 0.99 });
+  await alice.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
+  await input.fill('Unsent draft');
+  await alice.setViewportSize({ width: 320, height: 312 });
+  await expect(input).toBeInViewport({ ratio: 0.99 });
+  await expect(input).toHaveValue('Unsent draft');
+  await alice.getByRole('button', { name: 'Go back', exact: true }).click();
+  await expect(alice.getByLabel('Search conversations')).toBeVisible();
 });

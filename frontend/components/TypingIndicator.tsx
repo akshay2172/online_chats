@@ -25,7 +25,7 @@ const TypingIndicator: React.FC<Props> = ({ users }) => {
 
   return (
     <div 
-      className="flex items-center space-x-2 px-4 py-2 text-sm"
+      className="flex min-w-0 items-center space-x-2 px-4 py-1.5 text-sm"
       style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-secondary)' }}
     >
       <div className="flex space-x-1">
@@ -42,7 +42,7 @@ const TypingIndicator: React.FC<Props> = ({ users }) => {
           style={{ backgroundColor: 'var(--accent-color)' }}
         />
       </div>
-      <span>{getText()}</span>
+      <span className="truncate">{getText()}</span>
     </div>
   );
 };

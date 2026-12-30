@@ -1,3 +1,4 @@
+import { useOverlay } from '../utils/useOverlay';
 // frontend/components/RoomManager.tsx - ENHANCED WITH FULL ROOM MANAGEMENT
 import { useState, useEffect, useRef } from 'react';
 import {
@@ -128,6 +129,9 @@ export default function RoomManager({
   const [searchQuery, setSearchQuery] = useState('');
   const { darkMode } = useDarkMode();
   const { formatDate, t } = useLanguageRegion();
+  const createDialog = useOverlay<HTMLDivElement>(showCreate, () => { if (!isCreating) setShowCreate(false); });
+  const editDialog = useOverlay<HTMLDivElement>(!!editingRoom, () => { if (!isSavingRoom && !isUploadingAvatar) setEditingRoom(null); });
+  const deleteDialog = useOverlay<HTMLDivElement>(!!deleteConfirmRoom, () => { if (!isDeletingRoom) setDeleteConfirmRoom(null); });
 
   const isLimitReached = roomCountInfo && roomCountInfo.created >= roomCountInfo.limit;
   const isRoomNameValid = /^[a-zA-Z0-9\s_-]{3,50}$/.test(roomName.trim());
@@ -539,7 +543,7 @@ export default function RoomManager({
         </button>
       )}
       {/* Room List */}
-      <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-4">
+      <div className="flex-1 overflow-y-auto px-1 sm:px-3 pb-4 space-y-4">
         {renderRoomSection('Default Rooms', defaultRooms)}
         {renderRoomSection('My Rooms', myRooms)}
         {renderRoomSection('Joined Rooms', joinedRooms)}
@@ -553,8 +557,8 @@ export default function RoomManager({
       </div>
 
       {deleteConfirmRoom && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" role="dialog" aria-modal="true">
-          <div className="rounded-xl shadow-xl p-6 max-w-sm w-full" style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" ref={deleteDialog} role="dialog" aria-modal="true" aria-label={t('Delete this room?')}>
+          <div className="orbit-dialog overflow-y-auto overscroll-contain rounded-xl shadow-xl p-4 sm:p-6 max-w-sm w-full" style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }} onClick={(e) => e.stopPropagation()}>
             <h3 className="text-lg font-bold mb-2" style={{ color: 'var(--text-primary)' }}>{t('Delete this room?')}</h3>
             <p className="text-sm mb-5" style={{ color: 'var(--text-secondary)' }}>
               {t('This will delete')} "{deleteConfirmRoom.name}" {t('for everyone. This cannot be undone.')}
@@ -563,7 +567,7 @@ export default function RoomManager({
               <button onClick={handleDeleteRoom} disabled={isDeletingRoom} className="flex-1 py-2 rounded-lg text-white disabled:opacity-50" style={{ backgroundColor: '#dc2626' }}>
                 {t('Delete')}
               </button>
-              <button onClick={() => setDeleteConfirmRoom(null)} disabled={isDeletingRoom} className="flex-1 py-2 rounded-lg" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>
+              <button data-initial-focus onClick={() => setDeleteConfirmRoom(null)} disabled={isDeletingRoom} className="flex-1 py-2 rounded-lg" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>
                 {t('Cancel')}
               </button>
             </div>
@@ -572,11 +576,11 @@ export default function RoomManager({
       )}
 
       {editingRoom && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="edit-room-title">
-          <div className="w-full max-w-md rounded-xl p-6 shadow-xl" style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }} onClick={event => event.stopPropagation()}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" ref={editDialog} aria-labelledby="edit-room-title">
+          <div className="orbit-dialog overflow-y-auto overscroll-contain w-full max-w-md rounded-xl p-4 sm:p-6 shadow-xl" style={{ backgroundColor: 'var(--bg-primary)', border: '1px solid var(--border-color)' }} onClick={event => event.stopPropagation()}>
             <div className="mb-4 flex items-center justify-between">
               <h3 id="edit-room-title" className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{t('Edit room')}</h3>
-              <button type="button" onClick={() => setEditingRoom(null)} disabled={isSavingRoom} className="rounded p-1"><X className="h-5 w-5" style={{ color: 'var(--text-muted)' }} /></button>
+              <button type="button" aria-label={t('Close')} onClick={() => setEditingRoom(null)} disabled={isSavingRoom} className="rounded p-2"><X className="h-5 w-5" style={{ color: 'var(--text-muted)' }} /></button>
             </div>
             <div className="space-y-4">
               <label className="block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
@@ -642,13 +646,14 @@ export default function RoomManager({
       {/* Create Room Modal */}
       {showCreate && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+          className="orbit-screen z-50 flex items-center justify-center p-4 bg-black/50"
+          ref={createDialog} role="dialog" aria-modal="true" aria-label={t('Create New Room')}
           onClick={() => {
             if (!isCreating) setShowCreate(false);
           }}
         >
           <div
-            className="rounded-xl shadow-xl p-6 max-w-md w-full"
+            className="orbit-dialog overflow-y-auto overscroll-contain rounded-xl shadow-xl p-4 sm:p-6 max-w-md w-full"
             style={{
               backgroundColor: 'var(--bg-primary)',
               border: '1px solid var(--border-color)'
@@ -663,7 +668,7 @@ export default function RoomManager({
                 {t('Create New Room')}
               </h3>
               <button
-                onClick={() => setShowCreate(false)}
+                aria-label={t('Close')} onClick={() => setShowCreate(false)}
                 disabled={isCreating}
                 className="p-1 rounded transition-colors hover-bg-secondary"
               >

@@ -1,3 +1,4 @@
+import { useOverlay } from '../utils/useOverlay';
 // Forward message dialog: pick one or more conversations and add a caption.
 import React, { useState } from 'react';
 import { X, Send, FileText, Image as ImageIcon, File, Mic, Film, Loader2 } from 'lucide-react';
@@ -37,6 +38,8 @@ export default function ForwardDialog({ source, rooms, conversations, onClose, o
   const [selected, setSelected] = useState<Record<string, ForwardDestination>>({});
   const [caption, setCaption] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const dialog = useOverlay<HTMLDivElement>(true, () => { if (!busy) onClose(); });
 
   const toggle = (destination: ForwardDestination) => {
     setSelected(prev => {
@@ -87,11 +90,11 @@ export default function ForwardDialog({ source, rooms, conversations, onClose, o
   };
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label={t('Forward message')}>
-      <div className="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border shadow-xl" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
+    <div className="orbit-screen z-[120] flex items-center justify-center bg-black/50 p-4" ref={dialog} role="dialog" aria-modal="true" aria-label={t('Forward message')}>
+      <div className="orbit-dialog flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border shadow-xl" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
         <div className="flex items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--border-color)' }}>
           <h2 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Forward message')}</h2>
-          <button onClick={onClose} className="rounded p-1 hover:opacity-70" aria-label={t('Close')}>
+          <button onClick={onClose} disabled={busy} className="rounded p-1 hover:opacity-70" aria-label={t('Close')}>
             <X className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
           </button>
         </div>
@@ -154,7 +157,7 @@ export default function ForwardDialog({ source, rooms, conversations, onClose, o
             style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}
           />
           <div className="flex justify-end gap-2">
-            <button onClick={onClose} className="rounded-lg px-3 py-2 text-sm" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>
+            <button onClick={onClose} disabled={busy} className="rounded-lg px-3 py-2 text-sm" style={{ backgroundColor: 'var(--bg-tertiary)', color: 'var(--text-primary)' }}>
               {t('Cancel')}
             </button>
             <button

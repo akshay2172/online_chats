@@ -513,11 +513,11 @@ export default function Home() {
   // Login Screen
   if (view === 'login') {
     return (
-      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+      <div className="orbit-auth min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
-          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
+          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-4 sm:p-9 rounded-2xl shadow-2xl border border-gray-800">
             <div className="text-center mb-8">
               <OrbitMark />
               <h2 className="text-2xl font-bold text-white">{appealing ? 'Appeal a ban' : 'Welcome Back'}</h2>
@@ -605,10 +605,10 @@ export default function Home() {
 
   if (view === 'forgot-password') {
     return (
-      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+      <div className="orbit-auth min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
-          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
+          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-4 sm:p-9 rounded-2xl shadow-2xl border border-gray-800">
             <div className="text-center mb-8">
               <OrbitMark />
               <h2 className="text-2xl font-bold text-white">Reset your password</h2>
@@ -646,10 +646,10 @@ export default function Home() {
 
   if (view === 'reset-password') {
     return (
-      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+      <div className="orbit-auth min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
-          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
+          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-4 sm:p-9 rounded-2xl shadow-2xl border border-gray-800">
             <div className="text-center mb-8">
               <OrbitMark />
               <h2 className="text-2xl font-bold text-white">Choose a new password</h2>
@@ -720,11 +720,11 @@ export default function Home() {
   // Signup Screen
   if (view === 'signup') {
     return (
-      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+      <div className="orbit-auth min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
-          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
+          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-4 sm:p-9 rounded-2xl shadow-2xl border border-gray-800">
             <div className="text-center mb-8">
               <OrbitMark />
               <h2 className="text-2xl font-bold text-white">Create Account</h2>
@@ -786,7 +786,7 @@ export default function Home() {
                       type="button"
                       aria-pressed={gender === g}
                       onClick={() => setGender(g)}
-                      className={`p-3 rounded-lg border transition-all ${gender === g
+                      className={`px-1 py-3 rounded-lg border transition-all ${gender === g
                         ? 'bg-purple-900 border-purple-500 text-white'
                         : 'bg-gray-800 border-gray-700 text-gray-400 hover:border-gray-600'
                         }`}
@@ -843,11 +843,11 @@ export default function Home() {
   // OTP Screen
   if (view === 'otp') {
     return (
-      <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+      <div className="orbit-auth min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
         <div className="relative max-w-md w-full px-4">
           <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
-          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800">
+          <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-4 sm:p-9 rounded-2xl shadow-2xl border border-gray-800">
             <div className="text-center mb-8">
               <OrbitMark />
               <h2 className="text-2xl font-bold text-white">Verify Your Email</h2>
@@ -902,11 +902,11 @@ export default function Home() {
 
   // Guest/Room Selection Screen
   return (
-    <div className="min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
+    <div className="orbit-auth min-h-screen flex items-center justify-center overflow-x-hidden bg-gradient-to-br from-gray-900 via-purple-900 to-blue-900">
       <div className="relative max-w-md w-full px-4">
         <div className="absolute -inset-4 bg-gradient-to-r from-blue-600 to-purple-600 rounded-3xl blur-xl opacity-30"></div>
 
-        <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-6 sm:p-10 rounded-2xl shadow-2xl border border-gray-800 w-full space-y-6">
+        <div className="relative bg-gray-900 bg-opacity-90 backdrop-blur-sm p-4 sm:p-9 rounded-2xl shadow-2xl border border-gray-800 w-full space-y-6">
           <div className="text-center space-y-2">
             <OrbitMark />
             <h1 className="text-3xl font-bold text-white">Orbit</h1>
@@ -952,7 +952,7 @@ export default function Home() {
                     aria-pressed={gender === g}
                     onClick={() => !isLoggedIn && setGender(g)}
                     disabled={isLoggedIn}
-                    className={`p-3 rounded-lg border transition-all ${gender === g
+                    className={`px-1 py-3 rounded-lg border transition-all ${gender === g
                       ? 'bg-blue-900 border-blue-500 text-white'
                       : 'bg-gray-800 border-gray-700 text-gray-400 hover:border-gray-600 hover:text-white'
                       }`}

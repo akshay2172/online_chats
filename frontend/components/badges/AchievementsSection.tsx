@@ -4,6 +4,7 @@ import {
   completeChallenge,
   fetchAchievements,
   fetchChallenge,
+  updateFeaturedBadges,
   type AchievementsData,
   type BadgeInfo,
   type ChallengeInfo,
@@ -31,6 +32,58 @@ function BadgeMeta({ badge }: { badge: BadgeInfo }) {
     <span className="text-[10px] capitalize" style={{ color: 'var(--text-muted)' }}>
       {meta.filter(Boolean).join(' · ')}
     </span>
+  );
+}
+
+function FeaturedBadges({ data }: { data: AchievementsData }) {
+  const available = data.earned.filter(badge => badge.scope === 'global');
+  const [selection, setSelection] = useState<string[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const selected = selection ?? data.featuredBadgeCodes ?? [];
+  if (!available.length) return null;
+
+  const save = async () => {
+    if (saving || !selection) return;
+    setSaving(true);
+    setFeedback('');
+    try {
+      await updateFeaturedBadges(selection);
+      setFeedback('Featured badges updated.');
+    } catch {
+      setFeedback('Could not save your badges. Try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <fieldset className="min-w-0 space-y-2" disabled={saving}>
+      <legend className="font-semibold text-sm">Featured badges</legend>
+      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>Choose up to four earned global badges for your profile.</p>
+      <div className="flex flex-wrap gap-2 max-h-48 overflow-y-auto p-1">
+        {available.map(badge => {
+          const chosen = selected.includes(badge.code);
+          return (
+            <button key={badge.code} type="button" aria-pressed={chosen}
+              className="min-h-11 rounded-lg border px-3 text-sm disabled:opacity-60"
+              disabled={!chosen && selected.length >= 4}
+              style={{ borderColor: chosen ? 'var(--accent-color)' : 'var(--border-color)' }}
+              onClick={() => {
+                setFeedback('');
+                setSelection(chosen ? selected.filter(code => code !== badge.code) : [...selected, badge.code]);
+              }}>
+              {chosen && <span aria-hidden="true">✓ </span>}{badge.name}
+            </button>
+          );
+        })}
+      </div>
+      <button type="button" disabled={!selection} onClick={save}
+        className="min-h-11 rounded-lg bg-blue-700 px-4 text-sm text-white disabled:opacity-60">
+        {saving ? 'Saving…' : 'Save featured'}
+      </button>
+      <p role="status" className="text-sm">{feedback}</p>
+    </fieldset>
   );
 }
 
@@ -138,10 +191,14 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
   }
 
   if (loading && !data) {
-    return <div className="py-4 text-sm" style={{ color: 'var(--text-muted)' }}>Loading achievements…</div>;
+    return <><p role="status" className="py-4 text-sm">Loading achievements…</p>{children}</>;
   }
   if (error && !data) {
-    return <div className="py-4 text-sm text-red-500">{error}</div>;
+    return <>
+      <p role="alert" className="py-4 text-sm">{error}</p>
+      <button type="button" className="min-h-11 underline" onClick={() => void load()}>Retry achievements</button>
+      {children}
+    </>;
   }
   if (!data) return null;
 
@@ -153,7 +210,9 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
         <div>
           <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>Achievements</h3>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            {data.stats?.totalMessagesSent ?? 0} messages · {data.stats?.currentStreak ?? 0} day streak · {data.earned.length} badges
+            {data.stats?.totalMessagesSent != null && `${data.stats.totalMessagesSent} messages · `}
+            {data.stats?.currentStreak != null && `${data.stats.currentStreak} day streak · `}
+            {data.earned.length} badges
           </p>
         </div>
         {isOwnProfile && (
@@ -191,6 +250,8 @@ export default function AchievementsSection({ username, isOwnProfile = false, co
       </div>
 
       {challengeError && <p className="text-xs text-red-500">{challengeError}</p>}
+
+      {isOwnProfile && <FeaturedBadges key={username} data={data} />}
 
       {isOwnProfile && !data.earned.some(b => b.code === 'pure_soul') && !challenge && (
         <button

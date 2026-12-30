@@ -165,9 +165,9 @@ const UserList: React.FC<Props> = ({
       }}
     >
       <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {/* User Avatar with Gender */}
-          <div className="relative">
+          <div className="relative shrink-0">
             {user.avatar ? (
               <img
                 src={user.avatar}
@@ -196,12 +196,13 @@ const UserList: React.FC<Props> = ({
           {/* User Info */}
           <div className="flex-1 min-w-0">
             <div className="flex items-center space-x-1.5">
-              <span
+              <button
+                type="button" onClick={event => { event.stopPropagation(); onViewProfile?.(user.name); }}
                 className={`font-medium truncate ${user.name === currentUser ? 'text-white' : ''}`}
                 style={user.name !== currentUser ? { color: 'var(--text-primary)' } : {}}
               >
                 {user.displayName || user.name || 'Unknown'}
-              </span>
+              </button>
               <span className="flex flex-wrap items-center gap-1">{renderRoleBadges(user)}</span>
               {(user.identityType === 'guest' || user.name.startsWith('Guest_')) && (
                 <span
@@ -225,7 +226,7 @@ const UserList: React.FC<Props> = ({
             </div>
 
             {/* Country and Gender */}
-            <div className="flex items-center space-x-2 mt-1">
+            <div className="flex flex-wrap items-center gap-1 mt-1">
               <div className="flex items-center space-x-1">
                 <span className="text-lg">{getCountryFlag(user.country)}</span>
                 <span
@@ -251,7 +252,7 @@ const UserList: React.FC<Props> = ({
               e.stopPropagation();
               onStartDM(user.name);
             }}
-            className="p-2 rounded-full opacity-0 group-hover:opacity-100 transition-all hover-bg-secondary hover-text-accent"
+            className="grid size-11 shrink-0 place-items-center rounded-full transition-colors hover-bg-secondary hover-text-accent"
             style={{
               color: 'var(--text-muted)',
             }}
@@ -301,7 +302,7 @@ const UserList: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={handleToggle}
-                  className="p-1 rounded-lg hover-bg-secondary"
+                  className="grid size-11 place-items-center rounded-lg hover-bg-secondary"
                   aria-label="Close active users"
                 >
                   <X className="w-5 h-5" style={{ color: 'var(--text-muted)' }} />
@@ -423,7 +424,7 @@ const UserList: React.FC<Props> = ({
           onClick={() => setSelectedUser(null)}
         >
           <div
-            className="rounded-xl shadow-xl p-6 max-w-sm w-full"
+            className="orbit-dialog overflow-y-auto rounded-xl shadow-xl p-4 max-w-sm w-full"
             style={{
               backgroundColor: 'var(--bg-primary)',
               border: '1px solid var(--border-color)'
@@ -453,7 +454,7 @@ const UserList: React.FC<Props> = ({
                   >
                     {selectedUser.displayName || selectedUser.name}
                   </h3>
-                  <div className="flex items-center space-x-2 mt-1">
+                  <div className="flex flex-wrap items-center gap-1 mt-1">
                     <div className={`w-2 h-2 rounded-full ${getStatusColor(selectedUser.status)}`} />
                     <span
                       className="text-sm capitalize"

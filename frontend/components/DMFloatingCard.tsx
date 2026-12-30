@@ -1,14 +1,17 @@
 // frontend/components/DMFloatingCard.tsx
 // frontend/components/DMFloatingCard.tsx
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { createPortal } from 'react-dom';
+import MessagePopover from './MessagePopover';
+import EmojiPanel from './EmojiPanel';
+import ChatImage from './ChatImage';
+import { useOverlay } from '../utils/useOverlay';
 import {
     MessageCircle, Search, X, User as UserIcon, MoreVertical, Trash2,
     ArrowLeft, Send, Paperclip, Image as ImageIcon, Loader2, Check, CheckCheck,
     Minimize2, Maximize2, Settings, Smile, Edit2, FileIcon, MessageSquare, PlusCircle,
     Mic, MicOff, Copy, Reply, Ban, Forward, Pin, PinOff, Flag, AtSign, Sparkles, Filter
 } from 'lucide-react';
-import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
+
 import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import AppearancePicker from './AppearancePicker';
 import { useChatAppearance } from '../utils/useChatAppearance';
@@ -131,7 +134,13 @@ export default function DMFloatingCard({
     );
 
     // Input states
-    const [messageText, setMessageText] = useState('');
+    // Drafts stay local and are scoped to one conversation.
+    const [drafts, setDrafts] = useState<Record<string, string>>({});
+    const messageText = activeChat ? drafts[activeChat._id] ?? '' : '';
+    const setMessageText = (text: string) => {
+        if (!activeChat) return;
+        setDrafts(previous => ({ ...previous, [activeChat._id]: text }));
+    };
     const [isSending, setIsSending] = useState(false);
     const [replyTo, setReplyTo] = useState<DMMsg | null>(null);
     const displayNameFor = (username: string): string =>
@@ -160,9 +169,8 @@ export default function DMFloatingCard({
     const [editMessageText, setEditMessageText] = useState('');
     const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
     const [highlightedPinnedMessageId, setHighlightedPinnedMessageId] = useState<string | null>(null);
-    const [menuPosition, setMenuPosition] = useState<'top' | 'bottom'>('bottom');
-    const [menuCoords, setMenuCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
-    const [menuMaxHeight, setMenuMaxHeight] = useState(320);
+    const menuAnchor = useRef<HTMLElement | null>(null);
+    const [reactionTarget, setReactionTarget] = useState<string | null>(null);
 
     const [dmTypingUser, setDmTypingUser] = useState<string | null>(null);
     const dmTypingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -184,6 +192,23 @@ export default function DMFloatingCard({
     const fileInputRef = useRef<HTMLInputElement>(null);
     const { darkMode } = useDarkMode();
     const { formatTime, formatRelativeTimestamp } = useLanguageRegion();
+
+    useEffect(() => {
+        setReplyTo(null);
+        setActiveMenuId(null);
+        setReactionTarget(null);
+        setShowStickerPicker(false);
+        setShowGifPicker(false);
+        setShowEmojiPicker(false);
+        setDmTypingUser(null);
+        setShowPinned(false);
+        setShowDMSearch(false);
+        setDmSearchQuery('');
+        if (inputRef.current) inputRef.current.style.height = 'auto';
+        return () => {
+            if (dmTypingTimeoutRef.current) clearTimeout(dmTypingTimeoutRef.current);
+        };
+    }, [activeChat?._id]);
 
     const handleBackToChats = () => {
         setActiveChat(null);
@@ -260,30 +285,33 @@ export default function DMFloatingCard({
         };
         socket.on('dmUserTyping', handleDMTyping);
         return () => { socket.off('dmUserTyping', handleDMTyping); };
-    }, [activeChat]);
+    }, [activeChat?._id]);
 
     useEffect(() => {
         const handleClickOutside = () => {
             setActiveMenuId(null);
+            setReactionTarget(null);
         };
-        if (activeMenuId !== null) {
+        if (activeMenuId || reactionTarget) {
             document.addEventListener('click', handleClickOutside);
             return () => document.removeEventListener('click', handleClickOutside);
         }
-    }, [activeMenuId]);
+    }, [activeMenuId, reactionTarget]);
 
-    // Escape closes any open menu or picker without refreshing the page.
-    useEffect(() => {
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key !== 'Escape') return;
-            setActiveMenuId(null);
+    const card = useOverlay<HTMLDivElement>(isOpen && !isMinimized, () => {
+        if (pickerId || reportingMessage || forwardingMessage || editingMessageId) return;
+        if (showEmojiPicker || showGifPicker || showStickerPicker) {
             setShowEmojiPicker(false);
             setShowGifPicker(false);
             setShowStickerPicker(false);
-        };
-        window.addEventListener('keydown', onKeyDown);
-        return () => window.removeEventListener('keydown', onKeyDown);
-    }, []);
+        } else if (showDMSearch) {
+            setShowDMSearch(false);
+        } else if (activeChat || blockedInfo) {
+            handleBackToChats();
+        } else {
+            onClose();
+        }
+    });
 
     const pinnedMessages = dmMessages.filter(msg => msg.isPinned);
 
@@ -418,34 +446,11 @@ export default function DMFloatingCard({
         setShowStickerPicker(false);
     };
 
-    const openMessageMenu = (msg: DMMsg, isMine: boolean, event: React.MouseEvent) => {
+    const openMessageMenu = (msg: DMMsg, event: React.MouseEvent<HTMLButtonElement>) => {
         event.stopPropagation();
-        if (activeMenuId === msg._id) {
-            setActiveMenuId(null);
-            return;
-        }
-        const buttonRect = event.currentTarget.getBoundingClientRect();
-        const viewportPadding = 8;
-        const menuWidth = Math.min(190, window.innerWidth - viewportPadding * 2);
-        const preferredSide = isMine ? 'left' : 'right';
-        const spaceLeft = buttonRect.left - viewportPadding;
-        const spaceRight = window.innerWidth - buttonRect.right - viewportPadding;
-        const side = preferredSide === 'left'
-            ? (spaceLeft >= menuWidth + 6 || spaceLeft >= spaceRight ? 'left' : 'right')
-            : (spaceRight >= menuWidth + 6 || spaceRight >= spaceLeft ? 'right' : 'left');
-        const maxHeight = Math.max(80, Math.min(360, window.innerHeight - viewportPadding * 2));
-        setMenuPosition('bottom');
-        setMenuMaxHeight(maxHeight);
-        const left = side === 'left' ? buttonRect.left - menuWidth - 6 : buttonRect.right + 6;
-        const top = Math.max(
-            viewportPadding,
-            Math.min(buttonRect.top, window.innerHeight - maxHeight - viewportPadding),
-        );
-        setMenuCoords({
-            top,
-            left: Math.max(viewportPadding, Math.min(left, window.innerWidth - menuWidth - viewportPadding)),
-        });
-        setActiveMenuId(msg._id);
+        menuAnchor.current = event.currentTarget;
+        setReactionTarget(null);
+        setActiveMenuId(previous => previous === msg._id ? null : msg._id);
     };
 
     const handleEditSave = (msgId: string) => {
@@ -560,7 +565,7 @@ export default function DMFloatingCard({
     if (isMinimized) {
         return (
             <div
-                className="fixed bottom-0 right-10 w-64 h-12 rounded-t-xl shadow-[0_-4px_15px_rgba(0,0,0,0.1)] border border-b-0 cursor-pointer overflow-hidden flex items-center justify-between px-4 z-50 transition-colors"
+                className="orbit-minimized fixed right-2 max-w-full w-64 h-12 rounded-t-xl shadow-[0_-4px_15px_rgba(0,0,0,0.1)] border border-b-0 cursor-pointer overflow-hidden flex items-center justify-between px-4 z-50 transition-colors"
                 style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}
                 onClick={handleMinimizeToggle}
             >
@@ -583,12 +588,8 @@ export default function DMFloatingCard({
 
     return (
         <div
-            className={`fixed z-50 transition-all shadow-[0_-4px_25px_rgba(0,0,0,0.15)] flex flex-row ${
-                // Full screen on mobile, floating card on desktop
-                'inset-0 h-[100dvh] w-full min-h-0 min-w-0 sm:inset-auto sm:bottom-0 sm:right-4 sm:h-[min(620px,85dvh)] sm:max-w-[calc(100vw-2rem)] sm:rounded-t-xl sm:border'
-            } ${
-                (activeChat || blockedInfo) ? 'sm:w-[400px] lg:w-[850px]' : 'sm:w-[380px]'
-            }`}
+            ref={card} role="dialog" aria-label="Direct messages" tabIndex={-1}
+            className={`orbit-dm fixed z-50 shadow-2xl flex min-h-0 min-w-0 ${activeChat || blockedInfo ? 'orbit-dm-active' : ''}`}
             style={{
                 backgroundColor: 'var(--bg-primary)',
                 borderColor: 'var(--border-color)',
@@ -618,7 +619,7 @@ export default function DMFloatingCard({
                         <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
                         <input
                             type="text"
-                            placeholder="Search users..."
+                            aria-label="Search conversations" placeholder="Search users..."
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                             className="w-full pl-9 pr-3 py-1.5 text-sm rounded-lg outline-none transition-colors border"
@@ -632,8 +633,16 @@ export default function DMFloatingCard({
                         <div className="p-8 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
                             No messages yet
                         </div>
+                    ) : filteredConversations.length === 0 ? (
+                        <p role="status" className="p-5 text-center text-sm">No matching conversations</p>
                     ) : filteredConversations.map((conv) => (
-                        <div
+                        <div role="button" tabIndex={0} aria-current={activeChat?._id === conv._id ? 'true' : undefined}
+                            onKeyDown={event => {
+                                if (event.key === 'Enter' || event.key === ' ') {
+                                    event.preventDefault();
+                                    openChat(conv);
+                                }
+                            }}
                             key={conv._id}
                             onClick={() => openChat(conv)}
                             className={`relative p-3 flex items-center gap-3 cursor-pointer transition-colors border-b last:border-0 group select-none ${activeChat?._id === conv._id ? '' : 'hover-bg-secondary'}`}
@@ -759,9 +768,10 @@ export default function DMFloatingCard({
                         <AppearancePicker chat={appearance} close={() => setPickerId('')} />
                     )}
                     {/* Chat Header */}
-                    <div className="p-3 border-b flex flex-col gap-2 shrink-0" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
+                    <div className="orbit-dm-header p-2 border-b flex flex-col gap-2 shrink-0" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
                         <div className="flex justify-between items-center">
-                            <div className="flex items-center gap-3 min-w-0 cursor-pointer hover:opacity-80 transition-opacity" onClick={() => onViewProfile && onViewProfile(activeChat.otherUser.username)}>
+                            <div className="flex items-center gap-2 min-w-0 cursor-pointer hover:opacity-80 transition-opacity" tabIndex={0} role="button"
+                                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } }} onClick={() => onViewProfile && onViewProfile(activeChat.otherUser.username)}>
                                 <div className="relative w-8 h-8 shrink-0">
                                     {activeChat.otherUser.avatar ? (
                                         <img src={activeChat.otherUser.avatar} alt="Avatar" className="w-8 h-8 rounded-full object-cover" />
@@ -781,15 +791,15 @@ export default function DMFloatingCard({
                                     </div>
                                 </div>
                             </div>
-                            <div className="flex gap-1">
+                            <div className="flex shrink-0">
                                 <details key={activeChat._id} className="relative"
                                     onBlur={event => {
                                         if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
                                     }}
-                                    onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
+                                    onKeyDown={event => { if (event.key === 'Escape') { event.currentTarget.open = false; event.stopPropagation(); } }}>
                                     <summary className="p-1.5 cursor-pointer list-none" aria-label="Conversation menu"
                                         style={{ color: 'var(--text-muted)' }}><MoreVertical size={16} /></summary>
-                                    <div className="absolute right-0 top-full z-50 w-48 rounded-xl border p-1 shadow-xl text-sm theme-menu"
+                                    <div className="absolute right-0 top-full z-50 max-h-[60dvh] overflow-y-auto w-48 rounded-xl border p-1 shadow-xl text-sm theme-menu"
                                         style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }}>
                                         {[
                                             { label: 'View Profile', action: () => onViewProfile?.(activeChat.otherUser.username) },
@@ -845,6 +855,9 @@ export default function DMFloatingCard({
                                 >
                                     <ArrowLeft className="w-4 h-4" />
                                 </button>
+                                <button onClick={onClose} aria-label="Close direct messages" className="lg:hidden">
+                                    <X className="w-4 h-4" />
+                                </button>
                             </div>
                         </div>
                         {showDMSearch && (
@@ -866,7 +879,7 @@ export default function DMFloatingCard({
                                         {dmMessages.filter(m => m.message.toLowerCase().includes(dmSearchQuery.toLowerCase())).length} results
                                     </span>
                                 )}
-                                <button onClick={() => { setShowDMSearch(false); setDmSearchQuery(''); }} className="p-1 rounded" style={{ color: 'var(--text-muted)' }}>
+                                <button aria-label="Close message search" onClick={() => { setShowDMSearch(false); setDmSearchQuery(''); }} className="p-1 rounded" style={{ color: 'var(--text-muted)' }}>
                                     <X className="w-3.5 h-3.5" />
                                 </button>
                             </div>
@@ -906,7 +919,7 @@ export default function DMFloatingCard({
                     {/* Messages Area */}
                     <div
                         ref={chatContainerRef}
-                        className="flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-4 relative"
+                        className="flex-1 min-h-0 overflow-y-auto overscroll-contain overflow-x-hidden p-3 space-y-4 relative"
                         style={{ backgroundColor: 'var(--bg-secondary)', ...appearance.style }}
                     >
                         {dmMessages.length === 0 ? (
@@ -938,31 +951,25 @@ export default function DMFloatingCard({
 
 
                                         {/* Message Bubble Wrapper */}
-                                        <div className="relative max-w-[70%] flex flex-col gap-1 min-w-0">
+                                        <div className="orbit-dm-bubble relative flex flex-col gap-1 min-w-0">
                                             {/* Three-dot menu (left of mine, right of theirs) */}
-                                            <div className={`flex gap-0.5 shrink-0 rounded-lg shadow-sm border p-0.5 absolute ${isMine ? 'right-full mr-1' : 'left-full ml-1'} top-1/2 -translate-y-1/2 z-20 ${activeMenuId === msg._id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'} transition-opacity`} style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
-                                                    <button
-                                                        onClick={(e) => openMessageMenu(msg, isMine, e)}
-                                                        className="p-1 rounded transition-colors" style={{ color: 'var(--text-muted)' }}
-                                                        title="More options"
-                                                    >
-                                                        <MoreVertical className="w-3.5 h-3.5" />
-                                                    </button>
-
-                                            {/* Dropdown Menu */}
-                                            {activeMenuId === msg._id && (
-                                                createPortal(<div
-                                                    className="fixed rounded-xl shadow-xl py-1.5 min-w-[160px] max-w-[calc(100vw-16px)] z-[90] overflow-y-auto border"
-                                                    style={{
-                                                        top: menuCoords.top,
-                                                        left: menuCoords.left,
-                                                        width: Math.min(190, typeof window !== 'undefined' ? window.innerWidth - 16 : 190),
-                                                        backgroundColor: 'var(--bg-primary)',
-                                                        borderColor: 'var(--border-color)',
-                                                        maxHeight: `${menuMaxHeight}px`,
-                                                    }}
-                                                    onClick={(e) => e.stopPropagation()}
-                                                >
+                                            <div className={`orbit-dm-actions absolute top-0 ${isMine ? 'right-full mr-1' : 'left-full ml-1'}`}>
+                                                <button onClick={event => openMessageMenu(msg, event)}
+                                                    className="grid size-10 place-items-center rounded-full hover-bg-menu"
+                                                    aria-label="Direct message options" aria-expanded={activeMenuId === msg._id || reactionTarget === msg._id}>
+                                                    <MoreVertical className="w-4 h-4" />
+                                                </button>
+                                            {reactionTarget === msg._id && menuAnchor.current && (
+                                                <MessagePopover anchor={menuAnchor.current} label="More reactions" picker close={() => setReactionTarget(null)}>
+                                                    <EmojiPanel onPick={({ emoji }) => {
+                                                        const selected = msg.reactions?.some(r => r.emoji === emoji && r.users.includes(currentUser));
+                                                        onReactDM(activeChat._id, msg._id, emoji, selected ? 'remove' : 'add');
+                                                        setReactionTarget(null);
+                                                    }} />
+                                                </MessagePopover>
+                                            )}
+                                            {activeMenuId === msg._id && menuAnchor.current && (
+                                                <MessagePopover anchor={menuAnchor.current} label="Direct message options" close={() => setActiveMenuId(null)}>
                                                     {/* Quick Reactions Row */}
                                                     <div className="px-3 py-2 border-b" style={{ borderColor: 'var(--border-color)' }}>
                                                         <div className="flex justify-between">
@@ -970,7 +977,7 @@ export default function DMFloatingCard({
                                                                 const hasReacted = msg.reactions?.some(r => r.emoji === emoji && r.users.includes(currentUser));
                                                                 return (
                                                                     <button
-                                                                        key={emoji}
+                                                                        key={emoji} aria-pressed={!!hasReacted}
                                                                         onClick={() => { onReactDM(activeChat._id, msg._id, emoji, hasReacted ? 'remove' : 'add'); setActiveMenuId(null); }}
                                                                         className={`text-base hover:scale-125 transition-transform ${hasReacted ? 'scale-110 opacity-100' : 'opacity-70'}`}
                                                                     >
@@ -983,7 +990,7 @@ export default function DMFloatingCard({
 
                                                     {/* More reactions */}
                                                     <button
-                                                        onClick={() => { setShowEmojiPicker(true); setActiveMenuId(null); }}
+                                                        onClick={() => { setReactionTarget(msg._id); setActiveMenuId(null); }}
                                                         className="w-full px-4 py-2 text-sm flex items-center gap-2 transition-colors hover:opacity-80"
                                                         style={{ color: 'var(--text-primary)' }}
                                                     >
@@ -1055,7 +1062,7 @@ export default function DMFloatingCard({
                                                             <Trash2 className="w-4 h-4" /> Delete
                                                         </button>
                                                     )}
-                                                </div>, document.body)
+                                                </MessagePopover>
                                             )}
                                         </div>
 
@@ -1096,16 +1103,16 @@ export default function DMFloatingCard({
                                                             autoFocus
                                                             onKeyDown={(e) => { if (e.key === 'Enter') handleEditSave(msg._id); if (e.key === 'Escape') setEditingMessageId(null); }}
                                                         />
-                                                        <button onClick={() => handleEditSave(msg._id)} className="p-1"><Check className="w-4 h-4" /></button>
-                                                        <button onClick={() => setEditingMessageId(null)} className="p-1"><X className="w-4 h-4" /></button>
+                                                        <button aria-label="Save edit" onClick={() => handleEditSave(msg._id)} className="p-1"><Check className="w-4 h-4" /></button>
+                                                        <button aria-label="Cancel edit" onClick={() => setEditingMessageId(null)} className="p-1"><X className="w-4 h-4" /></button>
                                                     </div>
                                                 ) : (
                                                     <>
                                                         {msg.messageType === 'gif' || msg.messageType === 'sticker' ? (
-                                                            <img src={msg.message} alt={msg.messageType === 'sticker' ? 'Sticker' : 'GIF'} className="rounded-lg max-w-full h-auto" style={{ maxHeight: msg.messageType === 'sticker' ? '150px' : '200px' }} />
+                                                            <ChatImage src={msg.message} alt={msg.messageType === 'sticker' ? 'Sticker' : 'GIF'} />
                                                         ) : msg.messageType === 'image' && msg.fileData?.url ? (
                                                             <a href={resolveMediaUrl(msg.fileData.url)} target="_blank" rel="noopener noreferrer">
-                                                                <img src={resolveMediaUrl(msg.fileData.url)} alt="Uploaded Image" className="rounded-lg max-w-full h-auto my-1" style={{ maxHeight: '200px' }} />
+                                                                <ChatImage src={resolveMediaUrl(msg.fileData.url)} alt={msg.fileData.originalName || 'Uploaded image'} />
                                                             </a>
                                                         ) : (msg.messageType === 'voice' || (msg.messageType === 'file' && msg.fileData?.mimetype?.startsWith('audio/'))) && msg.fileData?.url ? (
                                                             <div className="flex items-center gap-2 p-1">
@@ -1123,13 +1130,13 @@ export default function DMFloatingCard({
                                                             </div>
                                                         )}
 
-                                                        {msg.isEdited && <span className="text-[9px] opacity-70 ml-2 italic">edited</span>}
+                                                        {msg.isEdited && <span className="text-[11px] ml-2 italic">edited</span>}
 
                                                         {/* Timestamp & Read Receipt */}
                                                         <div className={`flex items-center justify-end gap-1 mt-1 ${isMine ? 'text-blue-100' : ''}`}
                                                             style={!isMine ? { color: 'var(--text-muted)' } : {}}
                                                         >
-                                                            <span className="text-[10px] opacity-70">{formatTime(msg.createdAt)}</span>
+                                                            <span className="text-[11px]">{formatTime(msg.createdAt)}</span>
                                                             {isMine && (
                                                                 msg.readAt ? (
                                                                     <CheckCheck className="w-3.5 h-3.5" style={{ color: '#4ADE80' }} />
@@ -1148,11 +1155,11 @@ export default function DMFloatingCard({
                                             {msg.reactions && msg.reactions.length > 0 && (
                                                 <div className={`flex flex-wrap gap-1 mt-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
                                                     {msg.reactions.map(r => (
-                                                        <span key={r.emoji} className="text-xs px-1.5 py-0.5 rounded-full cursor-pointer border"
+                                                        <button key={r.emoji} aria-pressed={r.users.includes(currentUser)} className="min-h-8 text-xs px-2 py-1 rounded-full cursor-pointer border"
                                                             style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}
                                                             onClick={() => onReactDM(activeChat._id, msg._id, r.emoji, r.users.includes(currentUser) ? 'remove' : 'add')}>
-                                                            {r.emoji} {r.users.length > 1 && <span className="text-[10px] ml-0.5">{r.users.length}</span>}
-                                                        </span>
+                                                            {r.emoji} <span className="text-xs ml-0.5">{r.users.length}</span>
+                                                        </button>
                                                     ))}
                                                 </div>
                                             )}
@@ -1180,19 +1187,13 @@ export default function DMFloatingCard({
 
                     {/* Floating Pickers */}
                     {showEmojiPicker && (
-                        <div className="absolute bottom-[60px] z-50 shadow-2xl rounded-xl"
-                             style={{ left: '2px', maxWidth: 'calc(100% - 4px)' }}>
-                            <EmojiPicker 
-                                onEmojiClick={(e: EmojiClickData) => setMessageText(prev => prev + e.emoji)} 
-                                theme={darkMode ? EmojiTheme.DARK : EmojiTheme.LIGHT} 
-                                width={Math.min(300, window.innerWidth - 40)} 
-                                height={Math.min(350, 400)} 
-                            />
+                        <div className="orbit-dm-picker absolute left-2 z-50 rounded-xl shadow-2xl">
+                            <EmojiPanel onPick={({ emoji }) => setMessageText(messageText + emoji)} />
                         </div>
                     )}
 
                     {showStickerPicker && (
-                        <div className="absolute bottom-[60px] left-2 z-50 shadow-2xl rounded-xl p-3 w-[300px] h-[350px] flex flex-col border" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
+                        <div className="orbit-dm-picker absolute left-2 z-50 shadow-2xl rounded-xl p-3 flex flex-col border" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
                             <div className="mb-2 flex items-center justify-between">
                                 <span className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>Stickers</span>
                                 <button onClick={() => void searchStickers()} className="text-xs" style={{ color: 'var(--text-secondary)' }}>Refresh</button>
@@ -1200,31 +1201,37 @@ export default function DMFloatingCard({
                             <div className="flex-1 overflow-y-auto grid grid-cols-3 gap-1 content-start">
                                 {!GIPHY_API_KEY ? (
                                     <p className="col-span-3 py-4 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-                                        Configure NEXT_PUBLIC_GIPHY_API_KEY to enable stickers.
+                                        Stickers are unavailable.
                                     </p>
                                 ) : isLoadingStickers ? (
                                     <div className="col-span-3 flex justify-center py-4"><Loader2 className="animate-spin" /></div>
                                 ) : stickers.length === 0 ? (
                                     <p className="col-span-3 py-4 text-center text-sm" style={{ color: 'var(--text-muted)' }}>No stickers available.</p>
                                 ) : stickers.map((sticker, i) => (
-                                    <img key={i} src={sticker.preview} onClick={() => handleSendSticker(sticker.url)} className="w-full h-20 object-contain rounded cursor-pointer hover:opacity-80" alt="sticker" />
+                                    <button type="button" key={sticker.id} onClick={() => handleSendSticker(sticker.url)}
+                                      aria-label={`Send sticker ${sticker.title || i + 1}`} className="rounded hover:opacity-80">
+                                      <img src={sticker.preview} alt="" loading="lazy" className="w-full h-20 object-contain rounded" />
+                                    </button>
                                 ))}
                             </div>
                         </div>
                     )}
 
                     {showGifPicker && (
-                        <div className="absolute bottom-[60px] left-2 z-50 shadow-2xl rounded-xl p-2 w-[300px] h-[350px] flex flex-col border" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
-                            <input type="text" placeholder="Search GIPHY GIFs..." value={gifSearch} onChange={e => { setGifSearch(e.target.value); searchGifs(e.target.value); }} className="w-full p-2 text-sm rounded mb-2 border outline-none" style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', borderColor: 'var(--border-color)' }} />
+                        <div className="orbit-dm-picker absolute left-2 z-50 shadow-2xl rounded-xl p-2 flex flex-col border" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}>
+                            <input type="text" aria-label="Search GIFs" placeholder="Search GIPHY GIFs..." value={gifSearch} onChange={e => { setGifSearch(e.target.value); searchGifs(e.target.value); }} className="w-full p-2 text-sm rounded mb-2 border outline-none" style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)', borderColor: 'var(--border-color)' }} />
                             <div className="flex-1 overflow-y-auto grid grid-cols-2 gap-1 content-start">
                                 {!GIPHY_API_KEY ? (
                                     <p className="col-span-2 py-4 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-                                        Configure NEXT_PUBLIC_GIPHY_API_KEY to enable GIF search.
+                                        GIF search is unavailable.
                                     </p>
                                 ) : isLoadingGifs ? (
                                     <div className="col-span-2 flex justify-center py-4"><Loader2 className="animate-spin" /></div>
                                 ) : gifs.map((g, i) => (
-                                    <img key={i} src={g.preview} onClick={() => handleSendGif(g)} className="w-full h-24 object-cover rounded cursor-pointer hover:opacity-80" alt="gif" />
+                                    <button type="button" key={g.id} onClick={() => handleSendGif(g)}
+                                      aria-label={`Send GIF ${g.title || i + 1}`} className="rounded hover:opacity-80">
+                                      <img src={g.preview} alt="" loading="lazy" className="w-full h-24 object-cover rounded" />
+                                    </button>
                                 ))}
                             </div>
                         </div>
@@ -1247,7 +1254,7 @@ export default function DMFloatingCard({
                             </div>
                         </div>
                     ) : (
-                        <div className="p-3 border-t" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
+                        <div className="orbit-dm-composer p-2 border-t" style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-primary)' }}>
                             {replyTo && (
                                 <div className="mb-2 flex items-center gap-2">
                                     <div className="min-w-0 flex-1">
@@ -1277,16 +1284,16 @@ export default function DMFloatingCard({
                                     </button>
                                 </div>
                             ) : (
-                                <div className="flex items-center gap-2">
-                                    <button
+                                <div className="orbit-dm-input">
+                                    <button aria-label="Add emoji" aria-expanded={showEmojiPicker}
                                         className="p-1.5 transition-colors" style={{ color: 'var(--text-muted)' }}
-                                        onClick={() => { setShowEmojiPicker(!showEmojiPicker); setShowGifPicker(false); }}
+                                        onClick={() => { setShowEmojiPicker(!showEmojiPicker); setShowGifPicker(false); setShowStickerPicker(false); }}
                                     >
                                         <Smile className="w-5 h-5" />
                                     </button>
                                     <button
                                         className="p-1.5 transition-colors" style={{ color: 'var(--text-muted)' }}
-                                        onClick={() => fileInputRef.current?.click()}
+                                        aria-label="Attach file" onClick={() => fileInputRef.current?.click()}
                                     >
                                         <Paperclip className="w-5 h-5" />
                                     </button>
@@ -1316,7 +1323,7 @@ export default function DMFloatingCard({
 
                                     <textarea
                                         ref={inputRef}
-                                        placeholder="Message..."
+                                        aria-label="Direct message" placeholder="Message..."
                                         value={messageText}
                                         onChange={(e) => {
                                             setMessageText(e.target.value);
@@ -1343,13 +1350,13 @@ export default function DMFloatingCard({
                                             }
                                         }}
                                         onKeyDown={(e) => {
-                                            if (e.key === 'Enter' && !e.shiftKey) {
+                                            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                                                 e.preventDefault();
                                                 handleSend();
                                             }
                                         }}
                                         rows={1}
-                                        className="flex-1 rounded-2xl px-4 py-2 text-sm focus:ring-1 focus:ring-blue-500 outline-none border resize-none"
+                                        className="min-w-0 w-full rounded-2xl px-3 py-2 text-sm focus:ring-1 focus:ring-blue-500 outline-none border resize-none"
                                         style={{
                                             backgroundColor: 'var(--bg-secondary)',
                                             color: 'var(--text-primary)',
@@ -1361,7 +1368,7 @@ export default function DMFloatingCard({
                                     />
                                     <button
                                         onClick={handleSend}
-                                        disabled={!messageText.trim() && !fileInputRef.current?.value}
+                                        aria-label="Send direct message" disabled={isSending || !messageText.trim()}
                                         className="p-2 bg-blue-500 text-white rounded-full hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                                     >
                                         {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4 -ml-0.5 mt-0.5" />}

@@ -2,6 +2,7 @@ export const GIPHY_API_KEY = process.env.NEXT_PUBLIC_GIPHY_API_KEY || '';
 
 export type GiphyGif = {
   id: string;
+  title?: string;
   // Full-size GIF, shown in the message.
   url: string;
   // Small still frame, shown in the picker grid.
@@ -25,6 +26,7 @@ function normalizeGif(item: any): GiphyGif | null {
 
   return {
     id: String(item.id || url),
+    title: typeof item.title === 'string' ? item.title : undefined,
     url,
     preview:
       images.fixed_width_small?.url ||

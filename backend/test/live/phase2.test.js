@@ -379,7 +379,7 @@ test('ROLES: a guest cannot use moderation events', async () => {
   guest.clear();
   guest.emit('platformBan', { username: users.bob });
   const error = await guest.waitFor('error');
-  assert.match(error.message, /authentication|only global/i);
+  assert.equal(error.message, 'Guests cannot perform moderation actions.');
   guest.disconnect();
 });
 
@@ -422,7 +422,7 @@ test('ROOMS: a plain member cannot delete a room; the creator can', async () => 
   socketFor('alice').clear();
   socketFor('alice').emit('deleteRoom', { roomId: doc._id.toString() });
   const error = await socketFor('alice').waitFor('error');
-  assert.match(error.message, /only rooms you created|manage/i);
+  assert.equal(error.message, 'Only the room creator or platform owner can delete this room.');
   let stored = await db.collection('rooms').findOne({ _id: doc._id });
   assert.equal(stored.isActive, true);
 
@@ -634,10 +634,16 @@ test('APPEAL: a banned user can submit an appeal and an admin can approve it', a
   sockets.frank = await LiveSocket.connect(clients.frank.cookies.accessToken);
 });
 
-test('APPEAL: a non-admin cannot review appeals', async () => {
+test('APPEAL: a global moderator only lists room appeals', async () => {
   const list = await clients.dave.get('/appeals');
+  assert.equal(list.status, 200);
+  assert.ok(list.data.every(item => item.banType === 'room'));
+});
+
+test('APPEAL: an ordinary member cannot review appeals', async () => {
+  const list = await clients.frank.get('/appeals');
   assert.equal(list.status, 403);
-  const review = await clients.dave.patch('/appeals/000000000000000000000000/review', { decision: 'approved' });
+  const review = await clients.frank.patch('/appeals/000000000000000000000000/review', { decision: 'approved' });
   assert.equal(review.status, 403);
 });
 

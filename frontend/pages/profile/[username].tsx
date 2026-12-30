@@ -1,18 +1,40 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/router';
 import Head from 'next/head';
 import Link from 'next/link';
 import { ArrowLeft, Loader2 } from 'lucide-react';
-import UserProfile from '../../components/UserProfile';
+import UserProfile, { type User } from '../../components/UserProfile';
 import io, { Socket } from 'socket.io-client';
 
-let socket: Socket;
+// Each operation waits for its existing server event before changing the UI.
+function profileRequest<T>(socket: Socket, event: string, payload: object, response: string): Promise<T> {
+    return new Promise((resolve, reject) => {
+        if (!socket?.connected) return reject(new Error('Disconnected'));
+        const cleanup = () => {
+            clearTimeout(timer);
+            socket.off(response, done);
+            socket.off('error', fail);
+            socket.off('disconnect', fail);
+            socket.off('exception', fail);
+        };
+        const done = (data: T) => { cleanup(); resolve(data); };
+        const fail = () => { cleanup(); reject(new Error('Profile operation failed')); };
+        const timer = setTimeout(fail, 15000);
+        socket.once(response, done);
+        socket.once('error', fail);
+        socket.once('disconnect', fail);
+        socket.once('exception', fail);
+        socket.emit(event, payload);
+    });
+}
 
 export default function ProfilePage() {
     const router = useRouter();
     const { username } = router.query;
 
-    const [profileData, setProfileData] = useState<any>(null);
+    const socketRef = useRef<Socket | null>(null);
+    const [attempt, setAttempt] = useState(0);
+    const [profileData, setProfileData] = useState<User | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
 
@@ -25,52 +47,45 @@ export default function ProfilePage() {
             setActiveUsername(storedUsername);
         }
 
-        if (!username) return;
-
-        // Connect to fetch profile
-        const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-        socket = io(apiUrl);
-
-        socket.on('connect', () => {
-            socket.emit('getUserProfile', { username });
-        });
-
-        socket.on('userProfileData', (data) => {
+        if (typeof username !== 'string') return;
+        setProfileData(null);
+        setError('');
+        setLoading(true);
+        const apiUrl = process.env.NEXT_PUBLIC_SOCKET_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+        const socket = io(apiUrl, { withCredentials: true, auth: { registered: !!storedUsername } });
+        socketRef.current = socket;
+        const failed = () => {
+            setError('Could not load this profile. Check your connection and try again.');
+            setLoading(false);
+        };
+        const timer = setTimeout(failed, 15000);
+        socket.on('connect', () => socket.emit('getUserProfile', { username }));
+        socket.on('userProfileData', (data: User) => {
+            clearTimeout(timer);
+            setError('');
             setProfileData(data);
             setLoading(false);
         });
-
-        socket.on('error', (err) => {
-            setError(err.message || 'Failed to load profile');
+        socket.on('userProfileError', () => {
+            clearTimeout(timer);
+            setError('Profile unavailable.');
             setLoading(false);
         });
-
-        // Listen to live updates if this is our own profile
-        socket.on('profileUpdateSuccess', (updatedUser) => {
-            setProfileData((prev: any) => ({
-                ...prev,
-                bio: updatedUser.bio,
-                status: updatedUser.status,
-                displayName: updatedUser.displayName,
-                avatar: updatedUser.avatar,
-                age: updatedUser.age
-            }));
-            // Update local storage too so changes persist back to rooms
-            if (updatedUser.bio) localStorage.setItem('bio', updatedUser.bio);
-            if (updatedUser.displayName) localStorage.setItem('displayName', updatedUser.displayName);
-            if (updatedUser.status) localStorage.setItem('status', updatedUser.status);
-            if (updatedUser.avatar) localStorage.setItem('avatar', updatedUser.avatar);
-            if (updatedUser.age !== undefined) localStorage.setItem('age', updatedUser.age.toString());
-        });
-
+        socket.once('connect_error', failed);
         return () => {
-            if (socket) socket.disconnect();
+            clearTimeout(timer);
+            socket.disconnect();
+            socket.removeAllListeners();
+            socketRef.current = null;
         };
-    }, [username]);
+    }, [username, attempt]);
 
-    const handleUpdate = (updates: any) => {
-        if (socket && activeUsername === username) {
-            socket.emit('updateProfile', { updates });
+    const handleUpdate = async (updates: Partial<User>) => {
+        if (activeUsername !== username) throw new Error('Profile changed');
+        const updated = await profileRequest<User>(socketRef.current, 'updateProfile', { updates }, 'profileUpdateSuccess');
+        setProfileData(previous => previous && { ...previous, ...updated });
+        for (const key of ['bio', 'displayName', 'status', 'avatar', 'age'] as const) {
+            if (updated[key] != null) localStorage.setItem(key, String(updated[key]));
         }
     };
 
@@ -84,28 +99,33 @@ export default function ProfilePage() {
             reader.readAsDataURL(file);
         });
 
-        socket.emit('uploadAvatar', { filename: file.name, imageData });
-        return imageData;
+        const { avatarUrl } = await profileRequest<{ avatarUrl: string }>(
+            socketRef.current, 'uploadAvatar', { filename: file.name, imageData }, 'avatarUpdated',
+        );
+        setProfileData(previous => previous && { ...previous, avatar: avatarUrl });
+        localStorage.setItem('avatar', avatarUrl);
+        return avatarUrl;
     };
 
     if (loading) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-                <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
+                <Loader2 role="status" aria-label="Loading profile" className="w-8 h-8 animate-spin text-blue-500" />
             </div>
         );
     }
 
-    if (error || !profileData) {
+    if (!profileData) {
         return (
             <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900 text-gray-800 dark:text-gray-200">
-                <p className="text-xl mb-4">{error || 'User not found'}</p>
+                <p role="alert" className="p-4 text-center text-lg">{error || 'User not found'}</p>
                 <button
-                    onClick={() => window.close()}
+                    onClick={() => setAttempt(current => current + 1)}
                     className="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600 transition"
                 >
-                    Close Window
+                    Try again
                 </button>
+                <Link className="p-3 underline" href="/">Return to Orbit</Link>
             </div>
         );
     }
@@ -113,7 +133,7 @@ export default function ProfilePage() {
     const isOwnProfile = activeUsername === profileData.username;
 
     return (
-        <div className="min-h-screen bg-gray-50 dark:bg-gray-900 py-12 px-4 sm:px-6 lg:px-8">
+        <div className="min-h-screen bg-gray-50 dark:bg-gray-900 py-4 sm:py-10 px-3 sm:px-6 lg:px-8">
             <Head>
                 <title>{profileData.displayName || profileData.username}'s Profile - Orbit</title>
             </Head>
@@ -122,12 +142,12 @@ export default function ProfilePage() {
                 <div className="mb-6 flex items-center justify-between">
                     <button
                         onClick={() => {
-                            // If they came from somewhere in this app, try to go back.
-                            // If opened in new tab, this might not do anything, so we give a fallback to close
-                            if (window.history.length > 2) {
+                            if (document.referrer && new URL(document.referrer).origin === location.origin && history.length > 1) {
                                 router.back();
-                            } else {
+                            } else if (window.opener) {
                                 window.close();
+                            } else {
+                                void router.push(activeUsername ? '/room/general' : '/');
                             }
                         }}
                         className="flex items-center text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white transition"
@@ -148,7 +168,8 @@ export default function ProfilePage() {
                         status: profileData.status,
                         createdAt: profileData.createdAt,
                         lastSeen: profileData.lastSeen,
-                        role: profileData.globalRole,
+                        globalRole: profileData.globalRole,
+                        role: profileData.role,
                         age: profileData.age
                     }}
                     isOwnProfile={isOwnProfile}

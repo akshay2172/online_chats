@@ -1,7 +1,8 @@
 // frontend/components/ChatWindow.tsx - ENHANCED WITH THEME & INTERACTIONS
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { createPortal } from 'react-dom';
-import EmojiPicker, { EmojiClickData, Theme as EmojiTheme } from 'emoji-picker-react';
+import ChatImage from './ChatImage';
+import MessagePopover from './MessagePopover';
+import EmojiPanel from './EmojiPanel';
 import {
   MoreVertical,
   Reply,
@@ -170,13 +171,9 @@ const ChatWindow: React.FC<Props> = ({
       return changed ? next : previous;
     });
   }, [profileUsers, users]);
-  const [hoveredMessage, setHoveredMessage] = useState<string | null>(null);
+  const anchor = useRef<HTMLElement | null>(null);
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
   const [activeEmojiPicker, setActiveEmojiPicker] = useState<string | null>(null);
-  const [menuPosition, setMenuPosition] = useState<'top' | 'bottom'>('bottom');
-  const [menuSide, setMenuSide] = useState<'left' | 'right'>('right');
-  const [menuCoords, setMenuCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
-  const [menuMaxHeight, setMenuMaxHeight] = useState(400);
   const [forwardingMessage, setForwardingMessage] = useState<Message | null>(null);
   const [reportingMessage, setReportingMessage] = useState<Message | null>(null);
   const [editingMessage, setEditingMessage] = useState<string | null>(null);
@@ -189,10 +186,21 @@ const ChatWindow: React.FC<Props> = ({
   const { formatTime: formatLocalizedTime, formatDate: formatLocalizedDate, formatDateSeparator: formatLocalizedDateSeparator, t } = useLanguageRegion();
 
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const list = chatRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
   };
 
   const shouldAutoScroll = useRef(true);
+
+  useEffect(() => {
+    const list = chatRef.current;
+    if (!list) return;
+    const resize = new ResizeObserver(() => {
+      if (shouldAutoScroll.current) list.scrollTop = list.scrollHeight;
+    });
+    resize.observe(list);
+    return () => resize.disconnect();
+  }, []);
 
   useEffect(() => {
     if (shouldAutoScroll.current) {
@@ -236,56 +244,11 @@ const ChatWindow: React.FC<Props> = ({
     }
   }, [activeMenu, activeEmojiPicker]);
 
-  // Escape closes any open message menu.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setActiveMenu(null);
-        setActiveEmojiPicker(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
-  const calculateMenuPosition = (buttonRect: DOMRect, isMine: boolean): 'top' | 'bottom' => {
-    const viewportPadding = 8;
-    const menuWidth = Math.min(220, window.innerWidth - viewportPadding * 2);
-    const preferredSide: 'left' | 'right' = isMine ? 'left' : 'right';
-    const spaceLeft = buttonRect.left - viewportPadding;
-    const spaceRight = window.innerWidth - buttonRect.right - viewportPadding;
-    const side = preferredSide === 'left'
-      ? (spaceLeft >= menuWidth + 6 || spaceLeft >= spaceRight ? 'left' : 'right')
-      : (spaceRight >= menuWidth + 6 || spaceRight >= spaceLeft ? 'right' : 'left');
-
-    setMenuSide(side);
-    const maxHeight = Math.max(80, Math.min(400, window.innerHeight - viewportPadding * 2));
-    setMenuMaxHeight(maxHeight);
-
-    const left = side === 'left'
-      ? buttonRect.left - menuWidth - 6
-      : buttonRect.right + 6;
-    const top = Math.max(
-      viewportPadding,
-      Math.min(buttonRect.top, window.innerHeight - maxHeight - viewportPadding),
-    );
-    setMenuCoords({
-      top,
-      left: Math.max(viewportPadding, Math.min(left, window.innerWidth - menuWidth - viewportPadding)),
-    });
-    return 'bottom';
-  };
-
-  const handleMenuToggle = (messageId: string, isMine: boolean, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (activeMenu === messageId) {
-      setActiveMenu(null);
-    } else {
-      const position = calculateMenuPosition(e.currentTarget.getBoundingClientRect(), isMine);
-      setMenuPosition(position);
-      setActiveMenu(messageId);
-      setActiveEmojiPicker(null);
-    }
+  const handleMenuToggle = (messageId: string, event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    anchor.current = event.currentTarget;
+    setActiveMenu(current => current === messageId ? null : messageId);
+    setActiveEmojiPicker(null);
   };
 
   const handleEdit = (msg: Message) => {
@@ -492,48 +455,17 @@ const ChatWindow: React.FC<Props> = ({
       );
     }
 
-    // 1. Define your backend base URL at the top of ChatWindow.tsx or in a config file
-
-
-    // ... later in your render logic ...
-
     if (msg.messageType === 'image' && msg.fileData) {
       return (
-        <div className="space-y-2">
-          <img
-            src={fileUrl}
-            alt={msg.fileData.originalName}
-            crossOrigin="anonymous"
-            className="max-h-64 rounded-lg cursor-pointer hover:opacity-90 transition-opacity"
-            style={{ maxWidth: 'min(384px, 100%)' }}
-            onClick={() => window.open(fileUrl, '_blank')}
-            onError={(e) => {
-              console.error('Image load error:', fileUrl);
-              // Fallback: try to reload without CORS
-              const img = e.currentTarget;
-              img.crossOrigin = '';
-              img.src = fileUrl + '?retry=' + Date.now();
-            }}
-          />
-          <p className="text-xs opacity-75" style={{ color: 'var(--text-muted)' }}>
-            {msg.fileData.originalName}
-          </p>
-        </div>
+        <a href={fileUrl} target="_blank" rel="noopener noreferrer" className="block max-w-full space-y-1">
+          <ChatImage src={fileUrl} alt={msg.fileData.originalName || t('Image')} />
+          <span className="block text-xs underline">{msg.fileData.originalName}</span>
+        </a>
       );
     }
 
     if (msg.messageType === 'gif' || msg.messageType === 'sticker') {
-      return (
-        <div className="space-y-2">
-          <img
-            src={msg.message}
-            alt={msg.messageType === 'gif' ? 'GIF' : 'Sticker'}
-            crossOrigin="anonymous"
-            className="max-h-64 rounded-lg bg-transparent"
-            style={{ maxWidth: 'min(384px, 100%)' }}
-          />
-        </div>
-      );
+      return <ChatImage src={msg.message} alt={msg.messageType === 'gif' ? 'GIF' : t('Sticker')} />;
     }
 
     if (msg.messageType === 'file' && msg.fileData) {
@@ -553,6 +485,7 @@ const ChatWindow: React.FC<Props> = ({
           </div>
           <a
             href={fileUrl}
+            aria-label={t('Download') + ' ' + msg.fileData.originalName}
             download={msg.fileData.originalName}
             className="p-2 rounded-full transition-colors"
             style={{ '--hover-bg': 'var(--bg-tertiary)' } as React.CSSProperties}
@@ -623,7 +556,7 @@ const ChatWindow: React.FC<Props> = ({
 
   return (
     <div
-      className="flex flex-col h-full overflow-hidden relative"
+      className="flex flex-col flex-1 min-h-0 overflow-hidden relative"
       style={{ backgroundColor: 'var(--bg-primary)' }}
     >
       {/* Pinned Messages Bar */}
@@ -632,6 +565,7 @@ const ChatWindow: React.FC<Props> = ({
           className="border-b px-6 py-2 shrink-0 pinned-bar transition-all duration-300"
         >
           <button
+            aria-expanded={showPinned}
             onClick={() => setShowPinned(!showPinned)}
             className="flex items-center gap-2 text-sm hover:opacity-80 transition-opacity"
           >
@@ -641,9 +575,9 @@ const ChatWindow: React.FC<Props> = ({
           {showPinned && (
             <div className="mt-2 space-y-1 max-h-32 overflow-y-auto">
               {pinnedMessages.map(msg => (
-                <div
+                <button
                   key={getMessageId(msg)}
-                  className="text-sm p-2 rounded cursor-pointer transition-all hover:opacity-80"
+                  className="w-full text-left [overflow-wrap:anywhere] text-sm p-2 rounded cursor-pointer transition-all hover:opacity-80"
                   style={{
                     backgroundColor: 'var(--bg-primary)',
                     color: 'var(--text-primary)'
@@ -651,8 +585,8 @@ const ChatWindow: React.FC<Props> = ({
                   onClick={() => scrollToMessage(getMessageId(msg))}
                 >
                   <span className="font-medium">{getUserDisplayName(msg.sender, msg.senderDisplayName)}:</span>
-                  <span className="ml-1 opacity-80">{msg.message.substring(0, 60)}...</span>
-                </div>
+                  <span className="ml-1 opacity-80">{msg.message.slice(0, 60)}{msg.message.length > 60 && '…'}</span>
+                </button>
               ))}
             </div>
           )}
@@ -663,7 +597,7 @@ const ChatWindow: React.FC<Props> = ({
       <div
         ref={chatRef}
         onScroll={onScroll}
-        className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-4 space-y-6"
+        className="flex-1 overflow-y-auto overscroll-contain overflow-x-hidden px-2 py-3 space-y-3 sm:px-5 sm:py-4 sm:space-y-4"
         style={{ backgroundColor: 'var(--bg-secondary)', ...background }}
       >
         {messages.length === 0 ? (
@@ -683,7 +617,7 @@ const ChatWindow: React.FC<Props> = ({
           messages.map((msg, index) => {
             const isMe = msg.sender === currentUser;
             const msgId = getMessageId(msg);
-            const showActions = hoveredMessage === msgId || activeMenu === msgId || activeEmojiPicker === msgId;
+            const actionsOpen = activeMenu === msgId || activeEmojiPicker === msgId;
             const isUnreadStart = msgId === unreadMessageId;
             const repliedMsg = getRepliedMessage(msg.replyTo);
             const isHighlighted = msgId === highlightedMessageId || msgId === tempHighlight;
@@ -723,12 +657,6 @@ const ChatWindow: React.FC<Props> = ({
 
                 <div
                   className={`w-full rounded-lg ${isHighlighted ? 'animate-message-highlight animate-message-highlight-pulse' : ''}`}
-                  onMouseEnter={() => setHoveredMessage(msgId)}
-                  onMouseLeave={() => {
-                    if (activeMenu !== msgId && activeEmojiPicker !== msgId) {
-                      setHoveredMessage(null);
-                    }
-                  }}
                 >
                   <div
                     ref={(el: HTMLDivElement | null) => {
@@ -739,13 +667,16 @@ const ChatWindow: React.FC<Props> = ({
                       }
                       return;
                     }}
-                    className={`group flex items-start gap-3 max-w-[75%] ${isMe ? 'flex-row-reverse ml-auto' : 'flex-row'}`}
+                    className={`orbit-message group flex items-start gap-2 sm:gap-3 ${isMe ? 'flex-row-reverse ml-auto' : 'flex-row'}`}
+                    tabIndex={0}
                     data-message-id={msgId}
                   >
                   {/* Avatar */}
                   {!isMe && (
                     <div
-                      className="relative shrink-0 cursor-pointer"
+                      className="relative shrink-0 cursor-pointer" role="button" tabIndex={0}
+                      aria-label={getUserDisplayName(msg.sender, msg.senderDisplayName)}
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } }}
                       onClick={() => window.dispatchEvent(new CustomEvent('viewProfileInSidebar', { detail: msg.sender }))}
                     >
                       {userAvatar ? (
@@ -786,17 +717,18 @@ const ChatWindow: React.FC<Props> = ({
 
                     <div className="relative min-w-0 max-w-full">
                       {/* Message Actions & Menus */}
-                      {showActions && (
                         <div
-                          className={`absolute ${isMe ? 'right-full mr-2' : 'left-full ml-2'} top-1/2 -translate-y-1/2 flex items-center space-x-1 rounded-full shadow-lg border p-1 z-[60] transition-all`}
+                          data-open={actionsOpen}
+                          className={`orbit-message-actions absolute ${isMe ? 'right-full mr-1' : 'left-full ml-1'} top-0 rounded-full`}
                           style={{
                             backgroundColor: 'var(--menu-bg)',
                             borderColor: 'var(--border-color)'
                           }}
                         >
                           <button
-                            onClick={(e) => handleMenuToggle(msgId, isMe, e)}
-                            className="w-7 h-7 flex items-center justify-center rounded-full transition-colors hover-bg-menu"
+                            onClick={(e) => handleMenuToggle(msgId, e)}
+                            aria-expanded={actionsOpen}
+                            className="size-10 flex items-center justify-center rounded-full transition-colors hover-bg-menu"
                             style={{
                               color: 'var(--text-muted)',
                             }}
@@ -806,39 +738,17 @@ const ChatWindow: React.FC<Props> = ({
                           </button>
 
                           {/* Emoji Picker */}
-                          {activeEmojiPicker === msgId && (
-                            <div
-                              className={`absolute ${menuSide === 'left' ? 'right-0' : 'left-0'} ${menuPosition === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'} z-[60] shadow-2xl rounded-xl overflow-hidden`}
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <EmojiPicker
-                                onEmojiClick={(emojiData: EmojiClickData) => {
-                                  onReact(msgId, emojiData.emoji, 'add');
-                                  setActiveEmojiPicker(null);
-                                }}
-                                width={300}
-                                height={350}
-                                previewConfig={{ showPreview: false }}
-                                skinTonesDisabled
-                                theme={darkMode ? EmojiTheme.DARK : EmojiTheme.LIGHT}
-                              />
-                            </div>
+                          {activeEmojiPicker === msgId && anchor.current && (
+                            <MessagePopover anchor={anchor.current} label={t('More reactions')} picker close={() => setActiveEmojiPicker(null)}>
+                              <EmojiPanel onPick={({ emoji }) => {
+                                onReact(msgId, emoji, hasUserReacted(msg, emoji) ? 'remove' : 'add');
+                                setActiveEmojiPicker(null);
+                              }} />
+                            </MessagePopover>
                           )}
 
-                          {/* Message Menu */}
-                          {activeMenu === msgId && (
-                            createPortal(<div
-                              className="fixed rounded-xl shadow-xl py-1.5 min-w-[180px] max-w-[calc(100vw-16px)] z-[90] overflow-y-auto theme-menu border"
-                              style={{
-                                top: menuCoords.top,
-                                left: menuCoords.left,
-                                width: Math.min(220, typeof window !== 'undefined' ? window.innerWidth - 16 : 220),
-                                backgroundColor: 'var(--menu-bg)',
-                                maxHeight: `${menuMaxHeight}px`,
-                                overscrollBehavior: 'contain',
-                              }}
-                              onClick={(e) => e.stopPropagation()}
-                            >
+                          {activeMenu === msgId && anchor.current && (
+                            <MessagePopover anchor={anchor.current} label={t('Message options')} close={() => setActiveMenu(null)}>
                               {/* Quick Reactions */}
                               <div className="px-3 py-2 border-b" style={{ borderColor: 'var(--border-color)' }}>
                                 <div className="flex justify-between">
@@ -846,7 +756,7 @@ const ChatWindow: React.FC<Props> = ({
                                     const hasReacted = hasUserReacted(msg, emoji);
                                     return (
                                       <button
-                                        key={emoji}
+                                        key={emoji} aria-pressed={hasReacted}
                                         onClick={() => {
                                           onReact(msgId, emoji, hasReacted ? 'remove' : 'add');
                                           setActiveMenu(null);
@@ -981,15 +891,14 @@ const ChatWindow: React.FC<Props> = ({
                                 </button>
                               )}
 
-                            </div>, document.body)
+                            </MessagePopover>
                           )}
                         </div>
-                      )}
 
                       {/* Message Bubble */}
                       <div
                         className={`px-4 py-2.5 rounded-2xl relative min-w-0 max-w-full transition-all ${isMe
-                          ? 'bg-blue-400 dark:bg-blue-500 text-white rounded-br-md'
+                          ? 'bg-blue-700 text-white rounded-br-md'
                           : 'rounded-bl-md shadow-sm'
                           } ${msg.isReported ? 'opacity-60' : ''} ${msg.isPinned ? 'ring-2 ring-amber-400' : ''}`}
                         style={!isMe ? {
@@ -1047,7 +956,8 @@ const ChatWindow: React.FC<Props> = ({
                               <button
                                 key={i}
                                 onClick={() => onReact(msgId, reaction.emoji, userHasReacted ? 'remove' : 'add')}
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-sm border transition-all hover:scale-105 ${userHasReacted
+                                aria-pressed={userHasReacted}
+                                className={`inline-flex min-h-8 items-center gap-1 px-2 py-0.5 rounded-full text-sm border transition-all hover:scale-105 ${userHasReacted
                                   ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-700 text-blue-600 dark:text-blue-300 shadow-sm'
                                   : 'border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700'
                                   }`}

@@ -261,8 +261,15 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
     };
 
     const resolve = async (action: ReportAction) => {
-        if (!selected) return;
-        if (action === 'ban' && !window.confirm(t('Permanently ban this account?'))) return;
+        if (!selected || actionBusy) return;
+        const { reportedUsername, reason } = selected.report;
+        const consequence = {
+            ban: 'Permanently ban this account across the platform',
+            suspend: `Suspend this account across the platform for ${durationDays} ${durationDays === 1 ? 'day' : 'days'}`,
+            warn: 'Send this account a warning and resolve the report',
+            dismiss: 'Dismiss this report without penalizing this account',
+        }[action];
+        if (!window.confirm(`${t(consequence)}?\n@${reportedUsername} · ${t(REASONS[reason] || reason)}${note.trim() ? '\n' + note.trim() : ''}`)) return;
         setActionBusy(true);
         setError('');
         setMessage('');
@@ -614,7 +621,7 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
                                                 {t('Issue warning')}
                                             </button>
                                         </div>
-                                        <div className="grid grid-cols-[5.5rem_1fr] gap-2">
+                                        <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-2">
                                             <select
                                                 aria-label={t('Suspension length')}
                                                 value={durationDays}
@@ -627,11 +634,11 @@ export default function ModerationReportsPanel({ roomName }: { roomName?: string
                                                 <option value={30}>30 {t('days')}</option>
                                             </select>
                                             <button type="button" disabled={actionBusy} onClick={() => void resolve('suspend')} className="rounded-lg bg-orange-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
-                                                {t('Suspend')}
+                                                {t('Suspend across platform')}
                                             </button>
                                         </div>
                                         <button type="button" disabled={actionBusy} onClick={() => void resolve('ban')} className="w-full rounded-lg bg-red-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
-                                            {t('Permanently ban')}
+                                            {t('Permanently ban from platform')}
                                         </button>
                                     </div>
                                     {actionBusy && (

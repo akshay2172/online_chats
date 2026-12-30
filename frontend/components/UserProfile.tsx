@@ -17,7 +17,7 @@ import { useDarkMode, useLanguageRegion } from '../pages/_app';
 import { getUserRoleBadges } from '../utils/roleLabels';
 import AchievementsSection from './badges/AchievementsSection';
 
-interface User {
+export interface User {
   username: string;
   email?: string;
   avatar?: string;
@@ -36,7 +36,7 @@ interface User {
 interface Props {
   user: User;
   isOwnProfile: boolean;
-  onUpdate?: (updates: Partial<User>) => void;
+  onUpdate?: (updates: Partial<User>) => Promise<void>;
   onAvatarUpload?: (file: File) => Promise<string>;
   onStartDM?: (username: string) => void;
   onClose?: () => void;
@@ -89,7 +89,8 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
   const [isEditing, setIsEditing] = useState(false);
   const [bio, setBio] = useState(user.bio || '');
   const [status, setStatus] = useState(user.status || 'online');
-  const [displayName, setDisplayName] = useState((user as any).displayName || user.username);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [age, setAge] = useState<number | ''>(user.age || '');
   const [isUploading, setIsUploading] = useState(false);
   const [previewAvatar, setPreviewAvatar] = useState<string | null>(null);
@@ -105,13 +106,22 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
     member: 'bg-slate-500/15 text-slate-600',
   };
 
-  const handleSave = () => {
-    onUpdate?.({ bio, status, displayName, age: age !== '' ? Number(age) : undefined } as any);
-    setIsEditing(false);
+  const handleSave = async () => {
+    if (!onUpdate || saving) return;
+    setSaveError('');
+    setSaving(true);
+    try {
+      await onUpdate({ bio, status, age: age === '' ? undefined : age });
+      setIsEditing(false);
+    } catch {
+      setSaveError('Could not save your profile. Check your connection and try again.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleAvatarClick = () => {
-    if (isOwnProfile) {
+    if (isOwnProfile && !isUploading && !saving) {
       fileInputRef.current?.click();
     }
   };
@@ -130,27 +140,20 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
       return;
     }
 
-    // Show preview
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      setPreviewAvatar(e.target?.result as string);
-    };
-    reader.readAsDataURL(file);
-
-    // Upload
-    if (onAvatarUpload) {
-      setIsUploading(true);
-      try {
-        const avatarUrl = await onAvatarUpload(file);
-        onUpdate?.({ avatar: avatarUrl });
-        setPreviewAvatar(null);
-      } catch (error) {
-        console.error('Avatar upload failed:', error);
-        alert('Failed to upload avatar');
-        setPreviewAvatar(null);
-      } finally {
-        setIsUploading(false);
-      }
+    if (!onAvatarUpload) return;
+    setIsUploading(true);
+    setSaveError('');
+    const preview = URL.createObjectURL(file);
+    setPreviewAvatar(preview);
+    try {
+      await onAvatarUpload(file);
+    } catch {
+      setSaveError('Avatar upload failed. Please try again.');
+    } finally {
+      URL.revokeObjectURL(preview);
+      setPreviewAvatar(null);
+      setIsUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -179,6 +182,10 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
           <div
             className="relative w-24 h-24 rounded-full border-4 overflow-hidden cursor-pointer group"
             style={{ borderColor: 'var(--bg-primary)' }}
+            role={isOwnProfile ? 'button' : undefined}
+            tabIndex={isOwnProfile ? 0 : undefined}
+            aria-label={isOwnProfile ? 'Change profile photo' : undefined}
+            onKeyDown={e => { if (isOwnProfile && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); handleAvatarClick(); } }}
             onClick={handleAvatarClick}
           >
             {previewAvatar || user.avatar ? (
@@ -198,7 +205,7 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
 
             {isOwnProfile && (
               <div
-                className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity"
                 style={{ backgroundColor: 'rgba(0,0,0,0.5)' }}
               >
                 {isUploading ? (
@@ -227,9 +234,10 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
       </div>
 
       {/* Content */}
-      <div className="pt-14 px-6 pb-6">
+      <div className="pt-14 px-4 sm:px-6 pb-6 [overflow-wrap:anywhere]">
+        {saveError && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-300">{saveError}</p>}
         {/* Name & Role */}
-        <div className="flex items-start justify-between">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <div className="flex items-center space-x-2">
               <h2
@@ -239,7 +247,7 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
                 {user.username}
               </h2>
             </div>
-            <div className="flex items-center space-x-2 mt-1">
+            <div className="flex flex-wrap items-center gap-2 mt-1">
               <div className="flex flex-wrap items-center gap-1">
                 {getUserRoleBadges(user.globalRole, user.role).map(badge => (
                   <span key={badge.key} className={`text-xs px-2 py-0.5 rounded-full font-medium ${roleColors[badge.key]}`}>
@@ -286,13 +294,13 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
         {isEditing ? (
           <div className="mt-4 space-y-4">
             <div>
-              <label
+              <label htmlFor="profile-bio"
                 className="block text-sm font-medium mb-1"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 Bio
               </label>
-              <textarea
+              <textarea disabled={saving} id="profile-bio"
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
                 placeholder="Tell us about yourself..."
@@ -307,15 +315,15 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
             </div>
 
             <div>
-              <label
+              <label htmlFor="profile-status"
                 className="block text-sm font-medium mb-1"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 Status
               </label>
-              <select
+              <select disabled={saving} id="profile-status"
                 value={status}
-                onChange={(e) => setStatus(e.target.value as any)}
+                onChange={(e) => setStatus(e.target.value as User['status'])}
                 className="w-full p-3 rounded-lg border outline-none focus:ring-2 focus:ring-blue-500 transition-all"
                 style={{
                   backgroundColor: 'var(--bg-secondary)',
@@ -331,13 +339,13 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
             </div>
 
             <div>
-              <label
+              <label htmlFor="profile-age"
                 className="block text-sm font-medium mb-1"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 Age
               </label>
-              <input
+              <input disabled={saving} id="profile-age"
                 type="number"
                 value={age}
                 onChange={(e) => setAge(e.target.value === '' ? '' : Number(e.target.value))}
@@ -355,7 +363,7 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
 
             <div className="flex gap-2">
               <button
-                onClick={handleSave}
+                disabled={saving || isUploading} onClick={handleSave}
                 className="flex-1 py-2 rounded-lg transition-colors flex items-center justify-center space-x-1"
                 style={{
                   backgroundColor: 'var(--accent-color)',
@@ -363,10 +371,11 @@ export default function UserProfile({ user, isOwnProfile, onUpdate, onAvatarUplo
                 }}
               >
                 <Check className="w-4 h-4" />
-                <span>Save</span>
+                <span>{saving ? 'Saving…' : 'Save'}</span>
               </button>
               <button
-                onClick={() => {
+                disabled={saving} onClick={() => {
+                  setSaveError('');
                   setIsEditing(false);
                   setBio(user.bio || '');
                   setStatus(user.status || 'online');

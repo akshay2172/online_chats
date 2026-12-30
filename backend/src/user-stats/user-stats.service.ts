@@ -236,7 +236,8 @@ export class UserStatsService {
     // counters once, even if it is retried after a timeout/crash.
     await this.statsModel.updateOne(
       { userId, processedEventIds: { $ne: eventKey } },
-      pipeline as any,
+      pipeline,
+      { updatePipeline: true },
     ).exec();
 
     await this.eventModel.updateOne(

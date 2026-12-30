@@ -1,3 +1,6 @@
+import UserBadges from './badges/UserBadges';
+import { useBadgeProfiles } from '../utils/badge-api';
+import { useOverlay } from '../utils/useOverlay';
 import { useEffect, useState, useRef } from 'react';
 import {
     User, Calendar, MapPin, Clock, Shield, Users as UsersIcon,
@@ -164,6 +167,11 @@ export default function ProfileCard({
     const [muteDuration, setMuteDuration] = useState(5);
     const [muteReason, setMuteReason] = useState('');
     const [showBanDialog, setShowBanDialog] = useState(false);
+    const banDialog = useOverlay<HTMLDivElement>(showBanDialog, () => setShowBanDialog(false));
+    const muteDialog = useOverlay<HTMLDivElement>(showMuteDialog, () => setShowMuteDialog(false));
+    const reportDialog = useOverlay<HTMLDivElement>(showReportModal, () => {
+        if (!reportBusy) setShowReportModal(false);
+    });
     const [selectedBanRoom, setSelectedBanRoom] = useState('');
     const [banDuration, setBanDuration] = useState(0);
     const [banReason, setBanReason] = useState('');
@@ -178,6 +186,7 @@ export default function ProfileCard({
 
     const fileInputRef = useRef<HTMLInputElement>(null);
     const coverInputRef = useRef<HTMLInputElement>(null);
+    const badgeProfiles = useBadgeProfiles([username]);
     const achievementsRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
@@ -793,6 +802,10 @@ export default function ProfileCard({
                             <h3 className="text-lg font-bold leading-tight truncate" style={{ color: 'var(--text-primary)' }}>
                                 {displayProfile.displayName}
                             </h3>
+                        {!isGuestTarget && <UserBadges profile={badgeProfiles[username]} onViewAll={() => {
+                            achievementsRef.current?.scrollIntoView({ block: 'start' });
+                            achievementsRef.current?.focus({ preventScroll: true });
+                        }} />}
                         </div>
                         <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
                             @{displayProfile.username}
@@ -1113,7 +1126,7 @@ export default function ProfileCard({
                 data-testid="profile-achievements-anchor"
                 className="px-5 pb-5 outline-none"
             >
-                <AchievementsSection
+                <AchievementsSection key={displayProfile.username}
                     username={displayProfile.username}
                     isOwnProfile={!!isOwnProfile}
                 >
@@ -1305,8 +1318,9 @@ export default function ProfileCard({
 
             {showBanDialog && roomModeration && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" onClick={() => setShowBanDialog(false)}>
-                    <div role="dialog" aria-modal="true" aria-labelledby="profile-ban-user-title" className="w-full max-w-md rounded-xl border p-5 shadow-xl" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }} onClick={event => event.stopPropagation()}>
+                    <div role="dialog" aria-modal="true" ref={banDialog} tabIndex={-1} aria-labelledby="profile-ban-user-title" className="orbit-dialog overflow-y-auto w-full max-w-md rounded-xl border p-5 shadow-xl" style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }} onClick={event => event.stopPropagation()}>
                         <h3 id="profile-ban-user-title" className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>{t('Ban user from a room')}</h3>
+                        <p className="mt-2 text-sm">@{displayProfile.username} {t('will lose access to the selected room for the chosen duration.')}</p>
                         {!selectedBanRoom ? <>
                             <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>{t('Select a room where this user is currently a member.')}</p>
                             <div className="mt-4 max-h-56 space-y-2 overflow-y-auto rounded-lg border p-2" style={{ borderColor: 'var(--border-color)' }}>
@@ -1340,8 +1354,8 @@ export default function ProfileCard({
                     <div
                         role="dialog"
                         aria-modal="true"
-                        aria-labelledby="profile-mute-user-title"
-                        className="w-full max-w-md rounded-xl border p-5 shadow-xl"
+                        ref={muteDialog} tabIndex={-1} aria-labelledby="profile-mute-user-title"
+                        className="orbit-dialog overflow-y-auto w-full max-w-md rounded-xl border p-5 shadow-xl"
                         style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}
                         onClick={event => event.stopPropagation()}
                     >
@@ -1419,8 +1433,8 @@ export default function ProfileCard({
                     <div
                         role="dialog"
                         aria-modal="true"
-                        aria-labelledby="profile-report-title"
-                        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border p-5 shadow-2xl"
+                        ref={reportDialog} tabIndex={-1} aria-labelledby="profile-report-title"
+                        className="orbit-dialog w-full max-w-lg overflow-y-auto rounded-xl border p-5 shadow-2xl"
                         style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-color)' }}
                         onClick={event => event.stopPropagation()}
                     >

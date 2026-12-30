@@ -227,9 +227,33 @@ export default function App({ Component, pageProps }: AppProps) {
     window.dispatchEvent(new CustomEvent('darkModeChanged', { detail: value }));
   }, [applyDarkMode]);
 
+  // Mobile browsers can resize just the visual viewport for the software keyboard.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const style = document.documentElement.style;
+    const sync = () => {
+      if (viewport.scale !== 1) {
+        style.removeProperty('--orbit-height');
+        style.removeProperty('--orbit-top');
+        return;
+      }
+      style.setProperty('--orbit-height', viewport.height + 'px');
+      style.setProperty('--orbit-top', viewport.offsetTop + 'px');
+    };
+    sync();
+    viewport.addEventListener('resize', sync);
+    viewport.addEventListener('scroll', sync);
+    return () => {
+      viewport.removeEventListener('resize', sync);
+      viewport.removeEventListener('scroll', sync);
+    };
+  }, []);
+
   const metadata = (
     <Head>
       <title>Orbit</title>
+      <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
       <meta name="description" content="Join public rooms, start private chats and share photos and voice messages on Orbit." />
       <link rel="icon" type="image/webp" href="/orbit.webp" />
       <link rel="apple-touch-icon" href="/orbit.webp" />
