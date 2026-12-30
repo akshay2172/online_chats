@@ -8,7 +8,15 @@ Room and direct-message uploads send the backend's relative `/uploads/...` URL a
 
 Registered logins use short-lived 15-minute access cookies and per-session refresh cookies. Refresh sessions slide forward by seven days of inactivity by default; set `REFRESH_TOKEN_INACTIVITY_DAYS` to a value from 1 to 90 to change the idle window. Refresh JWTs are stored server-side only as SHA-256 hashes, and a short overlap allows simultaneous refreshes from browser tabs.
 
-For production, set `ALLOWED_ORIGINS` to the exact comma-separated frontend origins. Cookies are `HttpOnly`, `Secure`, and default to `SameSite=None` in production so credentialed API and Socket.IO requests can work across separate sites. Set `AUTH_COOKIE_DOMAIN` only when the frontend and backend share a parent domain, and use `AUTH_COOKIE_SAME_SITE` (`none`, `lax`, or `strict`) only when it matches the deployment. `AUTH_COOKIE_SECURE` can explicitly enable Secure cookies; `SameSite=None` always forces Secure. Configure `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_SOCKET_URL` to the backend origins used by the frontend.
+### Before deploying the backend
+
+- Set `NODE_ENV=production` and leave `DEV_LOGIN_ENABLED` unset or set it to `false`. Confirm you can sign in to the owner account normally before deploying.
+- Set `ALLOWED_ORIGINS` to comma-separated HTTPS frontend origins, for example `https://chat.example.com,https://www.example.com`. Include non-default ports where needed. Paths and wildcards are rejected. For local development the default is `http://localhost:3000`.
+- Supply independent, randomly generated values for `JWT_SECRET`, `JWT_REFRESH_SECRET` and `OTP_SECRET` through your hosting provider's secret settings. Production checks for distinct values of at least 32 bytes each after trimming. Keep existing values if they meet these requirements. Rotating token secrets can require users to sign in again and rotating the OTP secret invalidates outstanding codes.
+- Production startup stops if any of these checks fail. Socket.IO clients must supply an allowed `Origin` or, when absent, a trusted `Referer` for same-origin polling. Preserve these headers at the reverse proxy.
+- Configure `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_SOCKET_URL` in the frontend. Auth cookies are HttpOnly, Secure in production and default to `SameSite=Lax`. For cross-site deployments set `AUTH_COOKIE_SAME_SITE=none`, which also forces Secure. Leave `AUTH_COOKIE_DOMAIN` unset unless sharing cookies across subdomains is intentional.
+
+Before release, test normal sign-in, token refresh, chat connection and reconnection, sending a message and logout in staging with the intended frontend and backend hostnames.
 
 ## 🎯 Issues Fixed
 

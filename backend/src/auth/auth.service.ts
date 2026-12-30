@@ -24,6 +24,8 @@ import { getOwnerUsername, isOwnerUsername } from '../utils/platform-owner';
 import { CHAT_GATEWAY, ChatNotificationGateway } from '../chat/chat-gateway.token';
 import {
   assertDevLoginConfiguration,
+  assertProductionSecrets,
+  DEV_LOGIN_MIN_SECRET_LENGTH,
   getPasswordPolicyError,
   secretsMatch,
 } from './auth-security';
@@ -68,9 +70,7 @@ export class AuthService {
     if (jwtSecret === jwtRefreshSecret) {
       throw new Error('JWT_SECRET and JWT_REFRESH_SECRET must be different values');
     }
-    if (process.env.NODE_ENV === 'production' && !process.env.OTP_SECRET) {
-      throw new Error('OTP_SECRET environment variable is required in production');
-    }
+    assertProductionSecrets();
 
     this.JWT_SECRET = jwtSecret;
     this.JWT_REFRESH_SECRET = jwtRefreshSecret;
@@ -271,14 +271,13 @@ export class AuthService {
    *  It creates a normal session for the OWNER_ID account, so every privilege check
    *  still runs on the server against the environment variable. */
   async devOwnerLogin(secret?: string) {
-    if (process.env.DEV_LOGIN_ENABLED !== 'true') {
+    if (process.env.NODE_ENV === 'production' || process.env.DEV_LOGIN_ENABLED !== 'true') {
       throw new ForbiddenException('Developer login is disabled.');
     }
 
     const requiredSecret = process.env.DEV_LOGIN_SECRET;
     // A missing secret must never disable verification. Fail closed.
-    const minimumLength = process.env.NODE_ENV === 'production' ? 32 : 16;
-    if (!requiredSecret || requiredSecret.length < minimumLength) {
+    if (!requiredSecret || requiredSecret.trim().length < DEV_LOGIN_MIN_SECRET_LENGTH) {
       throw new ForbiddenException('Developer login is not configured.');
     }
     if (!secretsMatch(requiredSecret, secret)) {
